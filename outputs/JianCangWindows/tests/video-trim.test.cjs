@@ -7,7 +7,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
-const { maximumSegments, prepareVideoTrim, validateTrimRanges } = require('../video-trim.cjs');
+const { inspectVideoMetadata, maximumSegments, prepareVideoTrim, validateTrimRanges } = require('../video-trim.cjs');
 
 const ffmpeg = process.env.JIANCANG_TEST_FFMPEG;
 const ffprobe = process.env.JIANCANG_TEST_FFPROBE;
@@ -61,6 +61,31 @@ test('validates all requested segments and preserves their output order', () => 
   for (const segments of [null, [], [...selection, { start: 0, end: .04 }], [...selection, { start: 3, end: 4 }],
     Array.from({ length: maximumSegments + 1 }, () => selection[0])]) {
     assert.throws(() => validateTrimRanges({ segments }, 2, 25), { code: 'VIDEO_RANGE' });
+  }
+});
+
+test('the inspector header probe returns video dimensions, including rotated anamorphic video', executableTest, async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-video-metadata-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const regular = path.join(directory, '横片.mp4');
+  const anamorphic = path.join(directory, '非方形像素.mp4');
+  const rotated = path.join(directory, '旋转.mp4');
+  for (const [file, sampleAspectRatio, codec] of [[regular, '1/1', 'mjpeg'], [anamorphic, '3/2', 'mpeg4']]) {
+    execFileSync(ffmpeg, ['-hide_banner', '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=160x90:r=25:d=1',
+      '-vf', `setsar=${sampleAspectRatio}`, '-c:v', codec, '-movflags', '+faststart', file], { windowsHide: true });
+  }
+  execFileSync(ffmpeg, ['-hide_banner', '-v', 'error', '-display_rotation:v:0', '90', '-i', anamorphic,
+    '-c:v', 'copy', '-movflags', '+faststart', rotated], { windowsHide: true });
+  for (const [source, dimensions] of [[regular, [160, 90]], [rotated, [90, 240]]]) {
+    let opens = 0;
+    const info = await inspectVideoMetadata({ ffprobe, openSource: () => {
+      opens++;
+      return fs.open(source, 'r');
+    } });
+    assert.deepEqual([info.width, info.height], dimensions);
+    assert.equal(info.frameRate, 25);
+    assert.ok(info.bitrate > 0);
+    if (source === regular) assert.equal(opens, 1);
   }
 });
 

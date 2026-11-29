@@ -5081,6 +5081,7 @@ const inspectorVideoMetadata = new Map();
 const videoNumbers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, useGrouping: false });
 
 function updateInspectorVideoMetadata() {
+  const dimensions = byId('inspector-dimensions');
   const frameRate = byId('inspector-frame-rate');
   const bitrate = byId('inspector-bitrate');
   const asset = assetById.get(viewer?.assetId ?? selectedId);
@@ -5119,6 +5120,9 @@ function updateInspectorVideoMetadata() {
       row.textContent = value;
       row.hidden = row.previousElementSibling.hidden = !value;
     };
+    if (dimensions && !inspectorDimensions(asset) && mediaRatio(info.width, info.height)) {
+      set(dimensions, `${info.width} × ${info.height}`);
+    }
     if (Number.isFinite(info.frameRate) && info.frameRate > 0) set(frameRate, `${videoNumbers.format(info.frameRate)} fps`);
     if (Number.isFinite(info.bitrate) && info.bitrate > 0) {
       const mbps = info.bitrate >= 1_000_000;
@@ -5261,7 +5265,8 @@ function renderInspector() {
   const original = stage.querySelector('img[data-preview-original]') ||
     (viewer?.assetId === asset.id ? viewerMedia.querySelector('img[data-preview-original]') : null);
   const dimensions = inspectorDimensions(asset, original);
-  if (dimensions || isStillPhoto(asset)) {
+  const isVideo = asset.kind === 'video' && asset.extension !== 'livp';
+  if (dimensions || isStillPhoto(asset) || isVideo) {
     const label = node('dt', '', '尺寸');
     const value = node('dd', '', dimensions);
     value.id = 'inspector-dimensions';
@@ -5269,7 +5274,7 @@ function renderInspector() {
     params.append(label, value);
   }
   addParam('时长', formatDuration(asset.duration));
-  if (asset.kind === 'video' && asset.extension !== 'livp') {
+  if (isVideo) {
     for (const [name, id] of [['帧率', 'inspector-frame-rate'], ['码率', 'inspector-bitrate']]) {
       const title = node('dt', '', name);
       const value = node('dd');

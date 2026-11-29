@@ -39,7 +39,7 @@ async function complete(action, ready) {
   assert.fail('AI 处理超过测试时限。');
 }
 
-test('reuses the Tauri asset revision and approved write path for suggestions and find-by-description', async t => {
+test('retries transient suggestion thumbnails before calling the model and preserves the approved write path', async t => {
   const { root, cleanups } = await temporary(t);
   const profile = path.join(root, 'profile');
   const library = new LibraryService(profile);
@@ -82,9 +82,14 @@ test('reuses the Tauri asset revision and approved write path for suggestions an
   }
   const rasterize = visual.image.bind(visual);
   const thumbnails = [];
+  const requestsDuringSuggestionRaster = [];
+  const rasterFailures = ['VISUAL_SOURCE_UNAVAILABLE', 'VISUAL_DECODE_TIMEOUT'];
   visual.image = async (requested, options) => {
     assert.ok(visual.current(requested));
     thumbnails.push(options.side);
+    if (options.side === 640) requestsDuringSuggestionRaster.push(requests.length);
+    const code = rasterFailures.shift();
+    if (code) throw Object.assign(new Error('private fixture decoder path'), { code });
     return library.ffmpeg ? rasterize(requested, options) : png;
   };
   const changes = [];
@@ -123,12 +128,30 @@ test('reuses the Tauri asset revision and approved write path for suggestions an
   const search = await complete(() => call('natural-search:status'), status => status?.phase === 'completed');
   assert.equal(search.results[0].reference.assetId, assetId);
   assert.equal(search.results[0].score, 95);
-  assert.deepEqual(thumbnails, [640, 384]);
+  assert.deepEqual(thumbnails, [640, 640, 640, 384]);
+  assert.deepEqual(requestsDuringSuggestionRaster, [1, 1, 1]);
   assert.ok(requests.every(item => item.authorization === `Bearer ${fixtureKey}`));
   assert.equal(requests.length, 4);
   assert.ok(!JSON.stringify(requests.map(item => item.payload)).includes('IMG_43210'));
   assert.ok(!JSON.stringify({ settings, changes }).includes(fixtureKey));
   assert.ok(changes.some(item => item.name === 'suggestion:changed') && changes.some(item => item.name === 'natural-search:changed'));
+
+  rasterFailures.push('VISUAL_DECODE_FAILED');
+  await call('suggestion:start', [{ registrationId: id, id: assetId }]);
+  const failed = await complete(() => call('suggestion:batch'), batch => batch?.tasks[0]?.state === 'failed');
+  assert.match(failed.tasks[0].error, /无法解码.*JPEG 或 PNG/);
+  assert.doesNotMatch(failed.tasks[0].error, /private fixture/);
+  assert.deepEqual(requestsDuringSuggestionRaster, [1, 1, 1, 4]);
+  assert.equal(requests.length, 4);
+
+  rasterFailures.push('VISUAL_SOURCE_UNAVAILABLE');
+  const controller = new AbortController();
+  const pending = ai.suggestions.getImage({ id: assetId, registrationId: id }, controller.signal);
+  const cancelled = assert.rejects(pending, { name: 'AbortError' });
+  await delay(10);
+  controller.abort();
+  await cancelled;
+  assert.deepEqual(requestsDuringSuggestionRaster, [1, 1, 1, 4, 4]);
 });
 
 test('writes manually selected tags through Eagle and synchronizes approved format-6 metadata', async t => {

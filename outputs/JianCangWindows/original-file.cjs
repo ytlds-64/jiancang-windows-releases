@@ -30,7 +30,7 @@ async function openContainedFile(expectedDirectory, file, expectedBytes) {
     if (!stat.isFile() || stat.dev !== entry.dev || stat.ino !== entry.ino ||
         (expectedBytes !== undefined && stat.size !== expectedBytes) ||
         await fs.realpath(file) !== canonical) {
-      throw new Error('原件尚未完整同步，请在 iCloud Drive 中下载后刷新。');
+      throw Object.assign(new Error('原件尚未完整同步，请在 iCloud Drive 中下载后刷新。'), { code: 'ORIGINAL_NOT_READY' });
     }
     return handle;
   } catch (error) {
@@ -109,7 +109,7 @@ async function openVerifiedOriginal(root, candidates, asset, signal) {
       signal?.throwIfAborted();
     }
   }
-  throw new Error('原件校验失败。请等待 iCloud 下载后刷新。');
+  throw Object.assign(new Error('原件校验失败。请等待 iCloud 下载后刷新。'), { code: 'ORIGINAL_NOT_READY' });
 }
 
 async function validateExportTarget(target, roots, message) {

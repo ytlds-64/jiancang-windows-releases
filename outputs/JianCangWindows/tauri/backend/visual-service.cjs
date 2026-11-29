@@ -17,6 +17,15 @@ const run = promisify(execFile);
 const maxRasterSourceBytes = 64 * 1024 ** 2;
 const rasterFormats = 'image2,mov,heif,jpeg_pipe,png_pipe,webp_pipe,webp_anim,bmp_pipe,tiff_pipe,gif,mjpeg';
 const hexColor = /^#[0-9a-f]{6}$/i;
+const temporarilyUnreadable = new Set(['ORIGINAL_NOT_READY', 'ENOENT', 'ENODATA', 'EAGAIN', 'EBUSY', 'ETIMEDOUT', 'EIO', 'EACCES', 'EPERM', 'UNKNOWN']);
+
+function rasterError(code, message, cause) {
+  return Object.assign(new Error(message, { cause }), { code });
+}
+
+function unavailableRaster(cause) {
+  return rasterError('VISUAL_SOURCE_UNAVAILABLE', '图片暂不可用，请取回原件后重试。', cause);
+}
 
 function assetRevision(asset) {
   return JSON.stringify([asset.mediaRevision || asset.id, asset.byteCount, asset.width, asset.height]);
@@ -36,7 +45,7 @@ async function writeRasterInput(handle, part, folder, stem, signal) {
     const start = part.offset;
     const bytes = handle.createReadStream({ start, end: start + part.size - 1, autoClose: false });
     await pipeline(bytes, createWriteStream(input, { flags: 'wx', mode: 0o600 }), { signal });
-    if ((await fs.stat(input)).size !== part.size) throw new Error('读取期间图片发生变化。');
+    if ((await fs.stat(input)).size !== part.size) throw unavailableRaster();
   }
   return input;
 }
@@ -44,7 +53,11 @@ async function writeRasterInput(handle, part, folder, stem, signal) {
 async function stageRaster(original, folder, signal) {
   const { asset } = original;
   if (!(asset.byteCount > 0) || asset.byteCount > maxRasterSourceBytes) throw new Error('图片原件过大。');
-  const { handle } = await openAsset(original, signal);
+  const { handle } = await openAsset(original, signal).catch(error => {
+    signal.throwIfAborted();
+    if (temporarilyUnreadable.has(error.code)) throw unavailableRaster(error);
+    throw error;
+  });
   try {
     const part = asset.extension === 'livp'
       ? await readLivePhotoPart(handle, asset.byteCount, 'still', signal)
@@ -125,8 +138,14 @@ class VisualService {
           '-threads', '1', '-i', input, '-map', '0:v:0', '-an', '-vf',
           `scale='min(iw,${side})':'min(ih,${side})':force_original_aspect_ratio=decrease`,
           '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-threads', '1', 'pipe:1'],
-        { windowsHide: true, timeout: 20_000, maxBuffer: 16 * 1024 ** 2, encoding: 'buffer', signal: operation });
-        if (!stdout.length) throw new Error('图片无法解码。');
+        { windowsHide: true, timeout: 20_000, maxBuffer: 16 * 1024 ** 2, encoding: 'buffer', signal: operation }).catch(error => {
+          operation.throwIfAborted();
+          if (error.killed && error.signal === 'SIGTERM') {
+            throw rasterError('VISUAL_DECODE_TIMEOUT', '图片解码超时。', error);
+          }
+          throw rasterError('VISUAL_DECODE_FAILED', '图片无法解码。', error);
+        });
+        if (!stdout.length) throw rasterError('VISUAL_DECODE_FAILED', '图片无法解码。');
         return stdout;
       };
       let result;
@@ -138,7 +157,7 @@ class VisualService {
         }
       }
       if (!result && original.sourceThumbnail) result = await decode(await stageThumbnail(original, folder, operation));
-      if (!result) throw new Error('图片暂不可用，请取回原件后重试。');
+      if (!result) throw unavailableRaster();
       if (!this.current(reference)) throw new Error('图片已变化，请重新分析。');
       return result;
     } finally { await fs.rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }).catch(() => {}); }

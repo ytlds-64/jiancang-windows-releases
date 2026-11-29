@@ -3,10 +3,19 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { setTimeout: wait } = require('node:timers/promises');
 const { AssetSuggestions } = require('../../asset-suggestions.cjs');
 const { NaturalImageSearch, maximumNaturalSearchImages } = require('../../natural-image-search.cjs');
 
 const suggestionPageSize = 256;
+const thumbnailRetryDelays = [600, 1_400];
+const temporaryThumbnailErrors = new Set(['VISUAL_SOURCE_UNAVAILABLE', 'VISUAL_DECODE_TIMEOUT']);
+const thumbnailMessages = new Map([
+  ['VISUAL_SOURCE_UNAVAILABLE', '图片原件暂不可读。请确认文件仍在本机，或取回云端原件后重试。'],
+  ['VISUAL_DECODE_FAILED', '本机无法解码这张图片。请检查原图，或转换为 JPEG 或 PNG 后重新导入。'],
+  ['VISUAL_DECODE_TIMEOUT', '本机生成缩略图超时，请稍后重试。'],
+]);
+
 function firstSuggestionPage(batch) {
   if (!batch?.tasks || batch.tasks.length <= suggestionPageSize) return batch;
   return { ...batch, totalTasks: batch.tasks.length, tasks: batch.tasks.slice(0, suggestionPageSize) };
@@ -64,7 +73,8 @@ class AIService {
       getImage: (reference, signal) => {
         const asset = this.suggestionAsset(reference);
         if (!asset) throw new Error('此素材当前无法用于图片分析。');
-        return this.getImage({ registrationId: reference.registrationId, assetId: reference.id, revision: asset.revision }, 640, signal);
+        return this.getImage({ registrationId: reference.registrationId, assetId: reference.id, revision: asset.revision },
+          640, signal, { forSuggestion: true });
       },
       apply: (reference, changes) => this.apply(reference, changes),
       snapshotChanges: false,
@@ -93,13 +103,22 @@ class AIService {
     return this.suggestions.close();
   }
 
-  async getImage(reference, side, signal) {
-    try {
-      const bytes = await this.visual.image(reference, { side, signal });
-      return { bytes, type: 'image/png' };
-    } catch {
+  async getImage(reference, side, signal, { forSuggestion = false } = {}) {
+    for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
-      throw new Error('无法生成用于分析的缩略图，请检查原件是否可用。');
+      try {
+        const bytes = await this.visual.image(reference, { side, signal });
+        signal?.throwIfAborted();
+        return { bytes, type: 'image/png' };
+      } catch (error) {
+        signal?.throwIfAborted();
+        const code = error?.code;
+        if (!forSuggestion || attempt >= thumbnailRetryDelays.length || !temporaryThumbnailErrors.has(code)) {
+          const message = forSuggestion ? thumbnailMessages.get(code) : undefined;
+          throw new Error(message ?? '无法生成用于分析的缩略图，请检查原件是否可用。');
+        }
+        await wait(thumbnailRetryDelays[attempt], undefined, { signal });
+      }
     }
   }
 

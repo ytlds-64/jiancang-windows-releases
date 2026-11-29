@@ -171,9 +171,11 @@ function ratio(value, separator) {
 async function inspectVideo(ffprobe, input, signal, header) {
   let info;
   try {
-    const options = header ? ['-nofind_stream_info', '-protocol_whitelist', header.protocol, ...inputOptions.slice(2)] : inputOptions;
+    const options = header ? ['-protocol_whitelist', header.protocol, ...(header.discoverStreamInfo
+      ? ['-find_stream_info', '-format_whitelist', supportedDemuxers, '-probesize', '1048576', '-analyzeduration', '1000000', '-max_streams', '64']
+      : ['-nofind_stream_info', ...inputOptions.slice(2)])] : inputOptions;
     const result = await runTool(ffprobe, ['-v', 'error', ...options, '-show_entries', probeEntries, '-of', 'json', input],
-      header ? { signal, stdin: header.fd, timeout: 12_000 } : { signal });
+      header ? { signal, stdin: header.fd, timeout: header.discoverStreamInfo ? 4500 : 12_000 } : { signal });
     info = JSON.parse(result);
   } catch (error) {
     signal?.throwIfAborted();
@@ -183,12 +185,18 @@ async function inspectVideo(ffprobe, input, signal, header) {
   const streams = Array.isArray(info.streams) ? info.streams : [];
   const byDefault = (first, next) => Number(next.disposition?.default || 0) - Number(first.disposition?.default || 0);
   const validIndex = stream => Number.isSafeInteger(stream.index) && stream.index >= 0;
-  const video = streams.filter(stream => validIndex(stream) && stream.codec_type === 'video' && !stream.disposition?.attached_pic &&
-    Number.isInteger(stream.width) && stream.width >= 2 && Number.isInteger(stream.height) && stream.height >= 2).sort(byDefault)[0];
+  const videoTracks = streams.filter(stream => validIndex(stream) && stream.codec_type === 'video' && !stream.disposition?.attached_pic);
+  const video = videoTracks.filter(stream => Number.isInteger(stream.width) && stream.width >= 2 &&
+    Number.isInteger(stream.height) && stream.height >= 2).sort(byDefault)[0];
+  if (!video && videoTracks.length && header?.discoverStreamInfo === false) return null;
   if (!video) throw displayError('没有找到可剪辑的视频画面。', 'VIDEO_NO_TRACK');
   const frameRate = ratio(video.avg_frame_rate, '/');
   const bitrate = [video.bit_rate, info.format?.bit_rate].map(Number).find(value => Number.isFinite(value) && value > 0);
-  if (header) return { frameRate: frameRate || ratio(video.r_frame_rate, '/'), bitrate };
+  const rotation = Number(video.side_data_list?.find(entry => Number.isFinite(entry.rotation))?.rotation ?? 0);
+  const oriented = Math.abs(Math.round(rotation / 90)) % 2 === 1;
+  const displayWidth = Math.round(video.width * (ratio(video.sample_aspect_ratio, ':') || 1));
+  const [width, height] = oriented ? [video.height, displayWidth] : [displayWidth, video.height];
+  if (header) return { width, height, frameRate: frameRate || ratio(video.r_frame_rate, '/'), bitrate };
   const audio = streams.filter(stream => validIndex(stream) && stream.codec_type === 'audio').sort(byDefault)[0];
   const seconds = [video.duration, info.format?.duration]
     .map(Number).filter(duration => Number.isFinite(duration) && duration > 0);
@@ -197,10 +205,6 @@ async function inspectVideo(ffprobe, input, signal, header) {
     throw displayError('视频超过可处理的时长或画面尺寸。', 'VIDEO_LIMIT');
   }
   if (!duration) throw displayError('没有找到有效的视频时长。', 'VIDEO_NO_DURATION');
-  const rotation = Number(video.side_data_list?.find(entry => Number.isFinite(entry.rotation))?.rotation ?? 0);
-  const oriented = Math.abs(Math.round(rotation / 90)) % 2 === 1;
-  const displayWidth = Math.round(video.width * (ratio(video.sample_aspect_ratio, ':') || 1));
-  const [width, height] = oriented ? [video.height, displayWidth] : [displayWidth, video.height];
   return { duration, width, height, frameRate, videoIndex: video.index,
     audioIndex: audio?.index, hasAudio: !!audio };
 }
@@ -225,17 +229,29 @@ async function inspectVideoMetadata({ ffprobe, openSource, signal } = {}) {
   signal?.throwIfAborted();
   // Pass the already-scoped handle as stdin. A seekable fd keeps FFprobe from
   // reopening any library path or reading through the whole video to reach its header.
-  const source = await openSource();
-  try {
-    const stamp = sourceStamp(await source.stat({ bigint: true }));
-    const metadata = await inspectVideo(ffprobe, protocol === 'fd' ? 'fd:' : 'pipe:0', signal, { fd: source.fd, protocol });
-    if (stamp !== sourceStamp(await source.stat({ bigint: true }))) {
-      throw displayError('视频原件在读取时发生变化，请刷新素材库后再试。', 'VIDEO_SOURCE_CHANGED');
+  let stamp;
+  async function probe(discoverStreamInfo) {
+    signal?.throwIfAborted();
+    const source = await openSource();
+    try {
+      const before = sourceStamp(await source.stat({ bigint: true }));
+      if (stamp !== undefined && stamp !== before) {
+        throw displayError('视频原件在读取时发生变化，请刷新素材库后再试。', 'VIDEO_SOURCE_CHANGED');
+      }
+      stamp = before;
+      const metadata = await inspectVideo(ffprobe, protocol === 'fd' ? 'fd:' : 'pipe:0', signal,
+        { fd: source.fd, protocol, discoverStreamInfo });
+      if (stamp !== sourceStamp(await source.stat({ bigint: true }))) {
+        throw displayError('视频原件在读取时发生变化，请刷新素材库后再试。', 'VIDEO_SOURCE_CHANGED');
+      }
+      return metadata;
+    } finally {
+      await source.close();
     }
-    return metadata;
-  } finally {
-    await source.close();
   }
+  // Older codecs can describe dimensions in packets instead of the container
+  // header. Only those formats need a second, bounded read on a fresh handle.
+  return (await probe(false)) ?? probe(true);
 }
 
 async function chooseEncoders(ffmpeg, signal) {
