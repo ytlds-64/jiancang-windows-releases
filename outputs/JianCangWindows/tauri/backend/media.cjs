@@ -171,23 +171,32 @@ async function sampleVideoFrame(ffmpeg, input, signal, seconds, detectBlack, std
   const scale = 'scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2';
   // The bundled LGPL build includes blackdetect, but excludes blackframe.
   const filter = detectBlack
-    ? `${scale},format=yuv420p,blackdetect=pic_th=0.98:pix_th=0.035,metadata=mode=print:key=lavfi.black_start`
+    ? `${scale},format=yuv420p,blackdetect=pic_th=0.98:pix_th=0.075,metadata=mode=print:key=lavfi.black_start`
     : scale;
   let black = false;
+  let inputDuration;
   let remainder = '';
-  const readBlackFrame = detectBlack ? chunk => {
+  const readFrameInfo = detectBlack ? chunk => {
     const lines = (remainder + chunk).split(/\r?\n/);
     remainder = lines.pop().slice(-512);
     black ||= lines.some(line => /^\[Parsed_metadata_\d+ @ [^\]]+\]\s+frame:0\s+pts:/.test(line));
+    if (inputDuration === undefined) {
+      for (const line of lines) {
+        const duration = /^  Duration: (\d{2,6}):([0-5]\d):([0-5]\d\.\d{2}),/.exec(line);
+        if (!duration) continue;
+        inputDuration = Number(duration[1]) * 3600 + Number(duration[2]) * 60 + Number(duration[3]);
+        break;
+      }
+    }
   } : undefined;
   // FFmpeg can filter one frame ahead of the encoder. Only frame zero decides
   // whether to seek, and the first JPEG remains available as a fallback.
   const bytes = await boundedToolOutput(ffmpeg, ['-hide_banner', '-loglevel', detectBlack ? 'info' : 'error', '-nostats', '-nostdin',
     '-protocol_whitelist', stdin === 'ignore' ? 'file' : 'fd', '-format_whitelist', videoThumbnailDemuxers,
     ...toolInputLimits, '-filter_threads', '1', ...seek, '-t', '2', '-i', input, '-map', '0:V:0', '-an', '-vf', filter,
-    '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', '-threads', '1', 'pipe:1'], signal, thumbnailBytes, stdin, readBlackFrame);
+    '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', '-threads', '1', 'pipe:1'], signal, thumbnailBytes, stdin, readFrameInfo);
   if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error('视频封面格式无效。');
-  return { bytes, black };
+  return { bytes, black, inputDuration };
 }
 
 async function probePosterDuration(ffmpeg, input, stdin, signal) {
@@ -209,17 +218,24 @@ async function choosePosterFrame(ffmpeg, duration, signal, withInput) {
   try { first = await sample(0, true); }
   catch {
     signal.throwIfAborted();
-    return (await sample(0, false)).bytes;
+    return { bytes: (await sample(0, false)).bytes, cacheable: false };
   }
-  if (!first.black) return first.bytes;
+  if (!first.black) return { bytes: first.bytes, cacheable: true };
+
+  // Prefer the probe's stream duration. FFmpeg has already opened the same
+  // input and reported its container duration to centisecond precision.
+  const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(2500)]);
+  const preciseDuration = await withInput((file, fd) => probePosterDuration(ffmpeg, file, fd, probeSignal)).catch(() => null);
+  signal.throwIfAborted();
+  const length = preciseDuration || first.inputDuration || duration;
   try {
-    const length = Number.isFinite(duration) && duration > 0 ? duration
-      : await withInput((file, fd) => probePosterDuration(ffmpeg, file, fd, signal));
-    if (length) return (await sample(length / 2, false)).bytes;
+    if (Number.isFinite(length) && length > 0) {
+      return { bytes: (await sample(length / 2, false)).bytes, cacheable: true };
+    }
   } catch {
     signal.throwIfAborted();
   }
-  return first.bytes;
+  return { bytes: first.bytes, cacheable: false };
 }
 
 async function videoPoster(ffmpeg, original, shutdown) {
@@ -271,8 +287,9 @@ async function pendingFileThumbnail(source, ffmpeg, signal, cache) {
     const useHandle = !heif && await toolInputProtocol(ffmpeg) === 'fd';
     if (video && !useHandle) return null;
     let bytes;
+    let cacheable = true;
     if (video) {
-      bytes = await choosePosterFrame(ffmpeg, null, signal, async read => {
+      const poster = await choosePosterFrame(ffmpeg, null, signal, async read => {
         // FFmpeg advances the inherited handle's offset. Each seek starts with
         // its own fresh, independently validated descriptor.
         const sample = await source.open();
@@ -283,6 +300,8 @@ async function pendingFileThumbnail(source, ffmpeg, signal, cache) {
           return result;
         } finally { await sample.close(); }
       });
+      bytes = poster.bytes;
+      cacheable = poster.cacheable;
     } else if (useHandle) {
       bytes = await thumbnailFrame(ffmpeg, 'fd:', signal, 640, false, handle.fd);
     } else {
@@ -291,6 +310,7 @@ async function pendingFileThumbnail(source, ffmpeg, signal, cache) {
     }
     signal.throwIfAborted();
     if (!(await unchanged())) return null;
+    if (!cacheable) return bytes;
     if (cache.size >= importThumbnailCacheEntries) cache.delete(cache.keys().next().value);
     const kind = video ? 'video' : 'image';
     cache.set(source.assetId, { bytes, stamp, kind, extension, duration: null,
@@ -341,7 +361,7 @@ async function sendFile(request, response, handle, size, type, signal, offset = 
 function thumbnailRendition(asset, edge, still) {
   if (asset.kind === 'audio') return 'tauri-audio-waveform-640-v1';
   if (still || heifExtensions.has(asset.extension)) return `tauri-heif-jpeg-${edge}-v1`;
-  return asset.kind === 'video' ? 'tauri-video-jpeg-640-v3' : 'tauri-jpeg-640-v1';
+  return asset.kind === 'video' ? 'tauri-video-jpeg-640-v4' : 'tauri-jpeg-640-v1';
 }
 
 function mediaHandler(service) {
@@ -433,9 +453,13 @@ function mediaHandler(service) {
         const decode = waveform ? input => audioWaveform(service.ffmpeg, input, signal)
           : input => thumbnailFrame(service.ffmpeg, input, signal, edge, heif);
         const folder = fileDirectory(library);
-        const reused = await reuseImportedThumbnail(original, rendition);
-        const bytes = reused ?? await (asset.kind === 'video' ? videoPoster(service.ffmpeg, original, signal)
-          : still ? decodeHeifStill(still, signal, decode)
+        let bytes = await reuseImportedThumbnail(original, rendition);
+        if (!bytes && asset.kind === 'video') {
+          const poster = await videoPoster(service.ffmpeg, original, signal);
+          if (!poster?.cacheable) return poster?.bytes ?? null;
+          bytes = poster.bytes;
+        }
+        bytes ??= await (still ? decodeHeifStill(still, signal, decode)
           : folder ? withReadOnlyThumbnailFile(folder, file, asset.byteCount, signal, decode)
           : withVerifiedThumbnailFile(library.root, candidates || [file], asset, signal, decode));
         if (bytes && started === generation) {

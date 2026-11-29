@@ -9,6 +9,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { folderIdentity } = require('../../library-watcher.cjs');
+const { createThumbnailCache } = require('../../thumbnail-cache.cjs');
 const { canGenerateThumbnail, mediaHandler } = require('./media.cjs');
 
 const ffmpeg = process.env.JIANCANG_TEST_FFMPEG || process.env.JIANCANG_FFMPEG_PATH;
@@ -20,7 +21,8 @@ test('a large available MP4 can request a poster', () => {
   assert.equal(canGenerateThumbnail({ ...asset, extension: 'png', kind: 'image' }, 'ffmpeg'), false);
 });
 
-async function posterFixture(t, blackFrames, redFrame, duration, { sync = false, disabledFilters = [] } = {}) {
+async function posterFixture(t, blackFrames, redFrame, duration,
+  { sync = false, disabledFilters = [], failSeek = false, fullRange = false } = {}) {
   const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-poster-test-')));
   t.after(() => fs.rm(temp, { recursive: true, force: true }));
   const root = sync ? path.join(temp, 'iCloud Drive', '见藏素材库') : temp;
@@ -32,11 +34,13 @@ async function posterFixture(t, blackFrames, redFrame, duration, { sync = false,
   const fill = (color, frames) => `drawbox=x=0:y=0:w=iw:h=ih:color=${color}:t=fill:enable='${
     frames.map(frame => `eq(n,${frame})`).join('+')}'`;
   const filters = [];
-  if (blackFrames.length) filters.push(fill('black', blackFrames));
+  if (blackFrames.length) filters.push(fill(fullRange ? '0x111111' : 'black', blackFrames));
   if (redFrame !== null) filters.push(fill('red', [redFrame]));
+  const encoding = fullRange ? ['-c:v', 'mjpeg', '-pix_fmt', 'yuvj420p', '-q:v', '2']
+    : ['-c:v', 'mpeg4', '-pix_fmt', 'yuv420p'];
   execFileSync(ffmpeg, ['-hide_banner', '-v', 'error',
     '-f', 'lavfi', '-i', 'color=blue:s=160x90:r=12:d=10', '-vf', filters.join(','),
-    '-c:v', 'mpeg4', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', file], { windowsHide: true });
+    ...encoding, '-movflags', '+faststart', file], { windowsHide: true });
   const bytes = await fs.readFile(file);
   const asset = { id: sync ? createHash('sha256').update(bytes).digest('hex') : 'fixture',
     extension: 'mp4', kind: 'video', available: true, duration, byteCount: bytes.length };
@@ -49,13 +53,14 @@ async function posterFixture(t, blackFrames, redFrame, duration, { sync = false,
     candidates = [obsolete, file];
   }
   let decoder = ffmpeg;
-  if (disabledFilters.length) {
+  if (disabledFilters.length || failSeek) {
     decoder = path.join(temp, 'ffmpeg');
     await fs.writeFile(decoder, `#!/usr/bin/env node
 const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
 const filters = args[args.indexOf('-vf') + 1]?.split(',').map(filter => filter.split('=')[0]);
 if (filters?.some(filter => ${JSON.stringify(disabledFilters)}.includes(filter))) process.exit(1);
+if (${failSeek} && args.includes('-ss')) process.exit(1);
 const result = spawnSync(${JSON.stringify(ffmpeg)}, args, { stdio: 'inherit' });
 process.exit(result.status ?? 1);
 `, { mode: 0o700 });
@@ -117,13 +122,36 @@ test('missing catalog duration and pending imports both use the midpoint from th
   assertPosterColor(await pendingThumbnail(), 'red');
 });
 
-test('a verified sync original can generate the midpoint poster without the GPL filter',
+test('a verified sync original with no catalog duration or FFprobe skips a saved v3 black poster',
   { skip: !ffmpeg || process.platform === 'win32' }, async t => {
-    const { thumbnail, cachedThumbnail } = await posterFixture(t, [0], 60, 10,
+    const { service, thumbnail, cachedThumbnail, pendingThumbnail } = await posterFixture(t, [0], 60, null,
       { sync: true, disabledFilters: ['blackframe'] });
+    const { asset, library, file } = service.asset();
+    const oldKey = JSON.stringify(['tauri-video-jpeg-640-v3', library.registrationId, library.root, library.identity,
+      library.publicLibrary.libraryId, asset.id, asset.id, asset.extension, asset.byteCount]);
+    const oldBytes = execFileSync(ffmpeg, ['-hide_banner', '-v', 'error', '-i', file, '-frames:v', '1',
+      '-f', 'image2pipe', '-c:v', 'mjpeg', '-threads', '1', 'pipe:1'], { windowsHide: true });
+    assertPosterColor(oldBytes, 'black');
+    const disk = createThumbnailCache(path.join(service.profile, 'thumbnail-cache-v1'));
+    await disk.set(oldKey, { bytes: oldBytes, type: 'image/jpeg' });
+    assert.deepEqual((await disk.get(oldKey)).bytes, oldBytes);
     const bytes = await thumbnail();
     assertPosterColor(bytes, 'red');
     assert.deepEqual(await cachedThumbnail(), bytes);
+    assertPosterColor(await pendingThumbnail(), 'red');
+  });
+
+test('a nearly black full-range opening frame selects the midpoint', { skip: !ffmpeg }, async t => {
+  const { thumbnail } = await posterFixture(t, [0], 60, null, { fullRange: true });
+  assertPosterColor(await thumbnail(), 'red');
+});
+
+test('a midpoint seek failure shows the first frame and lets the next decoder regenerate',
+  { skip: !ffmpeg || process.platform === 'win32' }, async t => {
+    const { service, thumbnail, cachedThumbnail } = await posterFixture(t, [0], 60, null, { failSeek: true });
+    assertPosterColor(await thumbnail(), 'black');
+    await assert.rejects(cachedThumbnail());
+    assertPosterColor(await thumbnail(mediaHandler({ ...service, ffmpeg })), 'red');
   });
 
 test('optional black detection failure still returns a usable first-frame JPEG',
