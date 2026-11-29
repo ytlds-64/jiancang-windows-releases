@@ -2933,9 +2933,11 @@ async function rereadSyncCatalog(entry, interactive) {
 
 async function flushDirectorySync(entry, manual = false) {
   if (entry.kind !== 'jiancang' || !entry.syncWritable || !syncWriter || syncWriterError) return null;
+  const profile = syncWriter.publishDeviceProfile(entry);
   const running = syncingLibraries.get(entry.libraryId);
   if (running) {
     const result = await running;
+    if (manual) await profile;
     if (!manual || result.catalogRefresh) return result;
     return { ...result, catalogRefresh: await rereadSyncCatalog(entry, true) };
   }
@@ -2943,6 +2945,7 @@ async function flushDirectorySync(entry, manual = false) {
   if (!manual && !(previous?.pending > 0)) return previous;
   const pending = (async () => {
     const result = await syncWriter.retry(entry);
+    if (manual) await profile;
     if (manual || (result.pending ?? 0) < (previous?.pending ?? 0)) {
       return { ...result, catalogRefresh: await rereadSyncCatalog(entry, manual) };
     }

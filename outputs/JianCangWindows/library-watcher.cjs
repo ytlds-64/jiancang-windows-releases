@@ -22,7 +22,8 @@ function visibleChange(kind, filename) {
   }
   if (kind === 'local') return localPaths.includes(head) && !rest.some(part => part.startsWith('.'));
   const temporaryJournal = head === 'changes' && rest.length === 2 && syncDeviceID.test(rest[0]) && syncTemporary.test(rest[1]);
-  return syncPaths.includes(head) && !temporaryJournal &&
+  const deviceProfiles = head === 'blobs' && rest[0] === '.studio' && rest[1] === 'v1' && rest[2] === 'devices';
+  return syncPaths.includes(head) && !temporaryJournal && !deviceProfiles &&
     !rest.some(part => part === '.ds_store' || part === 'thumbs.db' || part === '.incoming');
 }
 

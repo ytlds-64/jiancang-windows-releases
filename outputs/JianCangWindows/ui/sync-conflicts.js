@@ -67,7 +67,7 @@
     const platform = platforms.get(candidate.device?.platform);
     const source = platform
       ? [...new Set([platform, candidate.device.model, candidate.device.name].filter(Boolean))].join(' · ')
-      : `设备 ${candidate.deviceId.slice(-8)}`;
+      : `未登记设备 · ${candidate.deviceId.slice(-8)}`;
     const origin = element('span', 'sync-candidate-origin', source);
     const record = element('span', 'sync-candidate-origin',
       [platform && `设备 ${candidate.deviceId.slice(-8)}`, `记录 ${counts.format(candidate.counter)}`].filter(Boolean).join(' · '));

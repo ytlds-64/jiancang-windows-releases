@@ -79,7 +79,7 @@ function readCatalog(directory, kind, signal) {
 }
 
 class LibraryService {
-  constructor(profile, { onStateChange, eagleFetch, publishSyncOriginal } = {}) {
+  constructor(profile, { onStateChange, eagleFetch, publishSyncOriginal, syncDevice } = {}) {
     if (!absolutePath(profile)) throw new Error('候选版数据目录无效。');
     this.profile = profile;
     this.catalogs = new Map();
@@ -90,6 +90,7 @@ class LibraryService {
     this.onStateChange = onStateChange;
     this.eagleApi = createEagleLocalApi({ fetchImpl: eagleFetch });
     this.publishSyncOriginal = publishSyncOriginal;
+    this.syncDevice = syncDevice;
   }
 
   async initialize() {
@@ -99,7 +100,7 @@ class LibraryService {
     this.registry = (await readRegistry(this.registryPath)).registry;
     this.ffmpeg = await findFfmpeg();
     const writer = new DirectorySyncWriter({ directory: path.join(this.profile, 'directory-sync-write-v1'),
-      publishOriginal: this.publishSyncOriginal, onChange: () => this.notify() });
+      publishOriginal: this.publishSyncOriginal, onChange: () => this.notify(), device: this.syncDevice });
     try { await writer.initialize(); this.syncWriter = writer; }
     catch { await writer.close().catch(() => {}); }
     this.queue = new LocalImportQueue({ directory: path.join(this.profile, 'local-imports-v1'),
@@ -520,9 +521,11 @@ class LibraryService {
   async flushSync(entry, manual = false) {
     if (entry.kind !== 'jiancang' || !entry.syncWritable || !this.syncWriter || this.duplicateSyncWriter(entry) ||
         this.catalogs.get(entry.id)?.publicLibrary.format !== 6 || this.statuses.get(entry.id)?.status !== 'available') return null;
+    const profile = this.syncWriter.publishDeviceProfile(entry);
     const before = this.syncWriter.status(entry.libraryId);
     if (!manual && (!before.pending || this.statuses.get(entry.id)?.syncLogIncomplete)) return before;
     const result = await this.syncWriter.retry(entry);
+    if (manual) await profile;
     if (manual || result.pending < before.pending) {
       const ok = await this.refreshEntry(entry);
       return { ...result, catalogRefresh: { ok, message: this.statuses.get(entry.id)?.message ?? null } };

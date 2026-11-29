@@ -666,3 +666,29 @@ test('controls format-6 two-way sync, captured originals, durable retry and conn
   assert.deepEqual(await fs.readFile(originalFile), image);
   assert.deepEqual(await fs.readFile(path.join(copiedRoot, path.relative(root, originalFile))), image);
 });
+
+test('idle sync registers its device without publishing an asset change', async t => {
+  const directory = await temporary(t);
+  const root = path.join(directory, 'iCloud');
+  await syncFixture(root, syncIdentity, 6);
+  const device = { platform: 'windows', model: '测试电脑', name: 'WIN-SYNC' };
+  const service = new LibraryService(path.join(directory, 'profile'), { syncDevice: device });
+  await service.initialize();
+  try {
+    const call = (name, ...args) => service.command(name, args);
+    const { activeLibraryId: id } = await call('library:choose', 'jiancang', root);
+    const profiles = path.join(root, 'blobs', '.studio', 'v1', 'devices');
+    await call('library:refresh', id);
+    await assert.rejects(fs.stat(profiles), { code: 'ENOENT' });
+    await call('sync:configure-write', id, true);
+    const report = await call('sync:retry-write', id);
+    assert.equal(report.pending, 0);
+    assert.equal(report.publishedAt, null);
+    const files = await fs.readdir(profiles);
+    assert.deepEqual(files, [service.syncWriter.studioDeviceID(syncIdentity) + '.json']);
+    const record = JSON.parse(await fs.readFile(path.join(profiles, files[0]), 'utf8'));
+    assert.deepEqual(record, { version: 1, libraryID: syncIdentity, deviceID: files[0].slice(0, -5), device });
+    assert.deepEqual(await fs.readdir(path.join(root, 'changes')), []);
+    assert.equal(report.state.library.assets.length, 0);
+  } finally { await service.close(); }
+});

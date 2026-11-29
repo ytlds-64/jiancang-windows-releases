@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -19,12 +20,13 @@ test('a large available MP4 can request a poster', () => {
   assert.equal(canGenerateThumbnail({ ...asset, extension: 'png', kind: 'image' }, 'ffmpeg'), false);
 });
 
-async function posterFixture(t, blackFrames, redFrame, duration) {
+async function posterFixture(t, blackFrames, redFrame, duration, { sync = false, disabledFilters = [] } = {}) {
   const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-poster-test-')));
   t.after(() => fs.rm(temp, { recursive: true, force: true }));
-  const originals = path.join(temp, 'originals');
+  const root = sync ? path.join(temp, 'iCloud Drive', '见藏素材库') : temp;
+  const originals = path.join(root, sync ? 'blobs' : 'originals');
   const file = path.join(originals, 'fixture.mp4');
-  await fs.mkdir(originals);
+  await fs.mkdir(originals, { recursive: true });
   // Every undecorated frame is blue so the tests distinguish an exact
   // frame from any earlier, later, or merely nonblack frame.
   const fill = (color, frames) => `drawbox=x=0:y=0:w=iw:h=ih:color=${color}:t=fill:enable='${
@@ -35,15 +37,34 @@ async function posterFixture(t, blackFrames, redFrame, duration) {
   execFileSync(ffmpeg, ['-hide_banner', '-v', 'error',
     '-f', 'lavfi', '-i', 'color=blue:s=160x90:r=12:d=10', '-vf', filters.join(','),
     '-c:v', 'mpeg4', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', file], { windowsHide: true });
-  const asset = { id: 'fixture', extension: 'mp4', kind: 'video', available: true,
-    duration, byteCount: (await fs.stat(file)).size };
-  const library = { root: temp, registrationId: 'local', publicLibrary: { kind: 'local', libraryId: 'test' },
-    identity: folderIdentity(await fs.lstat(temp, { bigint: true })) };
+  const bytes = await fs.readFile(file);
+  const asset = { id: sync ? createHash('sha256').update(bytes).digest('hex') : 'fixture',
+    extension: 'mp4', kind: 'video', available: true, duration, byteCount: bytes.length };
+  const library = { root, registrationId: 'test', publicLibrary: { kind: sync ? 'jiancang' : 'local', libraryId: 'test' },
+    identity: folderIdentity(await fs.lstat(root, { bigint: true })) };
+  let candidates;
+  if (sync) {
+    const obsolete = path.join(originals, '之前的原件.mp4');
+    await fs.writeFile(obsolete, Buffer.alloc(bytes.length));
+    candidates = [obsolete, file];
+  }
+  let decoder = ffmpeg;
+  if (disabledFilters.length) {
+    decoder = path.join(temp, 'ffmpeg');
+    await fs.writeFile(decoder, `#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const filters = args[args.indexOf('-vf') + 1]?.split(',').map(filter => filter.split('=')[0]);
+if (filters?.some(filter => ${JSON.stringify(disabledFilters)}.includes(filter))) process.exit(1);
+const result = spawnSync(${JSON.stringify(ffmpeg)}, args, { stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`, { mode: 0o700 });
+  }
   const signal = new AbortController().signal;
   const service = {
-    profile: path.join(temp, 'profile'), ffmpeg, shutdown: { signal },
-    asset: () => ({ asset, library, file }),
-    importThumbnailSource: () => ({ assetId: asset.id, name: path.basename(file), path: file, root: temp,
+    profile: path.join(temp, 'profile'), ffmpeg: decoder, shutdown: { signal },
+    asset: () => ({ asset, library, file, candidates }),
+    importThumbnailSource: () => ({ assetId: asset.id, name: path.basename(file), path: file, root,
       open: () => fs.open(file, 'r') }),
   };
   const handler = mediaHandler(service);
@@ -54,8 +75,8 @@ async function posterFixture(t, blackFrames, redFrame, duration) {
       end(buffer) { bytes = buffer; },
     };
     const request = { headers: {}, method: 'GET' };
-    if (pending) await serve.importThumbnail(request, response, 'local', 'pending', signal);
-    else await serve(request, response, 'thumbnail', 'local', id, signal);
+    if (pending) await serve.importThumbnail(request, response, library.registrationId, 'pending', signal);
+    else await serve(request, response, 'thumbnail', library.registrationId, id, signal);
     assert.equal(status, 200);
     assert.equal(headers['Content-Type'], 'image/jpeg');
     return bytes;
@@ -73,7 +94,7 @@ function assertPosterColor(bytes, color) {
 }
 
 test('a nonblack first frame is kept even when the very next frame differs', { skip: !ffmpeg }, async t => {
-  const { thumbnail, cachedThumbnail } = await posterFixture(t, [], 0, 10);
+  const { thumbnail, cachedThumbnail } = await posterFixture(t, [1], 0, 10);
   const [grid, details] = await Promise.all([thumbnail(), thumbnail()]);
   assert.deepEqual(grid, details);
   assert.deepEqual(grid, await cachedThumbnail());
@@ -95,6 +116,22 @@ test('missing catalog duration and pending imports both use the midpoint from th
   assertPosterColor(await thumbnail(), 'red');
   assertPosterColor(await pendingThumbnail(), 'red');
 });
+
+test('a verified sync original can generate the midpoint poster without the GPL filter',
+  { skip: !ffmpeg || process.platform === 'win32' }, async t => {
+    const { thumbnail, cachedThumbnail } = await posterFixture(t, [0], 60, 10,
+      { sync: true, disabledFilters: ['blackframe'] });
+    const bytes = await thumbnail();
+    assertPosterColor(bytes, 'red');
+    assert.deepEqual(await cachedThumbnail(), bytes);
+  });
+
+test('optional black detection failure still returns a usable first-frame JPEG',
+  { skip: !ffmpeg || process.platform === 'win32' }, async t => {
+    const { thumbnail } = await posterFixture(t, [0], 60, 10,
+      { disabledFilters: ['blackdetect', 'blackframe'] });
+    assertPosterColor(await thumbnail(), 'black');
+  });
 
 test('a disk poster is returned while a different original is still waiting to decode', { skip: !ffmpeg }, async t => {
   const { service, thumbnail } = await posterFixture(t, [], 0, 10);

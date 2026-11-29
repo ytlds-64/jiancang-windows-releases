@@ -6,7 +6,8 @@ const { hostname } = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
-const { readWriteState, validateWriteOperation, conflictChoice, confirmDeletionConflict, historyField, syncDeviceMetadata } = require('./sync-library.cjs');
+const { readWriteState, validateWriteOperation, conflictChoice, confirmDeletionConflict, historyField,
+  syncDeviceMetadata, writeSyncDeviceProfile } = require('./sync-library.cjs');
 const { openContainedFile } = require('./original-file.cjs');
 const { webURL } = require('./local-workflow.cjs');
 const { tagChangePlan } = require('./tag-actions.cjs');
@@ -39,6 +40,7 @@ const media = new Map(Object.entries({
 const assetKinds = new Set([...media.values(), 'document']);
 
 let windowsDevice;
+let windowsModelReady;
 function currentWindowsDevice() {
   if (process.platform !== 'win32') return undefined;
   if (windowsDevice) return windowsDevice;
@@ -49,13 +51,16 @@ function currentWindowsDevice() {
   windowsDevice = syncDeviceMetadata({ platform: 'windows', name });
   const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe');
   const bios = 'HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS';
-  execFile(executable, ['query', bios, '/v', 'SystemProductName'], { windowsHide: true, timeout: 1_500 }, (error, stdout) => {
-    if (error) return;
-    const model = /\bSystemProductName[ \t]+REG_SZ[ \t]+([^\r\n]+)/i.exec(stdout)?.[1]?.trim();
-    if (!model || /^(?:system product name|default string|to be filled by o\.e\.m\.)$/i.test(model)) return;
-    const details = syncDeviceMetadata({ platform: 'windows', model });
-    if (details.model) windowsDevice.model = details.model;
-  });
+  windowsModelReady = new Promise(resolve => {
+    execFile(executable, ['query', bios, '/v', 'SystemProductName'], { windowsHide: true, timeout: 1_500 }, (error, stdout) => {
+      const model = !error && /\bSystemProductName[ \t]+REG_SZ[ \t]+([^\r\n]+)/i.exec(stdout)?.[1]?.trim();
+      if (model && !/^(?:system product name|default string|to be filled by o\.e\.m\.)$/i.test(model)) {
+        const details = syncDeviceMetadata({ platform: 'windows', model });
+        if (details.model) windowsDevice.model = details.model;
+      }
+      resolve();
+    });
+  }).catch(() => {});
   return windowsDevice;
 }
 
@@ -486,6 +491,7 @@ function changesCollectionStructure(command) {
 class DirectorySyncWriter {
   #db;
   #tail = Promise.resolve();
+  #deviceProfiles = new Map();
 
   constructor({ directory, publishOriginal, onChange, device } = {}) {
     if (!path.isAbsolute(directory ?? '')) throw new TypeError('A private sync journal directory is required.');
@@ -560,6 +566,20 @@ class DirectorySyncWriter {
   }
 
   studioDeviceID(libraryId) { return this.#producer(libraryId).device_id.toLowerCase(); }
+
+  publishDeviceProfile(entry) {
+    if (!this.#db || !entry.syncWritable || !this.device) return Promise.resolve(false);
+    const { root, libraryId } = entry;
+    const existing = this.#deviceProfiles.get(root);
+    if (existing) return existing;
+    const modelReady = this.device === windowsDevice ? windowsModelReady : undefined;
+    const work = Promise.resolve(modelReady)
+      .then(() => writeSyncDeviceProfile(root, libraryId, this.#producer(libraryId).device_id, this.device))
+      .catch(() => false)
+      .finally(() => this.#deviceProfiles.delete(root));
+    this.#deviceProfiles.set(root, work);
+    return work;
+  }
 
   status(libraryId) {
     if (!this.#db || typeof libraryId !== 'string') return { ...emptyStatus };

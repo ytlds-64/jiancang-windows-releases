@@ -2,7 +2,7 @@
 
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,6 +12,7 @@ const stagingFile = /^\.materialshelf-publish-([0-9a-f-]{36})$/i;
 const collectionDirectories = new Set(['集合', '未分类', '回收站', '历史原件']);
 const assetKinds = new Set(['image', 'video', 'pdf', 'audio', 'document', 'link']);
 const devicePlatforms = new Set(['windows', 'iphone', 'ipad']);
+const deviceProfileBytes = 4096;
 const providerWait = new Set(['ENOENT', 'ENODATA', 'EAGAIN', 'EBUSY', 'ETIMEDOUT', 'EIO', 'EACCES', 'EPERM', 'UNKNOWN']);
 const maxOperations = 100_000;
 const maxBytes = 64 * 1024 * 1024;
@@ -691,6 +692,97 @@ async function readManifest(root) {
   return manifest;
 }
 
+async function readyProfilePath(file, kind) {
+  try { return await inspect(file, kind); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+async function deviceProfileDirectory(root, create = false) {
+  let directory = root;
+  for (const part of ['blobs', '.studio', 'v1', 'devices']) {
+    const next = path.join(directory, part);
+    if (!await readyProfilePath(next, 'directory')) {
+      if (!create || part === 'blobs' || await readyProfilePath(path.join(directory, `.${part}.icloud`), 'file')) return null;
+      await fs.mkdir(next, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error; });
+      await inspect(next, 'directory');
+    }
+    directory = next;
+  }
+  return directory;
+}
+
+async function readDeviceProfile(directory, libraryId, deviceId) {
+  const file = path.join(directory, `${deviceId.toLowerCase()}.json`);
+  const { value } = await readJSON(file, deviceProfileBytes, invalidOperation);
+  const details = syncDeviceMetadata(value?.device);
+  if (value?.version !== 1 || value.libraryID !== libraryId || value.deviceID !== deviceId || !details) throw invalidOperation();
+  return details;
+}
+
+async function readConflictDeviceProfiles(root, libraryId, conflicts) {
+  const directory = await deviceProfileDirectory(root).catch(() => null);
+  if (!directory) return;
+  const candidates = conflicts.flatMap(conflict => conflict.candidates);
+  const ids = [...new Set(candidates.filter(candidate => !candidate.device?.model || !candidate.device?.name)
+    .map(candidate => candidate.deviceId))];
+  const devices = new Map();
+  for (let offset = 0; offset < ids.length; offset += maxConcurrentRecordReads) {
+    await Promise.all(ids.slice(offset, offset + maxConcurrentRecordReads).map(async id => {
+      const details = await readDeviceProfile(directory, libraryId, id).catch(() => null);
+      if (details) devices.set(id, details);
+    }));
+  }
+  for (const candidate of candidates) {
+    const profile = devices.get(candidate.deviceId);
+    if (profile && (!candidate.device || candidate.device.platform === profile.platform)) {
+      candidate.device = { ...profile, ...candidate.device };
+    }
+  }
+}
+
+async function writeSyncDeviceProfile(selectedDirectory, libraryId, deviceId, device) {
+  const details = syncDeviceMetadata(device);
+  if (!details || !isUUID(libraryId) || !isUUID(deviceId)) return false;
+  const root = await protocolRoot(selectedDirectory);
+  if (!samePath(root, path.resolve(selectedDirectory))) throw unsafePath();
+  const rootIdentity = await writeIdentity(root);
+  const manifest = await readManifest(root);
+  if (manifest.libraryID !== libraryId || manifest.version !== 6 || !isUUID(manifest.namingDeviceID)) return false;
+  const directory = await deviceProfileDirectory(root, true);
+  if (!directory) return false;
+  const identity = await writeIdentity(directory);
+  const name = `${deviceId.toLowerCase()}.json`;
+  const file = path.join(directory, name);
+  const prior = await readDeviceProfile(directory, libraryId, deviceId).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (prior?.platform === details.platform) {
+    if (!details.model && prior.model) details.model = prior.model;
+    if (prior.name === details.name && prior.model === details.model) return false;
+  }
+  const stage = path.join(directory, `.materialshelf-publish-${randomUUID()}`);
+  let created = false;
+  try {
+    const handle = await fs.open(stage, 'wx', 0o600);
+    created = true;
+    try {
+      await handle.writeFile(JSON.stringify({ version: 1, libraryID: libraryId, deviceID: deviceId, device: details }));
+      await handle.sync();
+    } finally { await handle.close(); }
+    const current = await readManifest(root);
+    if (await writeIdentity(root) !== rootIdentity || await writeIdentity(directory) !== identity ||
+        current.libraryID !== libraryId || current.version !== 6 || !isUUID(current.namingDeviceID) ||
+        await readyProfilePath(path.join(directory, `.${name}.icloud`), 'file')) return false;
+    if (await readyProfilePath(file, 'file')) await readDeviceProfile(directory, libraryId, deviceId);
+    await fs.rename(stage, file);
+    created = false;
+    return true;
+  } finally {
+    if (created && await writeIdentity(directory).catch(() => null) === identity) await fs.rm(stage, { force: true }).catch(() => {});
+  }
+}
+
 const fieldLabels = new Map(Object.entries({
   life: '素材是否存在', name: '名称', note: '备注', favorite: '收藏', rating: '评分',
   sourceURL: '来源', eagleID: 'Eagle 素材标识', createdAt: '创建日期', deletedAt: '回收站状态',
@@ -890,6 +982,7 @@ async function listSyncConflicts(selectedDirectory, expectedLibraryId, acknowled
     if (conflicts.length === conflictLimit) break;
     conflicts.push(describeConflict(cycle, entities, collections, writeReady, devices, 'collection-cycle'));
   }
+  if (manifest.version === 6 && conflicts.length) await readConflictDeviceProfiles(root, manifest.libraryID, conflicts);
   return { format: manifest.version, total, truncated: total > conflicts.length, conflicts, logIncomplete };
 }
 
@@ -1003,4 +1096,4 @@ const historyDefaults = new Map([
 ]);
 
 module.exports = { readLibrary, readWriteState, validateWriteOperation, listSyncConflicts, conflictChoice,
-  confirmDeletionConflict, historyField, protocolRoot, readManifest, readJSON, inspect, syncDeviceMetadata };
+  confirmDeletionConflict, historyField, protocolRoot, readManifest, readJSON, inspect, syncDeviceMetadata, writeSyncDeviceProfile };

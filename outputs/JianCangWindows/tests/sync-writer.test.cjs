@@ -406,6 +406,50 @@ test('round-trips device labels without changing conflict identity or requiring 
   assert.equal(after.signature, before.signature);
 });
 
+test('registers a device profile without a new delta and labels its old exact author ID', async t => {
+  const { entry, profile } = await setup(t);
+  await remote(entry, appleDevice, 1, mobileBirth, {}, true);
+  const legacyWriter = new DirectorySyncWriter({ directory: profile, device: { platform: 'unsupported' } });
+  await legacyWriter.initialize();
+  try { await legacyWriter.mutate(entry, { action: 'edit', ids: [assetID], note: '旧电脑修改' }); }
+  finally { await legacyWriter.close(); }
+  const [desktop] = await records(entry);
+  const phone = await remote(entry, appleDevice, 2, { note: wrap('string', '手机修改') });
+  const upperCaseDevice = otherDevice.toUpperCase();
+  const tablet = await remote(entry, upperCaseDevice, 1, { note: wrap('string', '平板修改') }, { [appleDevice]: 1 });
+  const list = async () => (await listSyncConflicts(entry.root, entry.libraryId)).conflicts[0];
+  const before = await list();
+  assert.ok(before.candidates.every(candidate => !candidate.device));
+
+  const device = { platform: 'windows', model: '验收机型号', name: 'WIN-BOARD' };
+  const writer = new DirectorySyncWriter({ directory: profile, device });
+  await writer.initialize();
+  t.after(() => writer.close());
+  const directory = path.join(entry.root, 'blobs', '.studio', 'v1', 'devices');
+  assert.equal(writer.status(entry.libraryId).pending, 0);
+  assert.equal(await writer.publishDeviceProfile(entry), false);
+  await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
+  assert.equal(await writer.publishDeviceProfile({ ...entry, syncWritable: true }), true);
+  const registered = JSON.parse(await fs.readFile(path.join(directory, `${desktop.deviceID}.json`), 'utf8'));
+  assert.deepEqual(registered, { version: 1, libraryID, deviceID: desktop.deviceID, device });
+  assert.equal(await writer.publishDeviceProfile({ ...entry, syncWritable: true }), false);
+  assert.deepEqual((await records(entry)).filter(operation => operation.deviceID === desktop.deviceID), [desktop]);
+
+  const peer = (id, record) => fs.writeFile(path.join(directory, id.toLowerCase() + '.json'), JSON.stringify(record));
+  const iphone = { platform: 'iphone', model: 'iPhone17,1' };
+  await peer(appleDevice, { version: 1, libraryID, deviceID: randomUUID(), device: iphone });
+  const ipad = { platform: 'ipad', model: 'iPad16,4' };
+  await peer(upperCaseDevice, { version: 1, libraryID, deviceID: upperCaseDevice, device: ipad });
+  const after = await list();
+  const candidates = new Map(after.candidates.map(candidate => [candidate.choiceId, candidate]));
+  assert.deepEqual(candidates.get(desktop.id).device, device);
+  assert.deepEqual(candidates.get(tablet.id).device, ipad);
+  assert.equal(candidates.get(phone.id).device, undefined);
+  assert.equal(candidates.get(phone.id).deviceId, appleDevice);
+  assert.equal(after.signature, before.signature);
+  assert.equal((await readLibrary(entry.root)).assets.length, 1);
+});
+
 test('rejects conflict choices after a newer peer value while keeping pending and old-format libraries read-only', async t => {
   const { entry, profile } = await setup(t);
   await remote(entry, appleDevice, 1, mobileBirth, {}, true);

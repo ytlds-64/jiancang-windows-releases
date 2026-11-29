@@ -169,13 +169,16 @@ async function thumbnailFrame(ffmpeg, file, signal, edge, heif, stdin = 'ignore'
 async function sampleVideoFrame(ffmpeg, input, signal, seconds, detectBlack, stdin = 'ignore') {
   const seek = seconds > 0 ? ['-ss', seconds.toFixed(6)] : [];
   const scale = 'scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2';
-  const filter = detectBlack ? `${scale},format=yuv420p,blackframe=amount=98:threshold=24` : scale;
+  // The bundled LGPL build includes blackdetect, but excludes blackframe.
+  const filter = detectBlack
+    ? `${scale},format=yuv420p,blackdetect=pic_th=0.98:pix_th=0.035,metadata=mode=print:key=lavfi.black_start`
+    : scale;
   let black = false;
   let remainder = '';
   const readBlackFrame = detectBlack ? chunk => {
     const lines = (remainder + chunk).split(/\r?\n/);
     remainder = lines.pop().slice(-512);
-    black ||= lines.some(line => /^\[Parsed_blackframe_\d+ @ [^\]]+\]\s+frame:0\s+pblack:\d+\b/.test(line));
+    black ||= lines.some(line => /^\[Parsed_metadata_\d+ @ [^\]]+\]\s+frame:0\s+pts:/.test(line));
   } : undefined;
   // FFmpeg can filter one frame ahead of the encoder. Only frame zero decides
   // whether to seek, and the first JPEG remains available as a fallback.
@@ -202,7 +205,12 @@ async function probePosterDuration(ffmpeg, input, stdin, signal) {
 
 async function choosePosterFrame(ffmpeg, duration, signal, withInput) {
   const sample = (seconds, detectBlack) => withInput((file, fd) => sampleVideoFrame(ffmpeg, file, signal, seconds, detectBlack, fd));
-  const first = await sample(0, true);
+  let first;
+  try { first = await sample(0, true); }
+  catch {
+    signal.throwIfAborted();
+    return (await sample(0, false)).bytes;
+  }
   if (!first.black) return first.bytes;
   try {
     const length = Number.isFinite(duration) && duration > 0 ? duration
