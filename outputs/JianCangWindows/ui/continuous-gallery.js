@@ -117,7 +117,8 @@
     return tiles;
   }
 
-  window.createContinuousGallery = function createContinuousGallery({ gallery, scroller, listHeader, makeCard, cardKey, updateCard }) {
+  window.createContinuousGallery = function createContinuousGallery({ gallery, scroller, listHeader, makeCard, cardKey, updateCard,
+    setCardVisible, disposeCard }) {
     let assets = [];
     let options = { layout: 'masonry', tileSize: 170, captions: true, selectedId: null };
     let layout = layoutCatalog([], 1, options, new Map());
@@ -149,7 +150,21 @@
       element.style.setProperty('--picture-height', `${tile.imageHeight}px`);
     }
 
+    function refreshVisibility(current = viewport()) {
+      if (!setCardVisible) return;
+      const visible = !scroller.inert && !document.hidden && current.bottom > current.top;
+      for (const { element, tile } of cards.values()) {
+        setCardVisible(element, visible && tile.y < current.bottom && tile.y + tile.imageHeight > current.top);
+      }
+    }
+
+    function removeCard(element) {
+      disposeCard?.(element);
+      element.remove();
+    }
+
     function exit(element) {
+      setCardVisible?.(element, false);
       element.inert = true;
       element.tabIndex = -1;
       delete element.dataset.assetId;
@@ -164,7 +179,7 @@
       ], { duration: 145, easing: 'ease-in', fill: 'forwards' });
       const cleanup = () => {
         departing.delete(element);
-        element.remove();
+        removeCard(element);
       };
       animation.onfinish = cleanup;
       animation.oncancel = cleanup;
@@ -184,7 +199,7 @@
         if (keep.has(id)) continue;
         cards.delete(id);
         if (previousBoxes?.has(id) && !layout.tiles.has(id)) exit(card.element);
-        else card.element.remove();
+        else removeCard(card.element);
       }
 
       // Walk in catalog order so tab traversal follows the actual list.
@@ -197,7 +212,7 @@
         const key = cardKey(tile.asset, layout.isList);
         if (card && (card.isList !== layout.isList || card.key !== key)) {
           if (card.element === insertionPoint) insertionPoint = insertionPoint.nextElementSibling;
-          card.element.remove();
+          removeCard(card.element);
           cards.delete(id);
           card = null;
         }
@@ -219,6 +234,7 @@
         if (element !== insertionPoint) gallery.insertBefore(element, insertionPoint);
         insertionPoint = element.nextElementSibling;
       }
+      refreshVisibility(current);
 
       if (focusedID && document.activeElement?.dataset?.assetId !== focusedID) {
         cards.get(focusedID)?.element.focus({ preventScroll: true });
@@ -284,7 +300,7 @@
       }
       for (const card of cards.values()) card.motion?.cancel();
       if (!useMotion) {
-        for (const element of departing) element.remove();
+        for (const element of departing) removeCard(element);
         departing.clear();
       }
 
@@ -323,6 +339,7 @@
     }
 
     scroller.addEventListener('scroll', () => schedule(), { passive: true });
+    if (setCardVisible) document.addEventListener('visibilitychange', () => refreshVisibility());
     new ResizeObserver(() => {
       const nextWidth = gallery.clientWidth;
       if ((dirtyLayout || nextWidth !== width) && nextWidth > 0) schedule(true);
@@ -418,6 +435,7 @@
     }
 
     return {
+      refreshVisibility,
       render(nextAssets, nextOptions = {}) {
         const { animate = false, preserveViewport = false, ...rest } = nextOptions;
         const sameLayout = !dirtyLayout && width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&

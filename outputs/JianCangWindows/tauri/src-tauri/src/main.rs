@@ -606,6 +606,8 @@ async fn library_command(
         | "browser-capture:disconnect"
         | "video-trim:probe"
         | "asset:video-metadata"
+        | "poster:cancel-requests"
+        | "poster:regenerate"
         | "studio:list"
         | "studio:write"
         | "video-trim:preview"

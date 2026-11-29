@@ -145,6 +145,11 @@ async function start(profile, version, installed, downloads) {
     if (CaptureService.handles(name)) return capture.command(name, args);
     if (name.startsWith('video-trim:')) return video.command(name, args);
     if (name === 'asset:video-metadata') return readVideoMetadata(service, args[0]);
+    if (name === 'poster:cancel-requests') {
+      serveMedia.cancelPosterRequests(args[0]);
+      return { ok: true };
+    }
+    if (name === 'poster:regenerate') return serveMedia.regenerateVideoPoster(args[0], args[1]);
     if (name === 'studio:list' || name === 'studio:write') {
       return service.serial(async () => {
         const [registrationId, kind, scope = null, id, payload, expected] = args;
@@ -236,7 +241,8 @@ async function start(profile, version, installed, downloads) {
       if (response.headersSent) { response.destroy(); return; }
       const localized = typeof error.code === 'string' && /^(EAGLE_|SYNC_)/.test(error.code);
       const message = error.code && !localized ? '无法读取或写入该位置，请检查位置、权限或可用空间。' : error.message;
-      respond(response, command ? 200 : 404, { ok: false, error: message || '操作未完成，请重试。' });
+      const status = command ? 200 : error.code === 'POSTER_QUEUE_BUSY' ? 429 : 404;
+      respond(response, status, { ok: false, error: message || '操作未完成，请重试。' });
     }
   });
   await new Promise((resolve, reject) => {

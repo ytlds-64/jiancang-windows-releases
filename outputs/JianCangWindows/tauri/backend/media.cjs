@@ -30,6 +30,8 @@ const imageThumbnailLimit = 64 * 1024 ** 2;
 const videoThumbnailLimit = 32 * 1024 ** 3;
 const legacyVideoStagingLimit = 512 * 1024 ** 2;
 const thumbnailBytes = 2 * 1024 ** 2;
+const maximumPosterQueue = 32;
+const posterRequestToken = /^[a-f0-9]{32}$/;
 const importThumbnailRequests = 64;
 const importThumbnailCacheEntries = 32;
 const heifDemuxers = 'mov,mp4,m4a,3gp,3g2,mj2';
@@ -108,23 +110,26 @@ async function audioWaveform(ffmpeg, file, signal) {
 }
 
 function boundedToolOutput(tool, args, signal, limit, stdin = 'ignore', onStderr) {
+  signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(tool, args, {
-      stdio: [stdin, 'pipe', onStderr ? 'pipe' : 'ignore'], signal, windowsHide: true,
+      stdio: [stdin, 'pipe', onStderr ? 'pipe' : 'ignore'], signal, killSignal: 'SIGKILL', windowsHide: true,
     });
     let count = 0;
+    let failure;
     const chunks = [];
-    const timer = setTimeout(() => child.kill(), 15_000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 15_000);
     child.stdout.on('data', chunk => {
       count += chunk.length;
-      if (count > limit) child.kill();
+      if (count > limit) child.kill('SIGKILL');
       else chunks.push(chunk);
     });
     child.stderr?.setEncoding('utf8');
     child.stderr?.on('data', onStderr);
-    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('error', error => { failure = error; });
     child.once('close', code => {
       clearTimeout(timer);
+      if (failure) return reject(failure);
       if (code !== 0 || count < 3 || count > limit) return reject(new Error('无法生成此素材的预览。'));
       resolve(Buffer.concat(chunks, count));
     });
@@ -364,10 +369,29 @@ function thumbnailRendition(asset, edge, still) {
   return asset.kind === 'video' ? 'tauri-video-jpeg-640-v4' : 'tauri-jpeg-640-v1';
 }
 
+function thumbnailCacheKey(library, asset, rendition) {
+  return JSON.stringify([rendition, library.registrationId, library.root, library.identity,
+    library.publicLibrary.libraryId, asset.id, asset.mediaRevision ?? asset.id, asset.extension, asset.byteCount]);
+}
+
+function posterQueueBusy() {
+  const error = new Error('视频封面正在排队。');
+  error.code = 'POSTER_QUEUE_BUSY';
+  error.statusCode = 429;
+  return error;
+}
+
 function mediaHandler(service) {
   const cache = new Map();
   const jobs = new Map();
   const disk = createThumbnailCache(path.join(service.profile, 'thumbnail-cache-v1'), { maxEntryBytes: thumbnailBytes + 1 });
+  const posterJobs = new Map();
+  const posterInvalidations = new Map();
+  const posterRebuilds = new Map();
+  const posterQueue = [];
+  let activePoster = null;
+  const posterRequests = new Map();
+  const cancelledPosterRequests = new Set();
   let decodeQueue = Promise.resolve();
   let queuedDecodes = 0;
   let pendingStillBytes = 0;
@@ -379,6 +403,33 @@ function mediaHandler(service) {
   let importLane = 0;
   let importRequests = 0;
 
+  function cancelPosterRequests(ids) {
+    if (!Array.isArray(ids) || ids.length > 128) throw new Error('视频封面请求数量不正确。');
+    for (const id of ids) {
+      if (typeof id !== 'string' || !posterRequestToken.test(id)) continue;
+      cancelledPosterRequests.add(id);
+      if (cancelledPosterRequests.size > 512) cancelledPosterRequests.delete(cancelledPosterRequests.values().next().value);
+      for (const controller of posterRequests.get(id) ?? []) controller.abort();
+    }
+  }
+
+  async function withPosterRequest(request, signal, defaultPriority, work) {
+    const id = request.headers['x-jiancang-poster-request'];
+    const hint = request.headers['x-jiancang-poster-priority'];
+    const priority = hint === 'viewport' ? 1 : hint === 'prefetch' ? 0 : defaultPriority;
+    if (typeof id !== 'string' || !posterRequestToken.test(id)) return work({ signal, priority });
+    if (cancelledPosterRequests.has(id)) throw new DOMException('取消视频封面请求。', 'AbortError');
+    const controller = new AbortController();
+    const requests = posterRequests.get(id) ?? new Set();
+    requests.add(controller);
+    posterRequests.set(id, requests);
+    try { return await work({ signal: AbortSignal.any([signal, controller.signal]), priority }); }
+    finally {
+      requests.delete(controller);
+      if (!requests.size) posterRequests.delete(id);
+    }
+  }
+
   function rememberImportedThumbnail(proof) {
     const preview = importCache.get(proof.provisionalId);
     if (!preview || preview.stamp !== proof.sourceStamp) return;
@@ -387,7 +438,7 @@ function mediaHandler(service) {
     committedImports.set(key, { proof, preview });
   }
 
-  async function reuseImportedThumbnail(original, rendition) {
+  async function reuseImportedThumbnail(original, rendition, signal) {
     const { library, asset } = original;
     const key = `${library.registrationId}:${asset.id}`;
     const candidate = committedImports.get(key);
@@ -396,7 +447,6 @@ function mediaHandler(service) {
     if (library.root !== proof.root || library.publicLibrary.libraryId !== proof.libraryId || asset.trashed ||
         !asset.available || asset.kind !== preview.kind || asset.extension !== preview.extension ||
         (asset.duration ?? null) !== preview.duration || rendition !== preview.rendition) return null;
-    const signal = service.shutdown.signal;
     try {
       if (library.publicLibrary.kind === 'local') {
         if (!proof.destinationStamp || proof.mediaRevision !== asset.mediaRevision) return null;
@@ -420,16 +470,131 @@ function mediaHandler(service) {
     cache.set(key, bytes);
   }
 
-  async function generateThumbnail(original, edge = 640, still) {
+  function settlePosterJob(job, bytes, error) {
+    if (job.settled) return;
+    job.settled = true;
+    if (posterJobs.get(job.key) === job) posterJobs.delete(job.key);
+    const queued = posterQueue.indexOf(job);
+    if (queued >= 0) posterQueue.splice(queued, 1);
+    job.resolve({ bytes, error });
+  }
+
+  function stopPosterJob(job) {
+    job.controller.abort();
+    settlePosterJob(job, null);
+  }
+
+  function posterPriority(job) {
+    let priority = 0;
+    for (const consumer of job.consumers) priority = Math.max(priority, consumer.priority);
+    return priority;
+  }
+
+  async function decodeVideoPoster(job) {
+    const { original, rendition, key, signal, started } = job;
+    signal.throwIfAborted();
+    await checkFolder(original.library);
+    const imported = await reuseImportedThumbnail(original, rendition, signal);
+    const poster = imported ? { bytes: imported, cacheable: true } : await videoPoster(service.ffmpeg, original, signal);
+    signal.throwIfAborted();
+    if (poster?.cacheable && started === generation) {
+      rememberThumbnail(key, poster.bytes);
+      await disk.set(key, { bytes: poster.bytes, type: 'image/jpeg' });
+    }
+    return poster?.bytes ?? null;
+  }
+
+  function runNextPoster() {
+    if (activePoster || !posterQueue.length) return;
+    let next = 0;
+    for (let index = 1; index < posterQueue.length; index++) {
+      if (posterPriority(posterQueue[index]) > posterPriority(posterQueue[next])) next = index;
+    }
+    const [job] = posterQueue.splice(next, 1);
+    activePoster = job;
+    void decodeVideoPoster(job).then(bytes => settlePosterJob(job, bytes), () => settlePosterJob(job, null)).finally(() => {
+      activePoster = null;
+      runNextPoster();
+    });
+  }
+
+  async function preparePosterJob(job) {
+    try {
+      const stored = await disk.get(job.key);
+      job.signal.throwIfAborted();
+      if (stored) {
+        await checkFolder(job.original.library);
+        job.signal.throwIfAborted();
+        if (job.started === generation) rememberThumbnail(job.key, stored.bytes);
+        settlePosterJob(job, stored.bytes);
+        return;
+      }
+      if (posterQueue.length + Number(Boolean(activePoster)) >= maximumPosterQueue) {
+        const priority = posterPriority(job);
+        let displaced;
+        for (const queued of posterQueue) {
+          if (posterPriority(queued) < priority && (!displaced || posterPriority(queued) <= posterPriority(displaced))) {
+            displaced = queued;
+          }
+        }
+        if (!displaced) {
+          settlePosterJob(job, null, posterQueueBusy());
+          return;
+        }
+        settlePosterJob(displaced, null, posterQueueBusy());
+      }
+      posterQueue.push(job);
+      runNextPoster();
+    } catch {
+      settlePosterJob(job, null);
+    }
+  }
+
+  async function requestVideoPoster(original, rendition, key, request) {
+    const signal = request?.signal;
+    signal?.throwIfAborted();
+    const consumer = { priority: request?.priority ?? 2 };
+    let job = posterJobs.get(key);
+    if (!job) {
+      const controller = new AbortController();
+      const { promise, resolve } = Promise.withResolvers();
+      job = { original, rendition, key, controller, promise, resolve, consumers: new Set(), settled: false,
+        signal: AbortSignal.any([controller.signal, service.shutdown.signal]), started: generation };
+      posterJobs.set(key, job);
+      void preparePosterJob(job);
+    }
+    job.consumers.add(consumer);
+    let abort;
+    try {
+      const result = await (signal ? Promise.race([job.promise, new Promise(resolve => {
+        abort = () => resolve({ bytes: null });
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+      })]) : job.promise);
+      signal?.throwIfAborted();
+      if (result.error) throw result.error;
+      return result.bytes;
+    } finally {
+      if (abort) signal.removeEventListener('abort', abort);
+      job.consumers.delete(consumer);
+      if (!job.settled && !job.consumers.size) stopPosterJob(job);
+    }
+  }
+
+  async function generateThumbnail(original, edge = 640, still, posterRequest) {
     const { library, asset, file, candidates } = original;
     if (!file || !service.ffmpeg || (!still && !canGenerateThumbnail(asset, service.ffmpeg))) return null;
     await clearing?.catch(() => {});
     const heif = Boolean(still) || heifExtensions.has(asset.extension);
     const waveform = asset.kind === 'audio';
     const rendition = thumbnailRendition(asset, edge, still);
-    const key = JSON.stringify([rendition, library.registrationId, library.root, library.identity,
-      library.publicLibrary.libraryId, asset.id, asset.mediaRevision ?? asset.id, asset.extension, asset.byteCount]);
+    const key = thumbnailCacheKey(library, asset, rendition);
+    if (asset.kind === 'video') {
+      await posterInvalidations.get(key);
+      posterRequest?.signal?.throwIfAborted();
+    }
     if (cache.has(key)) return cache.get(key);
+    if (asset.kind === 'video') return requestVideoPoster(original, rendition, key, posterRequest);
     if (jobs.has(key)) return jobs.get(key);
     const stillSize = still?.length ?? 0;
     if (pendingStillBytes + stillSize > imageThumbnailLimit) return null;
@@ -453,13 +618,8 @@ function mediaHandler(service) {
         const decode = waveform ? input => audioWaveform(service.ffmpeg, input, signal)
           : input => thumbnailFrame(service.ffmpeg, input, signal, edge, heif);
         const folder = fileDirectory(library);
-        let bytes = await reuseImportedThumbnail(original, rendition);
-        if (!bytes && asset.kind === 'video') {
-          const poster = await videoPoster(service.ffmpeg, original, signal);
-          if (!poster?.cacheable) return poster?.bytes ?? null;
-          bytes = poster.bytes;
-        }
-        bytes ??= await (still ? decodeHeifStill(still, signal, decode)
+        const imported = await reuseImportedThumbnail(original, rendition, signal);
+        const bytes = imported ?? await (still ? decodeHeifStill(still, signal, decode)
           : folder ? withReadOnlyThumbnailFile(folder, file, asset.byteCount, signal, decode)
           : withVerifiedThumbnailFile(library.root, candidates || [file], asset, signal, decode));
         if (bytes && started === generation) {
@@ -478,7 +638,33 @@ function mediaHandler(service) {
     return job;
   }
 
-  const serve = async (request, response, role, registrationId, id, signal) => {
+  function regenerateVideoPoster(registrationId, id) {
+    if (typeof registrationId !== 'string' || typeof id !== 'string') throw new Error('请选择可用的视频素材。');
+    const original = service.asset(id, registrationId);
+    const { library, asset, file } = original;
+    if (asset.kind !== 'video' || !file || !canGenerateThumbnail(asset, service.ffmpeg)) {
+      throw new Error('视频原件暂不可用，无法重建封面。');
+    }
+    const key = thumbnailCacheKey(library, asset, thumbnailRendition(asset, 640));
+    const existing = posterRebuilds.get(key);
+    if (existing) return existing;
+    const job = posterJobs.get(key);
+    if (job) stopPosterJob(job);
+    cache.delete(key);
+    committedImports.delete(`${library.registrationId}:${asset.id}`);
+    // Disk writes issued by the previous job are serialized before this removal.
+    const invalidation = disk.remove(key).finally(() => posterInvalidations.delete(key));
+    posterInvalidations.set(key, invalidation);
+    const rebuild = invalidation.then(async () => {
+      const bytes = await generateThumbnail(original);
+      if (!bytes || !cache.has(key)) throw new Error('暂时无法重建完整的视频封面。');
+      return { ok: true };
+    }).finally(() => posterRebuilds.delete(key));
+    posterRebuilds.set(key, rebuild);
+    return rebuild;
+  }
+
+  async function serveRole(request, response, role, registrationId, id, signal, posterRequest) {
     if (!roles.has(role)) throw new Error('该预览类型尚不支持。');
     const original = service.asset(id, registrationId);
     const { asset, library, sourceThumbnail } = original;
@@ -496,6 +682,17 @@ function mediaHandler(service) {
       }
       const sourceType = sourceThumbnail && images.get(sourceThumbnail.extension);
       if (sourceType) {
+        if (asset.kind === 'video') {
+          const key = thumbnailCacheKey(library, asset, thumbnailRendition(asset, 640));
+          await posterInvalidations.get(key);
+          const generated = cache.get(key) || (await disk.get(key))?.bytes;
+          signal.throwIfAborted();
+          if (generated) {
+            await checkFolder(library);
+            sendBytes(request, response, generated, 'image/jpeg');
+            return;
+          }
+        }
         await checkFolder(library);
         const thumbnail = await openContainedFile(path.join(library.root, 'images'), sourceThumbnail.file, sourceThumbnail.byteCount).catch(() => null);
         if (thumbnail) {
@@ -505,7 +702,7 @@ function mediaHandler(service) {
         }
       }
       if (asset.kind !== 'audio' && !heifExtensions.has(asset.extension)) {
-        const generated = await generateThumbnail(original);
+        const generated = await generateThumbnail(original, 640, undefined, posterRequest);
         signal.throwIfAborted();
         if (generated) { sendBytes(request, response, generated, 'image/jpeg'); return; }
       }
@@ -547,14 +744,19 @@ function mediaHandler(service) {
       const extra = type === 'application/pdf' ? { 'Content-Security-Policy': "sandbox; default-src 'none'", 'Content-Disposition': 'attachment' } : undefined;
       await sendFile(request, response, handle, asset.byteCount, type, signal, 0, extra);
     } finally { await handle.close(); }
-  };
-  serve.importThumbnail = async (request, response, registrationId, taskId, requestSignal) => {
+  }
+
+  const serve = (request, response, role, registrationId, id, signal) => role === 'thumbnail'
+    ? withPosterRequest(request, signal, 2, posterRequest => serveRole(request, response, role, registrationId, id, posterRequest.signal, posterRequest))
+    : serveRole(request, response, role, registrationId, id, signal);
+
+  async function serveImportThumbnail(request, response, registrationId, taskId, posterRequest) {
     const unavailable = () => new Error('这份素材暂时没有可用的导入预览。');
     if (importRequests >= importThumbnailRequests) throw unavailable();
     const lane = importLane;
     importLane = (importLane + 1) % importLanes.length;
     importRequests++;
-    const signal = AbortSignal.any([requestSignal, AbortSignal.timeout(12_000)]);
+    const signal = AbortSignal.any([posterRequest.signal, AbortSignal.timeout(12_000)]);
     const work = importLanes[lane].then(async () => {
       signal.throwIfAborted();
       const source = service.importThumbnailSource(registrationId, taskId);
@@ -577,7 +779,7 @@ function mediaHandler(service) {
           }
         }
       }
-      const bytes = source.original ? await generateThumbnail(source.original)
+      const bytes = source.original ? await generateThumbnail(source.original, 640, undefined, { ...posterRequest, signal })
         : await pendingFileThumbnail(source, service.ffmpeg, signal, importCache);
       signal.throwIfAborted();
       if (!bytes || service.importThumbnailSource(registrationId, taskId)?.assetId !== source.assetId) throw unavailable();
@@ -585,9 +787,16 @@ function mediaHandler(service) {
     });
     importLanes[lane] = work.catch(() => {});
     try { await work; }
-    catch { throw unavailable(); }
+    catch (error) {
+      if (error.code === 'POSTER_QUEUE_BUSY') throw error;
+      throw unavailable();
+    }
     finally { importRequests--; }
-  };
+  }
+  serve.importThumbnail = (request, response, registrationId, taskId, signal) =>
+    withPosterRequest(request, signal, 0, posterRequest => serveImportThumbnail(request, response, registrationId, taskId, posterRequest));
+  serve.cancelPosterRequests = cancelPosterRequests;
+  serve.regenerateVideoPoster = regenerateVideoPoster;
   serve.thumbnailStatus = disk.status;
   serve.rememberImportedThumbnail = rememberImportedThumbnail;
   serve.clearThumbnails = () => {

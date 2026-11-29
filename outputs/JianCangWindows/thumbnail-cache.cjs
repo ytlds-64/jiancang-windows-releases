@@ -220,7 +220,13 @@ function createThumbnailCache(directory, { maxBytes = 128 * MiB, maxEntries = 81
     }).catch(() => null);
   }
 
-  return { get, set, status, clear, warm: initialize };
+  function remove(key) {
+    return serialized(async () => {
+      if (await initialize()) await forget(cacheFilename(key));
+    });
+  }
+
+  return { get, set, remove, status, clear, warm: initialize };
 }
 
 module.exports = { createThumbnailCache, sourceStamp, thumbnailSourceRevision };

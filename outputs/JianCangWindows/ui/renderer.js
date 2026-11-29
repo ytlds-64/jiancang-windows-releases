@@ -163,7 +163,15 @@ const collectionFinder = window.createJianCangCollectionFinder({ dialog: byId('c
   }), onPick: openFoundCollection });
 const listHeader = byId('asset-list-header');
 const sortSelect = byId('sort-select');
-const continuous = window.createContinuousGallery({ gallery, scroller: scrollingGallery, listHeader, makeCard, cardKey, updateCard });
+const cardVideoPosters = new WeakMap();
+const queuedCardPosters = new Set();
+const maximumActiveCardPosters = 6;
+let activeCardPosters = 0;
+let cardPosterPumpScheduled = false;
+const continuous = window.createContinuousGallery({ gallery, scroller: scrollingGallery, listHeader, makeCard, cardKey, updateCard,
+  setCardVisible: (element, visible) => cardVideoPosters.get(element)?.setVisible(visible),
+  disposeCard: element => cardVideoPosters.get(element)?.dispose(),
+});
 const audioCardPreview = window.createJianCangAudioCardPreview({ gallery, scroller: scrollingGallery,
   enabled: () => !viewer && !batchMode && !document.querySelector('dialog[open]') });
 const cancelMarquee = continuous.selectMarquee({
@@ -1739,8 +1747,16 @@ async function prepareAssetDrag(asset, { announceReady = true } = {}) {
 
 async function retryAssetPreview(asset) {
   if (!asset.available) await requestState('refresh', asset.sourceLibraryId);
-  const current = assetById.get(asset.id);
+  let current = assetById.get(asset.id);
   if (!current) return;
+  const rebuild = window.jiancangTauriPlatform?.rebuildVideoPoster;
+  if (current.kind === 'video' && rebuild) {
+    try { await rebuild(current.sourceLibraryId, current.sourceAssetId); }
+    catch (error) { showToast(error.message || '无法重建视频封面，请重试。'); return; }
+    current = assetById.get(asset.id);
+    if (!current) return;
+    showToast('视频封面已重建。');
+  }
   if (retryKeys.size >= 512) retryKeys.delete(retryKeys.keys().next().value);
   retryKeys.set(current.id, String(Date.now()));
   const card = continuous.focus(current.id, { scroll: false, focus: false });
@@ -2304,7 +2320,108 @@ function loadThumbnail(image, asset, canUseOriginal, handlers) {
   loadImageSources(image, [assetURL('thumbnail', asset), canUseOriginal && assetURL('original', asset)], handlers);
 }
 
+function scheduleCardPosters() {
+  if (cardPosterPumpScheduled) return;
+  cardPosterPumpScheduled = true;
+  queueMicrotask(() => {
+    // A same-frame scroll or layout change may have moved a queued card.
+    continuous.refreshVisibility();
+    while (activeCardPosters < maximumActiveCardPosters && queuedCardPosters.size) {
+      const request = queuedCardPosters.values().next().value;
+      queuedCardPosters.delete(request);
+      activeCardPosters++;
+      void request().finally(() => {
+        activeCardPosters--;
+        scheduleCardPosters();
+      });
+    }
+    cardPosterPumpScheduled = false;
+  });
+}
+
+function mountVideoCardPoster(image, asset, button, visible, loaded) {
+  const url = asset.importing ? asset.previewURL : assetURL('thumbnail', asset);
+  const fetchThumbnail = window.jiancangTauriPlatform.fetchThumbnail;
+  let active;
+  let objectURL;
+  let retryTimer;
+  let retries = 0;
+  let settled = false;
+
+  function releaseURL() {
+    if (!objectURL) return;
+    URL.revokeObjectURL(objectURL);
+    objectURL = undefined;
+  }
+
+  function fail() {
+    settled = true;
+    releaseURL();
+    image.remove();
+  }
+
+  function enqueue() {
+    if (settled || active || !poster.visible) return;
+    queuedCardPosters.add(requestPoster);
+    scheduleCardPosters();
+  }
+
+  async function requestPoster() {
+    if (settled || active || !poster.visible || !button.isConnected) return;
+    const request = new AbortController();
+    active = request;
+    try {
+      const response = await fetchThumbnail(url, { priority: 'viewport', signal: request.signal });
+      if (request.signal.aborted) return;
+      if (response.status === 429) {
+        if (retries < 2) retryTimer = setTimeout(enqueue, 180 * ++retries);
+        return;
+      }
+      if (!response.ok) { fail(); return; }
+      const blob = await response.blob();
+      if (request.signal.aborted) return;
+      if (!blob.size || !blob.type.startsWith('image/')) { fail(); return; }
+      settled = true;
+      objectURL = URL.createObjectURL(blob);
+      image.src = objectURL;
+    } catch {
+      if (!request.signal.aborted) fail();
+    } finally {
+      if (active === request) active = undefined;
+    }
+  }
+
+  const poster = {
+    visible: false,
+    setVisible(next) {
+      if (poster.visible === next) return;
+      poster.visible = next;
+      if (next) {
+        retries = 0;
+        enqueue();
+      } else {
+        clearTimeout(retryTimer);
+        queuedCardPosters.delete(requestPoster);
+        active?.abort();
+        active = undefined;
+      }
+    },
+    dispose() {
+      poster.setVisible(false);
+      releaseURL();
+      if (cardVideoPosters.get(button) === poster) cardVideoPosters.delete(button);
+    },
+  };
+  image.addEventListener('load', loaded, { once: true });
+  image.addEventListener('error', fail, { once: true });
+  cardVideoPosters.set(button, poster);
+  poster.setVisible(visible);
+}
+
 function mountCardThumbnail(picture, asset, button) {
+  const priorPoster = cardVideoPosters.get(button);
+  const visible = priorPoster?.visible ?? false;
+  priorPoster?.dispose();
   picture.querySelector('img')?.remove();
   const thumbnail = node('img');
   const waveform = asset.kind === 'audio' && Boolean(window.jiancangTauriPlatform);
@@ -2316,15 +2433,20 @@ function mountCardThumbnail(picture, asset, button) {
   thumbnail.loading = 'lazy';
   thumbnail.decoding = asset.importing ? 'async' : 'sync';
   thumbnail.draggable = false;
-  loadThumbnail(thumbnail, asset, asset.available && (asset.kind === 'image' || asset.extension === 'livp'), {
-    loaded: () => {
-      if (waveform) picture.classList.add('audio-waveform-ready');
-      if (!button.isConnected || mediaRatio(asset.width, asset.height)) return;
-      const ratio = mediaRatio(thumbnail.naturalWidth, thumbnail.naturalHeight);
-      if (ratio) continuous.setRatio(asset.id, ratio);
-    },
-    failed: () => thumbnail.remove(),
-  });
+  const loaded = () => {
+    if (waveform) picture.classList.add('audio-waveform-ready');
+    if (!button.isConnected || mediaRatio(asset.width, asset.height)) return;
+    const ratio = mediaRatio(thumbnail.naturalWidth, thumbnail.naturalHeight);
+    if (ratio) continuous.setRatio(asset.id, ratio);
+  };
+  if (asset.kind === 'video' && window.jiancangTauriPlatform?.fetchThumbnail) {
+    thumbnail.loading = 'eager';
+    thumbnail.decoding = 'async';
+    mountVideoCardPoster(thumbnail, asset, button, visible, loaded);
+  } else {
+    loadThumbnail(thumbnail, asset, asset.available && (asset.kind === 'image' || asset.extension === 'livp'),
+      { loaded, failed: () => thumbnail.remove() });
+  }
   picture.append(thumbnail);
 }
 
@@ -3499,6 +3621,7 @@ function openViewer(asset, card) {
   document.body.classList.add('in-viewer');
   byId('viewer-focus').setAttribute('aria-pressed', 'false');
   scrollingGallery.inert = true;
+  continuous.refreshVisibility();
   document.querySelector('.gallery-toolbar').inert = true;
   viewerElement.hidden = false;
   updateViewer();
@@ -3547,10 +3670,11 @@ function finishCloseViewer(closing, restore, from) {
   workspace.classList.remove('viewer-focus');
   scrollingGallery.inert = false;
   document.querySelector('.gallery-toolbar').inert = false;
-  if (!restore) return;
+  if (!restore) { continuous.refreshVisibility(); return; }
   selectAsset(assetById.has(entryId) ? entryId : null);
   scrollingGallery.scrollTop = scrollTop;
   if (!continuous.focus(entryId, { scroll: false })) searchInput.focus({ preventScroll: true });
+  continuous.refreshVisibility();
   if (from) {
     const card = continuous.renderedCard(assetId);
     const cover = card?.querySelector('.asset-picture img');

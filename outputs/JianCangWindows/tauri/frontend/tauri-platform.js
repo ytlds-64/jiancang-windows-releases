@@ -5,6 +5,7 @@
   const listeners = new Map();
   const monitoredImports = new Map();
   const connectedImports = new Set();
+  const posterCancellations = new Set();
   const libraryChanges = new Set(['library:choose', 'library:switch', 'library:refresh',
     'library:refresh-all', 'library:relocate', 'library:remove', 'local:create']);
   const importChanges = new Set(['local-import:choose', 'local-import:retry',
@@ -50,6 +51,32 @@
   async function call(name, args = []) {
     try { return await nativeInvoke('library_command', { name, args }); }
     catch (error) { throw error instanceof Error ? error : new Error(String(error || '操作未完成。')); }
+  }
+
+  function cancelPosterRequest(token) {
+    if (!posterCancellations.size) queueMicrotask(() => {
+      const tokens = [...posterCancellations];
+      posterCancellations.clear();
+      for (let offset = 0; offset < tokens.length; offset += 128) {
+        void call('poster:cancel-requests', [tokens.slice(offset, offset + 128)]).catch(() => {});
+      }
+    });
+    posterCancellations.add(token);
+  }
+
+  async function fetchThumbnail(value, { priority = 'viewport', signal } = {}) {
+    const safeURL = playbackURL(value);
+    if (!safeURL) throw new Error('封面位置无效。');
+    const url = new URL(safeURL);
+    if (!/^\/(thumbnail|import-thumbnail)\//.test(url.pathname)) throw new Error('封面位置无效。');
+    signal?.throwIfAborted();
+    const token = crypto.randomUUID().replaceAll('-', '');
+    url.searchParams.set('posterRequest', token);
+    url.searchParams.set('posterPriority', priority === 'prefetch' ? 'prefetch' : 'viewport');
+    const cancel = () => cancelPosterRequest(token);
+    signal?.addEventListener('abort', cancel, { once: true });
+    try { return await fetch(url, { signal }); }
+    finally { signal?.removeEventListener('abort', cancel); }
   }
 
   async function readSuggestionPages(batch) {
@@ -488,6 +515,8 @@
   Object.defineProperty(window, 'jiancangTauriPlatform', {
     value: Object.freeze({
       contextBridge, ipcRenderer: renderer, mediaURL, playbackURL,
+      fetchThumbnail,
+      rebuildVideoPoster: (registration, asset) => call('poster:regenerate', [registration, asset]),
       webUtils: Object.freeze({ getPathForFile: () => '' }),
     }),
   });

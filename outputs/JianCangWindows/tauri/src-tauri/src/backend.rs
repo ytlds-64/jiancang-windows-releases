@@ -172,6 +172,11 @@ impl Backend {
         if let Some(range) = media_range(request) {
             forward = forward.header(header::RANGE, range);
         }
+        if let Some((token, priority)) = poster_request(request) {
+            forward = forward
+                .header("x-jiancang-poster-request", token)
+                .header("x-jiancang-poster-priority", priority);
+        }
         let response = forward.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
         let mut result = Response::builder().status(response.status());
         for name in [
@@ -193,6 +198,29 @@ impl Backend {
         };
         result.body(bytes).map_err(|_| StatusCode::BAD_GATEWAY)
     }
+}
+
+fn poster_request(request: &Request<Vec<u8>>) -> Option<(&str, &str)> {
+    let uri = request.uri();
+    if request.method() != Method::GET
+        || !(uri.path().starts_with("/thumbnail/") || uri.path().starts_with("/import-thumbnail/"))
+    {
+        return None;
+    }
+    let mut token = None;
+    let mut priority = None;
+    for (name, value) in uri.query()?.split('&').filter_map(|part| part.split_once('=')) {
+        match name {
+            "posterRequest" if value.len() == 32
+                && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) =>
+            {
+                token = Some(value);
+            }
+            "posterPriority" if matches!(value, "viewport" | "prefetch") => priority = Some(value),
+            _ => {}
+        }
+    }
+    Some((token?, priority?))
 }
 
 fn media_range(request: &Request<Vec<u8>>) -> Option<header::HeaderValue> {

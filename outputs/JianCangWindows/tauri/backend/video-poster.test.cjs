@@ -73,15 +73,15 @@ process.exit(result.status ?? 1);
       open: () => fs.open(file, 'r') }),
   };
   const handler = mediaHandler(service);
-  async function thumbnail(serve = handler, pending = false, id = asset.id) {
+  async function thumbnail(serve = handler, pending = false, id = asset.id, options = {}) {
     let status, headers, bytes;
     const response = {
       writeHead(code, values) { status = code; headers = values; },
       end(buffer) { bytes = buffer; },
     };
-    const request = { headers: {}, method: 'GET' };
-    if (pending) await serve.importThumbnail(request, response, library.registrationId, 'pending', signal);
-    else await serve(request, response, 'thumbnail', library.registrationId, id, signal);
+    const request = { headers: options.headers ?? {}, method: 'GET' };
+    if (pending) await serve.importThumbnail(request, response, library.registrationId, 'pending', options.signal ?? signal);
+    else await serve(request, response, 'thumbnail', library.registrationId, id, options.signal ?? signal);
     assert.equal(status, 200);
     assert.equal(headers['Content-Type'], 'image/jpeg');
     return bytes;
@@ -109,6 +109,31 @@ test('a nonblack first frame is kept even when the very next frame differs', { s
 test('a black opening frame selects the exact midpoint from a known duration', { skip: !ffmpeg }, async t => {
   const { thumbnail } = await posterFixture(t, [0], 60, 10);
   assertPosterColor(await thumbnail(), 'red');
+});
+
+test('rebuilding a video replaces its cached cover and retains other entries', { skip: !ffmpeg }, async t => {
+  const { service, thumbnail, cachedThumbnail } = await posterFixture(t, [0], 60, 10);
+  const { asset, library, file } = service.asset();
+  const keyFor = id => JSON.stringify(['tauri-video-jpeg-640-v4', library.registrationId, library.root, library.identity,
+    library.publicLibrary.libraryId, id, id, asset.extension, asset.byteCount]);
+  const black = execFileSync(ffmpeg, ['-hide_banner', '-v', 'error', '-i', file, '-frames:v', '1',
+    '-f', 'image2pipe', '-c:v', 'mjpeg', '-threads', '1', 'pipe:1'], { windowsHide: true });
+  assertPosterColor(black, 'black');
+  const directory = path.join(service.profile, 'thumbnail-cache-v1');
+  const disk = createThumbnailCache(directory);
+  await disk.set(keyFor(asset.id), { bytes: black, type: 'image/jpeg' });
+  await disk.set(keyFor('unrelated'), { bytes: black, type: 'image/jpeg' });
+  const serve = mediaHandler(service);
+  assert.deepEqual(await thumbnail(serve), black);
+
+  const first = serve.regenerateVideoPoster(library.registrationId, asset.id);
+  const second = serve.regenerateVideoPoster(library.registrationId, asset.id);
+  assert.equal(first, second, 'Repeated clicks share one rebuild');
+  assert.deepEqual(await first, { ok: true });
+  const generated = await thumbnail(serve);
+  assertPosterColor(generated, 'red');
+  assert.deepEqual(await cachedThumbnail(), generated);
+  assert.deepEqual((await createThumbnailCache(directory).get(keyFor('unrelated'))).bytes, black);
 });
 
 test('a black opening frame selects the exact midpoint even if that frame is black', { skip: !ffmpeg }, async t => {
@@ -186,3 +211,159 @@ test('a disk poster is returned while a different original is still waiting to d
     await cold;
   }
 });
+
+function trackedPoster(id, priority = 'viewport') {
+  const token = id.toString(16).padStart(32, '0');
+  return { token, headers: { 'x-jiancang-poster-request': token, 'x-jiancang-poster-priority': priority } };
+}
+
+async function posterQueueFixture(t, names) {
+  const { service, thumbnail } = await posterFixture(t, [], 0, 10);
+  const original = service.asset();
+  const sources = new Map();
+  await Promise.all(names.map(async id => {
+    const file = path.join(path.dirname(original.file), `${id}.mp4`);
+    await fs.copyFile(original.file, file);
+    sources.set(id, { ...original, file, asset: { ...original.asset, id } });
+  }));
+  const serve = mediaHandler({ ...service, asset: id => sources.get(id) });
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const opened = [];
+  const sourceIds = new Map([...sources].map(([id, source]) => [source.file, id]));
+  const lstat = fs.lstat;
+  t.mock.method(fs, 'lstat', async (file, options) => {
+    const id = sourceIds.get(file);
+    if (id) opened.push(id);
+    if (id === names[0]) {
+      entered.resolve();
+      await resume.promise;
+    }
+    return lstat(file, options);
+  });
+  return { request: (id, options) => thumbnail(serve, false, id, options), cancel: serve.cancelPosterRequests,
+    entered: entered.promise, release: resume.resolve, opened };
+}
+
+test('viewport posters jump ahead of prefetch and offscreen jobs never open their originals',
+  { skip: !ffmpeg, timeout: 8000 }, async t => {
+    const queue = await posterQueueFixture(t, ['holding', 'prefetch', 'offscreen', 'viewport', 'details', 'cancelledEarly']);
+    const holding = queue.request('holding');
+    try {
+      await queue.entered;
+      const prefetch = queue.request('prefetch', trackedPoster(1, 'prefetch'));
+      const offscreenOptions = trackedPoster(2);
+      const offscreen = assert.rejects(queue.request('offscreen', offscreenOptions), { name: 'AbortError' });
+      const viewport = queue.request('viewport', trackedPoster(3));
+      const details = queue.request('details');
+      const early = trackedPoster(4);
+      queue.cancel([early.token, offscreenOptions.token]);
+      await assert.rejects(queue.request('cancelledEarly', early), { name: 'AbortError' });
+      await offscreen;
+      queue.release();
+      await Promise.all([holding, prefetch, viewport, details]);
+      assert.deepEqual(queue.opened, ['holding', 'details', 'viewport', 'prefetch']);
+    } finally {
+      queue.release();
+      await holding;
+    }
+  });
+
+test('disconnecting one request keeps a shared poster alive for its other consumer',
+  { skip: !ffmpeg, timeout: 8000 }, async t => {
+    const queue = await posterQueueFixture(t, ['shared']);
+    const controller = new AbortController();
+    const first = assert.rejects(queue.request('shared', { ...trackedPoster(1), signal: controller.signal }), { name: 'AbortError' });
+    let second;
+    try {
+      await queue.entered;
+      second = queue.request('shared');
+      await new Promise(setImmediate);
+      controller.abort();
+      await first;
+      queue.release();
+      assertPosterColor(await second, 'red');
+      assert.deepEqual(queue.opened, ['shared']);
+    } finally {
+      controller.abort();
+      queue.release();
+      await Promise.allSettled([first, second]);
+    }
+  });
+
+test('cancelling the last consumer reaps the running decoder before another request starts',
+  { skip: !ffmpeg || process.platform === 'win32', timeout: 8000 }, async t => {
+    const { service, thumbnail } = await posterFixture(t, [], 0, 10);
+    const directory = path.dirname(service.profile);
+    const marker = path.join(directory, 'decoder.pid');
+    const overlap = path.join(directory, 'decoders-overlapped');
+    const decoder = path.join(directory, 'ffmpeg');
+    await fs.writeFile(decoder, `#!/usr/bin/env node
+const { spawnSync } = require('node:child_process');
+const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const marker = ${JSON.stringify(marker)};
+if (!args.includes('-protocols')) {
+  if (!existsSync(marker)) {
+    // An orphan must not rely on the tool responding to SIGTERM.
+    process.on('SIGTERM', () => {});
+    writeFileSync(marker, String(process.pid));
+    setInterval(() => {}, 1000);
+    return;
+  }
+  try {
+    process.kill(Number(readFileSync(marker, 'utf8')), 0);
+    writeFileSync(${JSON.stringify(overlap)}, 'decoder overlap');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+}
+const result = spawnSync(${JSON.stringify(ffmpeg)}, args, { stdio: 'inherit' });
+process.exit(result.status ?? 1);
+`, { mode: 0o700 });
+    const serve = mediaHandler({ ...service, ffmpeg: decoder });
+    const firstOptions = trackedPoster(1);
+    const first = assert.rejects(thumbnail(serve, false, undefined, firstOptions), { name: 'AbortError' });
+    try {
+      for (let i = 0; i < 100 && !(await fs.stat(marker).catch(() => null)); i++) await delay(25);
+      const pid = Number(await fs.readFile(marker, 'utf8'));
+      serve.cancelPosterRequests([firstOptions.token]);
+      const recovered = thumbnail(serve);
+      await first;
+      assertPosterColor(await recovered, 'red');
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      await assert.rejects(fs.stat(overlap), { code: 'ENOENT' });
+    } finally {
+      serve.cancelPosterRequests([firstOptions.token]);
+      await first;
+    }
+  });
+
+test('a full queue reports a retryable error and admits viewport work by displacing prefetch',
+  { skip: !ffmpeg, timeout: 8000 }, async t => {
+    const names = Array.from({ length: 32 }, (_, index) => `prefetch-${index}`);
+    const queue = await posterQueueFixture(t, ['holding', ...names, 'viewport']);
+    const holding = queue.request('holding');
+    const requests = [];
+    const obsolete = [];
+    try {
+      await queue.entered;
+      for (const [index, name] of names.entries()) {
+        const request = trackedPoster(index + 1, 'prefetch');
+        requests.push(queue.request(name, request).then(() => 'complete', error => error.name === 'AbortError' ? error.name : error.code));
+        obsolete.push(request.token);
+      }
+      assert.equal(await requests.at(-1), 'POSTER_QUEUE_BUSY');
+      const viewport = queue.request('viewport', trackedPoster(99));
+      assert.equal(await requests.at(-2), 'POSTER_QUEUE_BUSY');
+      queue.cancel(obsolete);
+      queue.release();
+      assertPosterColor(await viewport, 'red');
+      assert.deepEqual((await Promise.all(requests)).slice(0, -2), Array(30).fill('AbortError'));
+      assert.deepEqual(queue.opened, ['holding', 'viewport']);
+    } finally {
+      queue.cancel(obsolete);
+      queue.release();
+      await Promise.allSettled([holding, ...requests]);
+    }
+  });
