@@ -64,7 +64,7 @@
     posterCancellations.add(token);
   }
 
-  async function fetchThumbnail(value, { priority = 'viewport', signal } = {}) {
+  async function fetchThumbnail(value, { priority = 'viewport', signal, seekAt } = {}) {
     const safeURL = playbackURL(value);
     if (!safeURL) throw new Error('封面位置无效。');
     const url = new URL(safeURL);
@@ -73,6 +73,7 @@
     const token = crypto.randomUUID().replaceAll('-', '');
     url.searchParams.set('posterRequest', token);
     url.searchParams.set('posterPriority', priority === 'prefetch' ? 'prefetch' : 'viewport');
+    if (Number.isSafeInteger(seekAt) && seekAt >= 0) url.searchParams.set('seekAt', String(seekAt));
     const cancel = () => cancelPosterRequest(token);
     signal?.addEventListener('abort', cancel, { once: true });
     try { return await fetch(url, { signal }); }
@@ -517,6 +518,7 @@
       contextBridge, ipcRenderer: renderer, mediaURL, playbackURL,
       fetchThumbnail,
       rebuildVideoPoster: (registration, asset) => call('poster:regenerate', [registration, asset]),
+      syncPreviewBackfill: (action, registration) => call('sync-preview:backfill', [action, registration]),
       webUtils: Object.freeze({ getPathForFile: () => '' }),
     }),
   });

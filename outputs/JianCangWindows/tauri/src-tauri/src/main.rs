@@ -608,6 +608,7 @@ async fn library_command(
         | "asset:video-metadata"
         | "poster:cancel-requests"
         | "poster:regenerate"
+        | "sync-preview:backfill"
         | "studio:list"
         | "studio:write"
         | "video-trim:preview"

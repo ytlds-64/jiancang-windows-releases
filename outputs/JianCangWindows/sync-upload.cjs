@@ -374,4 +374,4 @@ async function publishSyncPreview({ root, libraryId, sha256, bytes } = {}) {
 }
 
 module.exports = { prepareSyncOriginal, publishSyncOriginal, publishSyncFileNoReplace, publishSyncPreview,
-  validateSyncWriteRoot, maxSyncPreviewBytes };
+  validateSyncWriteRoot, maxSyncPreviewBytes, isSyncPreviewJPEG };

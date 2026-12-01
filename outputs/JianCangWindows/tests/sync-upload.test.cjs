@@ -7,6 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { readLibrary } = require('../sync-library.cjs');
+const { folderIdentity } = require('../library-watcher.cjs');
+const { mediaHandler } = require('../tauri/backend/media.cjs');
 const { prepareSyncOriginal, publishSyncOriginal, publishSyncFileNoReplace, publishSyncPreview } = require('../sync-upload.cjs');
 
 const bytes = Buffer.from('Test file at the sync provider');
@@ -57,6 +59,25 @@ test('publishes a bounded JPEG sidecar once and leaves existing provider entries
   assert.equal(await publishSyncPreview(args), false);
   assert.deepEqual(await fs.readdir(previews), [path.basename(stub)]);
   assert.deepEqual(await fs.readFile(stub), smallJPEG);
+});
+
+test('opens a validated shared thumbnail with no local original or FFmpeg', async t => {
+  const { root, directory } = await fixture(t);
+  const id = 'a'.repeat(64);
+  const original = { asset: { id, kind: 'image', extension: 'heic', available: false, syncPreview: 'present' },
+    library: { root, publicLibrary: { libraryId, format: 6 }, registrationId: 'a',
+      identity: folderIdentity(await fs.lstat(root, { bigint: true })) } };
+  const serve = mediaHandler({ profile: directory, asset: () => original });
+  await publishSyncPreview({ root, libraryId, sha256: id, bytes: smallJPEG });
+  let result;
+  const get = () => serve({ method: 'GET', headers: {} }, {
+    writeHead(status, headers) { assert.equal(status, 200); assert.equal(headers['Content-Type'], 'image/jpeg'); },
+    end(bytes) { result = bytes; },
+  }, 'thumbnail', 'a', id, new AbortController().signal);
+  await get();
+  assert.deepEqual(result, smallJPEG);
+  await fs.writeFile(path.join(root, 'blobs', '.studio', 'v1', 'previews', id + '.jpg'), Buffer.concat([smallJPEG, smallJPEG]));
+  await assert.rejects(get(), /HEIC 图片暂不支持/);
 });
 
 test('rejects oversized, concatenated, unsafe or older-library preview writes', async t => {

@@ -1,0 +1,222 @@
+'use strict';
+
+window.createJianCangPickingShortlists = function createPickingShortlists({
+  bridge, libraries, getAsset, onExport, onRate,
+}) {
+  const node = (tag, text, className) => {
+    const element = document.createElement(tag);
+    if (text) element.textContent = text;
+    if (className) element.className = className;
+    return element;
+  };
+  const button = (label, action) => {
+    const control = node('button', label, 'outline-button');
+    control.type = 'button';
+    control.addEventListener('click', action);
+    return control;
+  };
+  const dialog = node('dialog', '', 'picking-shortlists-dialog');
+  const heading = node('h2', '选片清单');
+  heading.id = 'picking-shortlists-heading';
+  dialog.setAttribute('aria-labelledby', heading.id);
+  const header = node('header');
+  header.append(heading, button('关闭', () => dialog.close()));
+  const content = node('section');
+  const toolbar = node('div', '', 'picking-shortlists-actions');
+  const destination = node('select');
+  destination.setAttribute('aria-label', '同步素材库');
+  const name = node('input');
+  name.placeholder = '清单名称';
+  name.setAttribute('aria-label', '清单名称');
+  name.maxLength = 80;
+  const reloadButton = button('刷新', () => void load());
+  const createButton = button('新建清单', () => void create());
+  toolbar.append(destination, reloadButton, name, createButton);
+  const status = node('p', '', 'muted');
+  status.setAttribute('role', 'status');
+  const list = node('div', '', 'picking-shortlists-list');
+  content.append(toolbar, status, list);
+  dialog.append(header, content);
+  document.body.append(dialog);
+
+  let pending = [];
+  let records = [];
+  let selectedID = null;
+  let loading = false;
+  let generation = 0;
+
+  function library() { return libraries().find(item => item.id === destination.value); }
+  function pendingEntries() {
+    const seen = new Set();
+    return pending.filter(asset => asset.sourceLibraryId === destination.value &&
+      /^[0-9a-f]{64}$/.test(asset.sourceAssetId) && !seen.has(asset.sourceAssetId) && seen.add(asset.sourceAssetId))
+      .map(asset => ({
+        assetID: asset.sourceAssetId,
+        title: (String(asset.name || '').replaceAll('\0', '').slice(0, 160)
+          .replace(/[\uD800-\uDBFF]$/, '') || '未命名素材'),
+      }));
+  }
+
+  function render() {
+    const source = library();
+    const writable = source?.syncWritable === true;
+    destination.disabled = loading;
+    reloadButton.disabled = !source || loading;
+    createButton.disabled = !writable || loading;
+    name.disabled = !writable || loading;
+    list.replaceChildren();
+    if (!source) return;
+    const target = records.find(row => row.id === selectedID);
+    const incoming = pendingEntries();
+    if (target) {
+      list.append(button('返回清单', () => { selectedID = null; render(); }));
+      list.append(node('h3', target.document.title));
+      if (target.conflicted) list.append(node('p', '此清单在不同设备同时修改过，请核对条目。', 'muted'));
+      if (incoming.length && writable) {
+        const append = button(`加入已选 ${incoming.length} 份素材`, () => void write(target));
+        append.disabled = loading;
+        list.append(append);
+      }
+      const loaded = target.document.entries.map(entry => [entry, getAsset(source.id, entry.assetID)]);
+      const chosen = new Set();
+      const exportButton = button('导出原件…', () => {
+        const assets = loaded.filter(([entry, asset]) => asset && chosen.has(entry.assetID)).map(([, asset]) => asset);
+        if (!assets.length) return;
+        dialog.close();
+        onExport(assets);
+      });
+      exportButton.disabled = true;
+      list.append(exportButton);
+      for (const [entry, asset] of loaded) {
+        const row = node('div', '', 'picking-shortlists-row');
+        const check = node('input');
+        check.type = 'checkbox';
+        check.disabled = !asset;
+        check.addEventListener('change', () => {
+          if (check.checked) chosen.add(entry.assetID);
+          else chosen.delete(entry.assetID);
+          exportButton.disabled = !chosen.size;
+        });
+        const title = node('label');
+        title.append(check, node('span', asset?.name || entry.title));
+        row.append(title);
+        if (asset && writable) {
+          const rating = node('select');
+          rating.setAttribute('aria-label', '评分');
+          for (let star = 0; star <= 5; star += 1) {
+            const option = node('option', star === 0 ? '未评分' : `${star} 星`);
+            option.value = String(star);
+            rating.append(option);
+          }
+          rating.value = String(asset.rating || 0);
+          rating.addEventListener('change', async () => {
+            rating.disabled = true;
+            try {
+              const result = await onRate(asset, Number(rating.value));
+              if (result === false) rating.value = String(asset.rating || 0);
+            } finally {
+              rating.disabled = false;
+            }
+          });
+          row.append(rating);
+        } else if (!asset) {
+          row.append(node('small', '等待素材同步', 'muted'));
+        }
+        if (writable) {
+          const remove = button('移出清单', () => void write(target, entry.assetID));
+          remove.disabled = loading;
+          row.append(remove);
+        }
+        list.append(row);
+      }
+      if (!loaded.length) list.append(node('p', '清单内暂无素材。', 'muted'));
+      return;
+    }
+    if (incoming.length) list.append(node('p', `本库已选 ${incoming.length} 份素材。可新建清单或加入已有清单。`));
+    for (const row of records) {
+      list.append(button(`${row.document.title} · ${row.document.entries.length} 份`, () => {
+        selectedID = row.id;
+        render();
+      }));
+    }
+    if (!records.length && !loading) list.append(node('p', '还没有选片清单。', 'muted'));
+  }
+
+  function decode(rows) {
+    return rows.filter(row => row.payload).map(row => ({ ...row, document: JSON.parse(row.payload) }))
+      .sort((a, b) => a.document.title.localeCompare(b.document.title, 'zh-CN'));
+  }
+
+  async function load() {
+    const source = library();
+    const request = ++generation;
+    selectedID = null;
+    records = [];
+    loading = Boolean(source);
+    status.textContent = source ? '正在读取清单…' : '请先连接格式 6 的见藏同步库。';
+    render();
+    if (!source) return;
+    try {
+      const rows = await bridge.studioList(source.id, 'shortlist');
+      if (request !== generation) return;
+      records = decode(rows);
+      status.textContent = source.syncWritable ? '' : '开启此素材库的双向同步后可以编辑清单。';
+    } catch (error) {
+      if (request === generation) status.textContent = error.message;
+    } finally {
+      if (request === generation) { loading = false; render(); }
+    }
+  }
+
+  async function create() {
+    if (!name.value.trim()) { name.focus(); return; }
+    const row = { id: crypto.randomUUID(), token: null, document: { title: name.value.trim(), entries: [] } };
+    await write(row);
+  }
+
+  async function write(row, removal = null) {
+    const source = library();
+    if (loading || !source?.syncWritable) return;
+    const observed = generation;
+    const unique = new Map(row.document.entries.map(entry => [entry.assetID, entry]));
+    if (removal) unique.delete(removal);
+    else for (const entry of pendingEntries()) if (!unique.has(entry.assetID)) unique.set(entry.assetID, entry);
+    if (unique.size > 500) { status.textContent = '一个清单最多 500 份素材。'; return; }
+    loading = true;
+    status.textContent = '正在保存清单…';
+    render();
+    try {
+      const payload = JSON.stringify({ title: row.document.title, entries: [...unique.values()] });
+      const saved = await bridge.studioWrite(source.id, 'shortlist', null, row.id, payload, row.token);
+      if (observed !== generation) return;
+      const [record] = decode([saved]);
+      records = [...records.filter(prior => prior.id !== row.id), record];
+      selectedID = row.id;
+      if (!removal) {
+        pending = pending.filter(asset => asset.sourceLibraryId !== source.id);
+        name.value = '';
+      }
+      status.textContent = '';
+    } catch (error) {
+      if (observed === generation) status.textContent = error.message;
+    } finally {
+      if (observed === generation) { loading = false; render(); }
+    }
+  }
+
+  destination.addEventListener('change', () => void load());
+  return { open(assets) {
+    pending = assets.filter(asset => !asset.trashed);
+    destination.replaceChildren();
+    for (const source of libraries()) {
+      const option = node('option', source.directoryName || source.name || '见藏同步库');
+      option.value = source.id;
+      destination.append(option);
+    }
+    if (pending.length && [...destination.options].some(option => option.value === pending[0].sourceLibraryId)) {
+      destination.value = pending[0].sourceLibraryId;
+    }
+    if (!dialog.open) dialog.showModal();
+    void load();
+  } };
+};

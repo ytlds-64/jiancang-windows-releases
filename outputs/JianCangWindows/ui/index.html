@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="./local-organize.css">
     <link rel="stylesheet" href="./local-import.css">
     <link rel="stylesheet" href="./project-boards.css">
+    <link rel="stylesheet" href="./picking-shortlists.css">
     <link rel="stylesheet" href="./asset-suggestions.css">
     <link rel="stylesheet" href="./library-diagnostics.css">
     <link rel="stylesheet" href="./smart-tools.css">
@@ -43,6 +44,7 @@
     <script src="./local-import.js" defer></script>
     <script src="./studio-documents.js" defer></script>
     <script src="./project-boards.js" defer></script>
+    <script src="./picking-shortlists.js" defer></script>
     <script src="./asset-suggestions.js" defer></script>
     <script src="./natural-image-search.js" defer></script>
     <script src="./library-diagnostics.js" defer></script>
@@ -116,6 +118,7 @@
       </div>
       <div class="bar-actions">
         <button id="project-boards-button" type="button" class="tool-button" title="项目灵感板" hidden><span data-icon="layout" aria-hidden="true"></span><span class="tool-label">灵感板</span></button>
+        <button id="picking-shortlists-button" type="button" class="tool-button" title="跨端选片清单" hidden><span data-icon="multiselect" aria-hidden="true"></span><span class="tool-label">选片</span></button>
         <button id="local-import-button" type="button" class="tool-button local-import-button" title="导入与队列" hidden><span data-icon="tray" aria-hidden="true"></span><span class="tool-label">导入</span><span id="local-import-count" class="import-count" hidden></span></button>
         <button id="local-undo-button" type="button" class="icon-button" aria-label="撤销整理" title="撤销上一步整理（Ctrl+Z）" data-icon="undo" hidden></button>
         <button id="local-redo-button" type="button" class="icon-button" aria-label="重做整理" title="重做刚撤销的整理（Ctrl+Y）" data-icon="redo" hidden></button>
@@ -451,6 +454,20 @@
       <div class="local-intake-body">
         <p class="sync-write-description" id="sync-write-description"></p>
         <dl id="sync-write-details" class="sync-write-details"></dl>
+        <details id="sync-write-devices" class="sync-write-diagnostics" hidden>
+          <summary>各设备已读取的记录</summary>
+          <p>这里只统计这台电脑已应用的记录。</p>
+          <ul id="sync-write-device-list"></ul>
+        </details>
+        <details id="sync-write-affected" class="sync-write-diagnostics" hidden>
+          <summary id="sync-write-affected-count">需要处理的素材</summary>
+          <ul id="sync-write-affected-list" class="sync-write-affected-list"></ul>
+          <button id="sync-write-affected-more" type="button" class="outline-button" hidden>显示更多</button>
+        </details>
+        <div id="sync-write-backfill" class="sync-write-diagnostics" hidden>
+          <p id="sync-write-backfill-status" role="status"></p>
+          <button id="sync-write-backfill-toggle" type="button" class="outline-button">补齐历史预览</button>
+        </div>
         <div class="sync-write-location">
           <p class="sync-write-description" id="sync-write-cloud-help"></p>
           <div class="local-intake-actions">

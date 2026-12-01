@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, webcrypto } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -19,7 +19,7 @@ const target = (index, collectionId) => ({ targetId: libraries[index].targetId, 
 
 async function worker(storage, receiptFor, {
   pageURL = 'https://example.invalid/album', browserReadsImages = false,
-  executeScript = async () => [], fetchImage, hasPermission,
+  executeScript = async () => [], fetchImage, hasPermission, targetOffline = false,
 } = {}) {
   const script = await fs.readFile(extension, 'utf8');
   const event = { addListener() {} };
@@ -34,21 +34,26 @@ async function worker(storage, receiptFor, {
     } },
     permissions: { onAdded: event, onRemoved: event, contains: async rule => hasPermission?.(rule) ?? false },
     alarms: { onAlarm: event, get: async () => ({}) },
-    action: { onClicked: event }, contextMenus: { onClicked: event },
+    action: { onClicked: event, setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} }, contextMenus: { onClicked: event },
     scripting: { executeScript },
   };
   const response = (result, status = 200) => ({ ok: status === 200, status, json: async () => structuredClone(result) });
-  runInNewContext(script, { chrome, URL, AbortSignal, Blob, btoa, crypto: { randomUUID }, setTimeout: setImmediate,
+  runInNewContext(script, { chrome, URL, AbortSignal, Blob, btoa, TextEncoder,
+    crypto: { randomUUID, subtle: webcrypto.subtle }, setTimeout: setImmediate, clearTimeout: clearImmediate,
     fetch: async (url, input) => {
       if (fetchImage && new URL(url).hostname !== '127.0.0.1') return fetchImage(String(url), input);
       const operation = new URL(url).pathname.split('/').at(-1);
       const payload = JSON.parse(input.body);
-      if (operation === 'targets') return response({ ok: true, confirmedCapture: true, browserReadsImages,
-        libraries, target: target(0, null) });
+      if (operation === 'targets') {
+        if (targetOffline) throw new TypeError('offline');
+        return response({ ok: true, confirmedCapture: true, browserReadsImages, libraries, target: target(0, null) });
+      }
       return receiptFor(operation, payload, response);
     } });
   return (action, params = {}) => new Promise(resolve => {
-    assert.equal(listener({ type: 'jiancang:collector-' + action, ...params }, sender, resolve), true);
+    const options = action.startsWith('pending-capture');
+    const origin = options ? { ...sender, url: chrome.runtime.getURL('options.html') } : sender;
+    assert.equal(listener({ type: 'jiancang:' + (options ? '' : 'collector-') + action, ...params }, origin, resolve), true);
   });
 }
 
@@ -57,6 +62,42 @@ function image(save, explicit, requestId = randomUUID(), retry = false) {
 }
 
 const collectionIDs = library => Array.from(library.collections, collection => collection.id);
+
+test('offline captures survive a worker restart, retain their selected destination and reconcile the same request receipt', async () => {
+  const storage = { captureToken: 'a'.repeat(43) };
+  const requestId = randomUUID();
+  const selected = target(1, 'favorite');
+  const offline = () => { throw new TypeError('desktop closed'); };
+  const first = await worker(storage, offline);
+  await first('targets');
+  const reopenedOffline = await worker(storage, offline, { targetOffline: true });
+  assert.equal((await reopenedOffline('targets')).offline, true);
+  assert.equal((await image(reopenedOffline, selected, requestId)).waiting, true);
+  assert.equal((await reopenedOffline('pending-captures')).entries[0].id, requestId);
+  const received = [];
+  const next = await worker(storage, (operation, payload, reply) => {
+    received.push({ operation, ...payload });
+    if (operation === 'capture-status') return reply({ ok: false }, 404);
+    return reply({ ok: true, assetId: requestId, target: selected, message: '已保存' });
+  });
+  assert.equal((await next('pending-captures-resume')).entries.length, 0);
+  assert.deepEqual(received.map(entry => entry.operation), ['capture-status', 'capture']);
+  assert.equal(received[0].requestId, requestId);
+  assert.deepEqual(received[1].target, selected);
+  assert.equal((await next('pending-captures-resume')).entries.length, 0);
+  assert.equal(received.length, 2);
+});
+
+test('a reconnect under another token does not replay existing pending captures', async () => {
+  const storage = { captureToken: 'a'.repeat(43) };
+  const first = await worker(storage, () => { throw new TypeError('offline'); });
+  const requestId = randomUUID();
+  assert.equal((await image(first, target(0, 'parent'), requestId)).waiting, true);
+  storage.captureToken = 'b'.repeat(43);
+  const next = await worker(storage, () => assert.fail('must not replay against a different connection'));
+  assert.equal((await next('pending-captures-resume')).entries[0].error, '原连接已失效。');
+  assert.equal((await next('pending-capture-remove', { id: requestId })).entries.length, 0);
+});
 
 test('browser collector ranks familiar destinations by count then recency independently for each registered library', async () => {
   const storage = { captureToken: 'synthetic' };

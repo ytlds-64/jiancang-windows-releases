@@ -803,7 +803,7 @@
         else if ((!chosenId && wanted?.collectionId) || (!selected && wanted?.targetId)) {
           report('原采集位置暂不可用，请选择当前集合。', true);
         }
-        else report('');
+        else report(catalog.offline ? '见藏暂未连接。所选素材将保存在待保存列表。' : '');
       } catch (error) {
         if (!busy && !interrupted) {
           retry.hidden = false;
@@ -906,8 +906,8 @@
           updateBatch();
           try {
             const result = await send('image', { ...entry.payload, batch: true, retry: retrying });
-            entry.state = 'saved';
-            entry.message = result.destination ? `已保存 · ${result.destination}` : '已保存';
+            entry.state = result.waiting ? 'pending' : 'saved';
+            entry.message = result.waiting ? result.message : result.destination ? `已保存 · ${result.destination}` : '已保存';
             entry.checkbox.checked = false;
           } catch (error) {
             entry.state = 'failed';

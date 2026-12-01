@@ -1,6 +1,6 @@
-# 见藏 Windows 0.36.56 源码
+# 见藏 Windows 0.36.57 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Node.js 素材服务、Edge / Chrome 采集插件 1.4.3、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Node.js 素材服务、Edge / Chrome 采集插件 1.4.4、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。

@@ -10,7 +10,7 @@ const validID = new RegExp(`^${uuid}$`);
 const recordFilename = new RegExp(`^(${uuid})\\.(${uuid})\\.json$`);
 const stagingFilename = new RegExp(`^\\.materialshelf-publish-${uuid}$`, 'i');
 const originalID = /^[0-9a-f]{64}$/;
-const kinds = new Set(['board', 'filter', 'video-note']);
+const kinds = new Set(['board', 'filter', 'shortlist', 'video-note']);
 const fields = ['version', 'libraryID', 'kind', 'scope', 'id', 'writer', 'revision', 'payload'];
 const maximumPayload = 384 * 1024;
 const maximumFile = 768 * 1024;
@@ -20,13 +20,24 @@ const waitForSync = () => new Error('跨设备记录仍在同步，请稍后重�
 const invalid = () => new Error('跨设备同步记录格式无效。');
 const limit = () => new Error('跨设备同步记录超出可读取的大小。');
 
-function validPayload(payload) {
+function validPayload(payload, kind) {
   if (payload === null) return;
   if (typeof payload !== 'string') throw invalid();
   if (Buffer.byteLength(payload) > maximumPayload) throw limit();
   let value;
   try { value = JSON.parse(payload); } catch { throw invalid(); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
+  if (kind === 'shortlist') {
+    if (typeof value.title !== 'string' || !value.title.trim() || value.title.length > 80 ||
+        value.title.includes('\0') || !Array.isArray(value.entries) || value.entries.length > 500) throw invalid();
+    const seen = new Set();
+    for (const entry of value.entries) {
+      if (!entry || typeof entry.assetID !== 'string' || !originalID.test(entry.assetID) ||
+          seen.has(entry.assetID) || typeof entry.title !== 'string' || !entry.title ||
+          entry.title.length > 160 || entry.title.includes('\0')) throw invalid();
+      seen.add(entry.assetID);
+    }
+  }
 }
 
 function token({ revision, writer }) { return `${revision}:${writer}`; }
@@ -70,7 +81,7 @@ function decode(record, name, { libraryID, kind, scope }) {
       record.libraryID !== libraryID || record.kind !== kind || record.scope !== scope ||
       record.id !== ids[1] || record.writer !== ids[2] ||
       !Number.isSafeInteger(record.revision) || record.revision < 1) throw invalid();
-  validPayload(record.payload);
+  validPayload(record.payload, kind);
   const { id, writer, revision, payload } = record;
   return { id, writer, revision, payload, token: token(record), conflicted: false };
 }
@@ -115,7 +126,7 @@ async function listStudio(entry, kind, scope = null) {
 
 async function writeStudio(entry, writer, kind, scope, id, payload, expected) {
   if (typeof id !== 'string' || !validID.test(id) || typeof writer !== 'string' || !validID.test(writer)) throw invalid();
-  validPayload(payload);
+  validPayload(payload, kind);
   const target = await context(entry, kind, scope);
   const current = await snapshot(target);
   const prior = current.winners.get(id);

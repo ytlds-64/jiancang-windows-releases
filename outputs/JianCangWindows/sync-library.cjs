@@ -11,7 +11,7 @@ const operationFile = /^([1-9][0-9]*)-([0-9a-f-]{36})\.json$/i;
 const stagingFile = /^\.materialshelf-publish-([0-9a-f-]{36})$/i;
 const collectionDirectories = new Set(['集合', '未分类', '回收站', '历史原件']);
 const assetKinds = new Set(['image', 'video', 'pdf', 'audio', 'document', 'link']);
-const devicePlatforms = new Set(['windows', 'iphone', 'ipad']);
+const devicePlatforms = new Set(['windows', 'mac', 'iphone', 'ipad']);
 const deviceProfileBytes = 4096;
 const providerWait = new Set(['ENOENT', 'ENODATA', 'EAGAIN', 'EBUSY', 'ETIMEDOUT', 'EIO', 'EACCES', 'EPERM', 'UNKNOWN']);
 const maxOperations = 100_000;
@@ -1002,10 +1002,36 @@ async function readLibrary(selectedDirectory, { rootIdentity } = {}) {
   }
   const { assets, identities, trash } = projectAssets(entities, collections, manifest.version);
   const { originals, originalCandidates, hydrationCandidates, unreadable } = await locateOriginals(root, manifest.version, identities);
-  for (const asset of assets) asset.available = originals.has(asset.id);
+  const previews = manifest.version === 6 ? await listSyncPreviews(root, new Set(assets.map(asset => asset.id))) : new Map();
+  for (const asset of assets) {
+    asset.available = originals.has(asset.id);
+    const preview = previews.get(asset.id);
+    if (preview) {
+      asset.syncPreview = preview;
+      if (preview === 'present') asset.thumbnailAvailable = true;
+    }
+  }
   const missing = assets.filter(asset => asset.kind !== 'link' && !asset.available).length;
   const warnings = [];
   const logIncomplete = pending > 0 || ready.length < operations.length;
+  const devices = new Map();
+  for (const operation of ready) {
+    const previous = devices.get(operation.device);
+    if (!previous) {
+      devices.set(operation.device, { deviceId: operation.device, device: operation.deviceMetadata, count: 1,
+        counter: operation.counter });
+    } else {
+      previous.count++;
+      if (operation.counter > previous.counter) {
+        previous.counter = operation.counter;
+        previous.device = operation.deviceMetadata ?? previous.device;
+      }
+    }
+  }
+  const appliedDevices = [...devices.values()].sort((left, right) => compare(left.deviceId, right.deviceId)).slice(0, 64);
+  if (manifest.version === 6 && appliedDevices.length) {
+    await readConflictDeviceProfiles(root, manifest.libraryID, [{ candidates: appliedDevices }]);
+  }
   if (logIncomplete) warnings.push('部分整理记录尚未到齐，刷新后会继续读取。');
   if (missing) warnings.push(`有 ${missing} 份原件暂不可用。可打开「取回原件」查看进度或重试。`);
   if (unreadable && !missing) warnings.push('部分云盘原件路径暂不可读。');
@@ -1015,7 +1041,24 @@ async function readLibrary(selectedDirectory, { rootIdentity } = {}) {
     syncConflicts, deletionConflictSignatures,
     assets, collections: [...collections.values()].sort((left, right) => compare(left.name, right.name) || compare(left.id, right.id)),
     originals, originalCandidates, hydrationCandidates, warnings, logIncomplete, partial: warnings.length > 0,
+    syncRead: { applied: ready.length, waiting: pending + operations.length - ready.length, devices: appliedDevices },
   };
+}
+
+async function listSyncPreviews(root, ids) {
+  const directory = path.join(root, 'blobs', '.studio', 'v1', 'previews');
+  const found = new Map();
+  const entries = await inspect(directory, 'directory').then(() => fs.opendir(directory)).catch(() => null);
+  if (!entries) return found;
+  let examined = 0;
+  for await (const entry of entries) {
+    if (++examined > maxOperations * 2 || found.size === ids.size) break;
+    if (!entry.isFile() || entry.isSymbolicLink()) continue;
+    const present = /^([a-f0-9]{64})\.jpg$/.exec(entry.name);
+    const id = present?.[1] || /^\.([a-f0-9]{64})\.jpg\.icloud$/.exec(entry.name)?.[1];
+    if (id && ids.has(id) && found.get(id) !== 'present') found.set(id, present ? 'present' : 'placeholder');
+  }
+  return found;
 }
 
 async function writeIdentity(directory) {

@@ -29,6 +29,12 @@
       <p>点击工具栏的见藏图标可打开采集面板，选择「批量采集图片」可勾选当前帖子或网页中已加载的图片。右键菜单可快速采集单张图片。</p>
       <p id="last" hidden></p>
     </section>
+    <section aria-labelledby="outbox-title">
+      <h2 id="outbox-title">待保存</h2>
+      <p id="outbox-status" role="status"></p>
+      <div class="actions"><button id="retry-outbox" type="button" hidden>重试待保存项</button></div>
+      <ul id="outbox-list"></ul>
+    </section>
     <section>
       <label class="preference"><input id="capture-sound" type="checkbox" checked disabled>保存成功时播放提示音</label>
       <p id="capture-sound-status" role="status" hidden></p>

@@ -5,7 +5,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomBytes, timingSafeEqual } = require('node:crypto');
 const { LibraryService } = require('./library-service.cjs');
-const { mediaHandler } = require('./media.cjs');
+const { mediaHandler, canShareThumbnail } = require('./media.cjs');
+const { createCloudPreviewBackfill } = require('./cloud-preview-backfill.cjs');
 const { CaptureService } = require('./capture-service.cjs');
 const { VideoService } = require('./video-service.cjs');
 const { readVideoMetadata } = require('./video-metadata.cjs');
@@ -108,6 +109,7 @@ async function start(profile, version, installed, downloads) {
   const transfer = new TransferService(service, downloads);
   const offline = new OfflineService(service, { production });
   const serveMedia = mediaHandler(service);
+  const backfill = createCloudPreviewBackfill(service, { previewEligible: canShareThumbnail, publish: serveMedia.backfillCloudPreview });
   service.onImportedThumbnail = serveMedia.rememberImportedThumbnail;
   const cloudRevisions = new Map();
   let cloudRevision = 0;
@@ -127,6 +129,7 @@ async function start(profile, version, installed, downloads) {
     exporter.initialize().catch(error => process.stderr.write(`增量备份计划读取失败：${error.message}\n`)),
     ai.initialize().catch(error => process.stderr.write(`AI 设置读取失败：${error.message}\n`)),
     cloud.initialize().catch(error => process.stderr.write(`原件队列读取失败：${error.message}\n`)),
+    backfill.initialize().catch(error => process.stderr.write(`云端预览补齐计划读取失败：${error.message}\n`)),
     transfer.initialize().catch(error => process.stderr.write(`拖出缓存读取失败：${error.message}\n`)),
     updates.initialize().catch(error => process.stderr.write(`更新设置读取失败：${error.message}\n`)),
   ]);
@@ -150,6 +153,7 @@ async function start(profile, version, installed, downloads) {
       return { ok: true };
     }
     if (name === 'poster:regenerate') return serveMedia.regenerateVideoPoster(args[0], args[1]);
+    if (name === 'sync-preview:backfill') return backfill.command(args[0], args[1]);
     if (name === 'studio:list' || name === 'studio:write') {
       return service.serial(async () => {
         const [registrationId, kind, scope = null, id, payload, expected] = args;
@@ -260,7 +264,7 @@ async function start(profile, version, installed, downloads) {
     server.closeAllConnections();
     try { await Promise.allSettled([service.close(), capture.close(), video.close(), visual.close(),
       organizer.close(), exporter.close(), ai.close(), cloud.close(), editor.close(), updates.close(), offline.close(),
-      transfer.close(), intake.close()]); }
+      transfer.close(), intake.close(), backfill.close()]); }
     finally { clearTimeout(deadline); process.exit(0); }
   }
   process.stdin.resume();

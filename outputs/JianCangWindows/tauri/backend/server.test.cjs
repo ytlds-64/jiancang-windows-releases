@@ -192,10 +192,17 @@ test('the Tauri bridge scopes studio records to the selected format-6 sync libra
   assert.equal((await backend.request('studio:list', 'other-library', 'filter')).ok, false);
   const board = await backend.command('studio:write', registration, 'board', null, randomUUID(), '{"title":"参考","entries":[]}', null);
   assert.deepEqual(await backend.command('studio:list', registration, 'board'), [board]);
+  const shortlistID = randomUUID();
+  const shortlistPayload = JSON.stringify({ title: '跨端选片', entries: [{ assetID: scope, title: '同一个视频' }] });
+  const shortlist = await backend.command('studio:write', registration, 'shortlist', null, shortlistID, shortlistPayload, null);
+  assert.deepEqual(await backend.command('studio:list', registration, 'shortlist'), [shortlist]);
+  assert.equal((await backend.request('studio:write', registration, 'shortlist', null, shortlistID,
+    '{"title":"损坏","entries":[{"assetID":"../example","title":"路径"}]}', shortlist.token)).ok, false);
   await backend.close();
   backend = null;
   backend = await start(profile);
   assert.deepEqual(await backend.command('studio:list', registration, 'video-note', scope), [first]);
+  assert.deepEqual(await backend.command('studio:list', registration, 'shortlist'), [shortlist]);
   const removed = await backend.command('studio:write', registration, 'video-note', scope, note, null, first.token);
   assert.equal(removed.writer, first.writer);
   assert.equal(removed.revision, 2);

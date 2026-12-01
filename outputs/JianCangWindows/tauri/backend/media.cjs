@@ -6,13 +6,13 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { pipeline } = require('node:stream/promises');
 const { openContainedFile, openVerifiedOriginal, exportVerified, exportReadOnly, parseByteRange,
-  withVerifiedThumbnailFile, withReadOnlyThumbnailFile } = require('../../original-file.cjs');
+  withVerifiedThumbnailFile, withReadOnlyThumbnailFile, readStableBytes } = require('../../original-file.cjs');
 const { folderIdentity } = require('../../library-watcher.cjs');
 const { readLivePhotoPart } = require('../../live-photo.cjs');
 const { isTextPreview, readTextPreview } = require('../../text-preview.cjs');
 const { createThumbnailCache } = require('../../thumbnail-cache.cjs');
 const { toolInputProtocol } = require('../../video-trim.cjs');
-const { publishSyncPreview, maxSyncPreviewBytes } = require('../../sync-upload.cjs');
+const { publishSyncPreview, maxSyncPreviewBytes, isSyncPreviewJPEG } = require('../../sync-upload.cjs');
 
 const images = new Map(Object.entries({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
   webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon' }));
@@ -99,12 +99,17 @@ function canGenerateThumbnail(asset, ffmpeg) {
     asset.byteCount > 0 && asset.byteCount <= (asset.kind === 'video' ? videoThumbnailLimit : imageThumbnailLimit));
 }
 
+function canShareThumbnail(asset) {
+  return !asset.trashed && (asset.kind === 'image' || asset.kind === 'video') &&
+    supportedThumbnailInputs.has(asset.extension) && asset.extension !== 'ico';
+}
+
 async function audioWaveform(ffmpeg, file, signal) {
   // Limit decoded audio before the waveform filter accumulates samples.
   const bytes = await boundedToolOutput(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin',
     '-protocol_whitelist', 'file', '-format_whitelist', waveformDemuxers, ...toolInputLimits,
     '-t', String(waveformDurationLimit), '-i', file, '-filter_complex_threads', '1',
-    '-filter_complex', '[0:a:0]aformat=channel_layouts=mono,aresample=2000,showwavespic=s=640x320:colors=0x7d8086:scale=sqrt,format=rgba[wave]',
+    '-filter_complex', '[0:a:0]aformat=channel_layouts=mono,aresample=2000,apad=whole_len=640,showwavespic=s=640x320:colors=0x7d8086:scale=sqrt,format=rgba[wave]',
     '-map', '[wave]', '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'png', '-threads', '1', 'pipe:1'], signal, thumbnailBytes);
   if (!bytes.subarray(0, waveformSignature.length).equals(waveformSignature)) {
     throw new Error('无法生成音频波形。');
@@ -174,9 +179,9 @@ async function thumbnailFrame(ffmpeg, file, signal, edge, heif, stdin = 'ignore'
   return bytes;
 }
 
-async function sampleVideoFrame(ffmpeg, input, signal, seconds, detectBlack, stdin = 'ignore') {
+async function sampleVideoFrame(ffmpeg, input, signal, seconds, detectBlack, stdin = 'ignore', edge = 640) {
   const seek = seconds > 0 ? ['-ss', seconds.toFixed(6)] : [];
-  const scale = 'scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2';
+  const scale = `scale=${edge}:${edge}:force_original_aspect_ratio=decrease:force_divisible_by=2`;
   // The bundled LGPL build includes blackdetect, but excludes blackframe.
   const filter = detectBlack
     ? `${scale},format=yuv420p,blackdetect=pic_th=0.98:pix_th=0.075,metadata=mode=print:key=lavfi.black_start`
@@ -246,11 +251,17 @@ async function choosePosterFrame(ffmpeg, duration, signal, withInput) {
   return { bytes: first.bytes, cacheable: false };
 }
 
-async function videoPoster(ffmpeg, original, shutdown) {
+async function videoPoster(ffmpeg, original, shutdown, seekTime) {
   const { library, asset, file, candidates } = original;
   const signal = AbortSignal.any([shutdown, AbortSignal.timeout(18_000)]);
+  const decodeFrame = seekTime === undefined
+    ? withInput => choosePosterFrame(ffmpeg, asset.duration, signal, withInput)
+    : async withInput => ({
+      bytes: (await withInput((input, fd) => sampleVideoFrame(ffmpeg, input, signal, seekTime, false, fd, 240))).bytes,
+      cacheable: true,
+    });
   if (await toolInputProtocol(ffmpeg) === 'fd') {
-    return choosePosterFrame(ffmpeg, asset.duration, signal, async read => {
+    return decodeFrame(async read => {
       // Like video metadata and playback, resolve only a contained, validated
       // original. The inherited handle also avoids staging large videos.
       const { handle } = await openAsset(original, signal);
@@ -267,7 +278,7 @@ async function videoPoster(ffmpeg, original, shutdown) {
   }
   // Keep old FFmpeg versions working within their original staging limit.
   if (asset.byteCount > legacyVideoStagingLimit) return null;
-  const decode = input => choosePosterFrame(ffmpeg, asset.duration, signal, read => read(input, 'ignore'));
+  const decode = input => decodeFrame(read => read(input, 'ignore'));
   const folder = fileDirectory(library);
   return folder ? withReadOnlyThumbnailFile(folder, file, asset.byteCount, signal, decode)
     : withVerifiedThumbnailFile(library.root, candidates || [file], asset, signal, decode);
@@ -452,6 +463,45 @@ function mediaHandler(service) {
     if (shouldPublish && request.method === 'GET') queueCloudPreview(original, bytes);
   }
 
+  async function readSharedThumbnail(library, asset, signal) {
+    if (library.publicLibrary.format !== 6 || !/^[a-f\d]{64}$/.test(asset.id) || asset.syncPreview !== 'present') return null;
+    await checkFolder(library);
+    const directory = path.join(library.root, 'blobs', '.studio', 'v1', 'previews');
+    const handle = await openContainedFile(directory, path.join(directory, asset.id + '.jpg')).catch(() => null);
+    if (!handle) return null;
+    try {
+      const { size } = await handle.stat();
+      const bytes = await readStableBytes(handle, size, maxSyncPreviewBytes, signal);
+      return bytes && isSyncPreviewJPEG(bytes) ? bytes : null;
+    } finally { await handle.close(); }
+  }
+
+  async function backfillCloudPreview(original, stillActive, signal, localOriginal) {
+    const { library, asset, file } = original;
+    const current = () => {
+      const entry = service.writable(library.registrationId);
+      return stillActive() && entry.kind === 'jiancang' && entry.root === library.root && entry.libraryId === library.publicLibrary.libraryId;
+    };
+    if (!current()) return;
+    await checkFolder(library);
+    const directory = path.join(library.root, 'blobs', '.studio', 'v1', 'previews');
+    for (const name of [asset.id + '.jpg', '.' + asset.id + '.jpg.icloud']) {
+      if (await fs.lstat(path.join(directory, name)).then(info => info.isFile() && !info.isSymbolicLink()).catch(() => false)) return 'present';
+    }
+    const key = thumbnailCacheKey(library, asset, thumbnailRendition(asset, 640));
+    let bytes = cache.get(key) || (await disk.get(key))?.bytes;
+    if (!bytes) {
+      if (!asset.available || !await localOriginal(file, asset.byteCount, signal).catch(() => false)) return 'unavailable';
+      bytes = await generateThumbnail({ ...original, candidates: [file] }, 640, undefined, { signal, priority: 0 });
+      if (asset.kind === 'video' && cache.get(key) !== bytes) return 'failed';
+    }
+    signal.throwIfAborted();
+    if (!bytes || !isSyncPreviewJPEG(bytes)) return 'failed';
+    if (!current()) return;
+    const written = await publishSyncPreview({ root: library.root, libraryId: library.publicLibrary.libraryId, sha256: asset.id, bytes });
+    return written ? 'written' : 'present';
+  }
+
   function cancelPosterRequests(ids) {
     if (!Array.isArray(ids) || ids.length > 128) throw new Error('视频封面请求数量不正确。');
     for (const id of ids) {
@@ -540,11 +590,11 @@ function mediaHandler(service) {
   }
 
   async function decodeVideoPoster(job) {
-    const { original, rendition, key, signal, started } = job;
+    const { original, rendition, key, signal, started, seekTime } = job;
     signal.throwIfAborted();
     await checkFolder(original.library);
-    const imported = await reuseImportedThumbnail(original, rendition, signal);
-    const poster = imported ? { bytes: imported, cacheable: true } : await videoPoster(service.ffmpeg, original, signal);
+    const imported = seekTime === undefined && await reuseImportedThumbnail(original, rendition, signal);
+    const poster = imported ? { bytes: imported, cacheable: true } : await videoPoster(service.ffmpeg, original, signal, seekTime);
     signal.throwIfAborted();
     if (poster?.cacheable && started === generation) {
       rememberThumbnail(key, poster.bytes);
@@ -599,7 +649,7 @@ function mediaHandler(service) {
     }
   }
 
-  async function requestVideoPoster(original, rendition, key, request) {
+  async function requestVideoPoster(original, rendition, key, request, seekTime) {
     const signal = request?.signal;
     signal?.throwIfAborted();
     const consumer = { priority: request?.priority ?? 2 };
@@ -607,7 +657,7 @@ function mediaHandler(service) {
     if (!job) {
       const controller = new AbortController();
       const { promise, resolve } = Promise.withResolvers();
-      job = { original, rendition, key, controller, promise, resolve, consumers: new Set(), settled: false,
+      job = { original, rendition, key, seekTime, controller, promise, resolve, consumers: new Set(), settled: false,
         signal: AbortSignal.any([controller.signal, service.shutdown.signal]), started: generation };
       posterJobs.set(key, job);
       void preparePosterJob(job);
@@ -724,6 +774,24 @@ function mediaHandler(service) {
       return;
     }
     if (role === 'thumbnail') {
+      const seekAt = request.headers['x-jiancang-video-seek-ms'];
+      if (seekAt !== undefined) {
+        if (request.method !== 'GET' || !/^\d{1,9}$/.test(seekAt) || asset.kind !== 'video' ||
+            !original.file || !canGenerateThumbnail(asset, service.ffmpeg)) throw new Error('视频时间轴预览暂不可用。');
+        const maximumTime = asset.duration > 0 ? Math.max(0, asset.duration - 0.05) : 86_400;
+        const milliseconds = Number(seekAt);
+        if (milliseconds > Math.max(1, asset.duration || maximumTime) * 1000 + 1000) {
+          throw new Error('视频预览时间超出范围。');
+        }
+        const seconds = Math.min(maximumTime, milliseconds / 1000);
+        const rendition = `seek-v1-${milliseconds}`;
+        const key = thumbnailCacheKey(library, asset, rendition);
+        const bytes = cache.get(key) || await requestVideoPoster(original, rendition, key, { ...posterRequest, priority: 3 }, seconds);
+        signal.throwIfAborted();
+        if (!bytes) throw new Error('此位置的视频帧暂不可读取。');
+        sendBytes(request, response, bytes, 'image/jpeg');
+        return;
+      }
       if (asset.kind === 'audio') {
         const waveform = await generateThumbnail(original);
         signal.throwIfAborted();
@@ -747,6 +815,17 @@ function mediaHandler(service) {
         if (thumbnail) {
           try { await sendFile(request, response, thumbnail, sourceThumbnail.byteCount, sourceType, signal); }
           finally { await thumbnail.close(); }
+          return;
+        }
+      }
+      if (asset.syncPreview === 'present') {
+        const key = thumbnailCacheKey(library, asset, thumbnailRendition(asset, 640));
+        await posterInvalidations.get(key);
+        const cached = cache.get(key) || (asset.kind === 'video' ? (await disk.get(key))?.bytes : null);
+        const shared = cached ?? await readSharedThumbnail(library, asset, signal).catch(() => null);
+        signal.throwIfAborted();
+        if (shared) {
+          sendThumbnailJPEG(request, response, original, shared, false);
           return;
         }
       }
@@ -853,6 +932,7 @@ function mediaHandler(service) {
     withPosterRequest(request, signal, 0, posterRequest => serveImportThumbnail(request, response, registrationId, taskId, posterRequest));
   serve.cancelPosterRequests = cancelPosterRequests;
   serve.regenerateVideoPoster = regenerateVideoPoster;
+  serve.backfillCloudPreview = backfillCloudPreview;
   serve.thumbnailStatus = disk.status;
   serve.rememberImportedThumbnail = rememberImportedThumbnail;
   serve.clearThumbnails = () => {
@@ -867,4 +947,4 @@ function mediaHandler(service) {
   return serve;
 }
 
-module.exports = { findFfmpeg, openAsset, exportAsset, canGenerateThumbnail, mediaHandler };
+module.exports = { findFfmpeg, openAsset, exportAsset, canGenerateThumbnail, canShareThumbnail, mediaHandler };

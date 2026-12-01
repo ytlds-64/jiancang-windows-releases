@@ -8,7 +8,49 @@ const dragButton = document.getElementById('auto-drag');
 const dragStatus = document.getElementById('auto-drag-status');
 const sound = document.getElementById('capture-sound');
 const soundStatus = document.getElementById('capture-sound-status');
+const outboxStatus = document.getElementById('outbox-status');
+const outboxList = document.getElementById('outbox-list');
+const retryOutbox = document.getElementById('retry-outbox');
 let dragEnabled = false;
+let outboxGeneration = 0;
+
+async function refreshOutbox(type = 'jiancang:pending-captures', id) {
+  const generation = ++outboxGeneration;
+  try {
+    const reply = await chrome.runtime.sendMessage({ type, id });
+    if (generation !== outboxGeneration) return;
+    if (!reply?.ok) throw new Error(reply?.message || '暂时无法读取待保存列表。');
+    const { entries } = reply;
+    const labels = { image: '图片', page: '网页', link: '链接' };
+    outboxStatus.textContent = entries.length ? `${entries.length} 项待保存。任务在本机保留 7 天。` : '没有待保存任务。';
+    retryOutbox.hidden = !entries.length;
+    outboxList.replaceChildren(...entries.map(entry => {
+      const row = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = `${labels[entry.kind] || '素材'} · ${entry.title}${entry.error ? ' · ' + entry.error : ''} `;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '取消待保存';
+      remove.addEventListener('click', event => {
+        if (event.isTrusted) void refreshOutbox('jiancang:pending-capture-remove', entry.id);
+      });
+      row.append(label, remove);
+      return row;
+    }));
+  } catch (error) {
+    if (generation === outboxGeneration) outboxStatus.textContent = error.message;
+  }
+}
+
+retryOutbox.addEventListener('click', async event => {
+  if (!event.isTrusted) return;
+  retryOutbox.disabled = true;
+  try { await refreshOutbox('jiancang:pending-captures-resume'); }
+  finally { retryOutbox.disabled = false; }
+});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && (changes.pendingCapturesV1 || changes.captureToken)) void refreshOutbox();
+});
 
 function showAutomaticDrag(enabled) {
   dragEnabled = enabled;
@@ -86,3 +128,4 @@ sound.addEventListener('change', async event => {
   }
 });
 void refresh();
+void refreshOutbox();

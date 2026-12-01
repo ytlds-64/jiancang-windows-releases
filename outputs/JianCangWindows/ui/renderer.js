@@ -145,6 +145,10 @@ const preparedDragCopies = new Map();
 let preparingCopy;
 let nativeDragToken;
 let syncPanelId = null;
+let syncAffectedLimit = 40;
+let syncBackfillTimer;
+let syncBackfillJob;
+let syncBackfillBusy = false;
 let syncPanelBusy = false;
 let syncPanelError = null;
 let beforeSmart = null;
@@ -195,6 +199,16 @@ const boards = window.createJianCangProjectBoards({ getAssets: () => visibleAsse
   getImage: asset => assetURL('board-image', asset), exportBoard: bridge.exportBoard,
   getLibraries: () => state.libraries, importProject: bridge.importBoardProject, bridge,
   exportOriginals: board => exportTools.openBoard(board), notify: showToast });
+const pickingShortlists = window.createJianCangPickingShortlists({
+  bridge,
+  libraries: () => state.libraries.filter(entry => entry.kind === 'jiancang' && entry.status === 'available' && entry.format === 6),
+  getAsset: (registrationId, id) => boardAsset({ registrationId, id }),
+  onExport: assets => exportTools.open(assets),
+  onRate: async (asset, value) => {
+    const result = await organizer.setRating(asset, value);
+    return result?.ok === true && !(result.pending > 0);
+  },
+});
 const suggestionTools = window.createJianCangAssetSuggestions({ bridge, notify: showToast,
   openEagleWrite: id => configureEagleWrite(id, true),
   openSyncStatus(id) {
@@ -1115,7 +1129,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   workspace.hidden = !connected;
   startupPage.hidden = true;
   byId('connection-page').hidden = connected;
-  for (const id of ['search-shell', 'refresh-button', 'toggle-inspector', 'project-boards-button']) byId(id).hidden = !connected;
+  for (const id of ['search-shell', 'refresh-button', 'toggle-inspector', 'project-boards-button', 'picking-shortlists-button']) byId(id).hidden = !connected;
   if (!connected) assetSearch.close();
   byId('recover-libraries-button').hidden = !connected;
   byId('cloud-originals-button').hidden = cloudLibraries().length === 0;
@@ -1286,9 +1300,80 @@ function openCloudOriginals(assets) {
 function openSyncPanel(id) {
   if (!state.libraries.some(entry => entry.id === id && entry.kind === 'jiancang')) return;
   syncPanelId = id;
+  syncAffectedLimit = 40;
+  syncBackfillJob = undefined;
   syncPanelError = null;
   renderSyncPanel();
   if (!byId('sync-write-dialog').open) byId('sync-write-dialog').showModal();
+  void refreshSyncBackfill('status');
+}
+
+function renderSyncDiagnostics(entry, library) {
+  const canPreviewShared = asset => asset.kind === 'image' || asset.kind === 'video';
+  const affected = library?.assets.filter(asset => !asset.trashed && asset.kind !== 'link' &&
+    (!asset.available || canPreviewShared(asset) && asset.syncPreview !== 'present')) ?? [];
+  const devices = library?.syncRead?.devices ?? [];
+  const platformNames = { windows: 'Windows', mac: 'Mac', iphone: 'iPhone', ipad: 'iPad' };
+  byId('sync-write-devices').hidden = !devices.length;
+  byId('sync-write-device-list').replaceChildren(...devices.map(({ deviceId, device, count, counter }) => {
+    const name = [...new Set([platformNames[device?.platform], device?.model, device?.name].filter(Boolean))].join(' · ') ||
+      `设备 ${deviceId.slice(0, 8)}`;
+    return node('li', '', `${name} · ${counts.format(count)} 条 · 最新记录 ${counts.format(counter)}`);
+  }));
+  byId('sync-write-affected').hidden = !affected.length || entry.format !== 6;
+  byId('sync-write-affected-count').textContent = `需要处理的素材（${counts.format(affected.length)}）`;
+  byId('sync-write-affected-list').replaceChildren(...affected.slice(0, syncAffectedLimit).map(asset => {
+    const row = node('li');
+    const issues = [!asset.available ? '原件暂不可用' : '', asset.syncPreview === 'placeholder' ? '预览待接收' :
+      canPreviewShared(asset) && asset.syncPreview !== 'present' ? '未发现同步预览' : ''].filter(Boolean).join(' · ');
+    row.append(node('span', '', `${asset.name} · ${issues}`), makeButton('定位素材', null, 'outline-button', () => {
+      byId('sync-write-dialog').close();
+      const result = locateReadingAsset(entry.id, asset.id);
+      if (!result.ok) showToast(result.message);
+    }));
+    if (!asset.available) row.append(makeButton('取回原件', null, 'outline-button', () => {
+      byId('sync-write-dialog').close();
+      cloudTools.open(entry.id, { ids: [asset.id] });
+    }));
+    return row;
+  }));
+  byId('sync-write-affected-more').hidden = affected.length <= syncAffectedLimit;
+}
+
+function renderSyncBackfill(entry) {
+  const available = Boolean(window.jiancangTauriPlatform?.syncPreviewBackfill) && entry.format === 6 && entry.syncWritable;
+  byId('sync-write-backfill').hidden = !available;
+  const job = syncBackfillJob;
+  const stateLabel = job?.active ? '正在后台检查' : job?.finished ? '本机检查完成' : '已暂停';
+  byId('sync-write-backfill-status').textContent = job ? `${stateLabel} · 已检查 ${job.checked} · 已写入预览 ${job.written}` +
+    (job.unavailable ? ` · 本机原件暂不可用或超出后台大小 ${job.unavailable}` : '') +
+    (job.failed ? ` · 未能生成 ${job.failed}` : '') : '后台补齐缺失的预览。优先复用磁盘缓存。';
+  const toggle = byId('sync-write-backfill-toggle');
+  toggle.textContent = job?.active ? '暂停补齐' : job?.finished ? '再次检查预览' : job ? '继续补齐' : '补齐历史预览';
+  toggle.disabled = syncBackfillBusy;
+}
+
+async function refreshSyncBackfill(action) {
+  clearTimeout(syncBackfillTimer);
+  const platform = window.jiancangTauriPlatform;
+  const id = syncPanelId;
+  if (!platform?.syncPreviewBackfill || !id || !byId('sync-write-dialog').open) return;
+  const entry = state.libraries.find(item => item.id === id && item.syncWritable && item.format === 6);
+  if (!entry) return;
+  syncBackfillBusy = action !== 'status';
+  renderSyncBackfill(entry);
+  try {
+    const result = await platform.syncPreviewBackfill(action, id);
+    if (syncPanelId === id) syncBackfillJob = result.job;
+  } catch (error) {
+    if (syncPanelId === id && action !== 'status') showToast(error.message || '暂时无法处理历史预览。');
+  } finally {
+    if (syncPanelId === id) {
+      syncBackfillBusy = false;
+      renderSyncBackfill(entry);
+      if (syncBackfillJob?.active) syncBackfillTimer = setTimeout(() => void refreshSyncBackfill('status'), 1800);
+    }
+  }
 }
 
 function renderSyncPanel() {
@@ -1311,14 +1396,19 @@ function renderSyncPanel() {
   ];
   if (entry.format === 6) lines.push(['本机最近确认写入', hasPublication ? syncDateFormat.format(status.publishedAt) : '暂无记录']);
   if (library) {
-    lines.push(['等待取回的原件', counts.format(library.assets.filter(asset => !asset.trashed && !asset.available).length)],
+    const live = library.assets.filter(asset => !asset.trashed);
+    lines.push(['本机已读取的素材', counts.format(live.length)],
+      ['本机已发现的同步预览', counts.format(live.filter(asset => asset.syncPreview === 'present').length)],
+      ['等待取回的原件', counts.format(live.filter(asset => asset.kind !== 'link' && !asset.available).length)],
       ['待核对的冲突', counts.format(library.syncConflicts ?? status?.conflicts ?? 0)]);
-    if (library.logIncomplete) lines.push(['变更读取', '等待 iCloud 同步完整记录']);
+    if (library.syncRead) lines.push(['本机已应用的记录', counts.format(library.syncRead.applied)],
+      ['等待 iCloud 提供的记录', counts.format(library.syncRead.waiting)]);
+    else if (library.logIncomplete) lines.push(['变更读取', '等待 iCloud 同步完整记录']);
   }
   byId('sync-write-details').replaceChildren(...lines.flatMap(([name, value]) => [node('dt', '', name), node('dd', '', value)]));
   byId('sync-write-cloud-help').textContent = hasPublication
-    ? '其他设备还没看到这次修改时，可定位最新记录，查看它在资源管理器中的 iCloud 状态。再确认其他设备打开了同一份同步库。'
-    : '打开同步文件夹可在资源管理器检查 iCloud 状态，并核对其他设备连接的素材库。';
+    ? '本机确认写入同步文件夹。可在资源管理器查看这份文件的 iCloud 状态，并在其他设备检查接收结果。'
+    : 'iCloud 的上传和接收进度由各设备分别显示。可打开同步文件夹核对当前连接。';
   byId('sync-write-reveal-latest').hidden = !hasPublication;
   const error = syncPanelError || status?.error || entry.message;
   byId('sync-write-error').textContent = error || '';
@@ -1328,6 +1418,8 @@ function renderSyncPanel() {
   retry.hidden = !entry.syncWritable;
   retry.disabled = syncPanelBusy;
   byId('sync-write-conflicts').hidden = !entry.format;
+  renderSyncDiagnostics(entry, library);
+  renderSyncBackfill(entry);
 }
 
 async function revealSyncLocation(bridgeAction) {
@@ -3499,6 +3591,8 @@ function mountMedia(element, asset, onMediaChange) {
     } : undefined;
     viewer.player = window.createJianCangVideoPlayer(media, {
       poster, noteSync, resourceKey: asset.id,
+      fetchSeekFrame: window.jiancangTauriPlatform?.fetchThumbnail && ((seekAt, signal) =>
+        window.jiancangTauriPlatform.fetchThumbnail(assetURL('thumbnail', asset), { seekAt, signal })),
       saveFrame: (png, { width, height, seconds }) => bridge.saveVideoFrame({
         id: asset.sourceAssetId, registrationId: asset.sourceLibraryId,
         contentRevision: assetContentRevision(asset), png, width, height, seconds,
@@ -5853,6 +5947,11 @@ byId('cloud-originals-button').addEventListener('click', () => {
   cloudTools.open(scopeId);
 });
 byId('project-boards-button').addEventListener('click', () => boards.open());
+byId('picking-shortlists-button').addEventListener('click', () => {
+  const selection = currentSelectionIds();
+  const ids = selection.size ? selection : selectionStash;
+  pickingShortlists.open([...ids].map(id => assetById.get(id)).filter(Boolean));
+});
 byId('tag-manager-button').addEventListener('click', () => tags.open());
 byId('duplicate-review-button').addEventListener('click', () => duplicates.open());
 byId('folder-inbox-button').addEventListener('click', () => inboxTools.open());
@@ -5860,6 +5959,13 @@ byId('save-smart-collection').addEventListener('click', smart.create);
 byId('suggestions-settings-button').addEventListener('click', () => suggestionTools.settings());
 byId('sync-status-button').addEventListener('click', () => openSyncPanel(scopeId));
 byId('sync-write-close').addEventListener('click', () => byId('sync-write-dialog').close());
+byId('sync-write-dialog').addEventListener('close', () => clearTimeout(syncBackfillTimer));
+byId('sync-write-affected-more').addEventListener('click', () => {
+  syncAffectedLimit += 40;
+  renderSyncPanel();
+});
+byId('sync-write-backfill-toggle').addEventListener('click', () =>
+  void refreshSyncBackfill(syncBackfillJob?.active ? 'pause' : 'start'));
 byId('sync-write-toggle').addEventListener('click', () => void applySyncAction('toggle'));
 byId('sync-write-retry').addEventListener('click', () => void applySyncAction('retry'));
 byId('sync-write-reveal-folder').addEventListener('click', () => void revealSyncLocation('revealLibrary'));

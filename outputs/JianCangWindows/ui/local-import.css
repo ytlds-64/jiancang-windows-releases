@@ -67,6 +67,14 @@
 .sync-write-details { display: grid; gap: 7px 14px; grid-template-columns: minmax(0, 1fr) auto; margin: 0; padding: 11px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--canvas); font-variant-numeric: tabular-nums; }
 .sync-write-details dt { color: var(--muted); }
 .sync-write-details dd { margin: 0; text-align: right; }
+.sync-write-diagnostics { margin-top: 10px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 7px; }
+.sync-write-diagnostics summary { cursor: pointer; }
+.sync-write-diagnostics p { margin: 5px 0; color: var(--muted); }
+.sync-write-diagnostics ul { margin: 6px 0; padding-left: 16px; }
+.sync-write-affected-list { max-height: 240px; overflow: auto; }
+.sync-write-affected-list li { padding-block: 5px; }
+.sync-write-affected-list span { margin-inline-end: 8px; overflow-wrap: anywhere; }
+.sync-write-affected-list button { margin-inline-end: 4px; }
 .sync-write-description { margin: 0; color: var(--muted); line-height: 1.55; }
 .sync-write-location { display: grid; gap: 8px; }
 .sync-write-actions { justify-content: flex-end; }

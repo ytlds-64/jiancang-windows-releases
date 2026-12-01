@@ -111,6 +111,17 @@ test('a black opening frame selects the exact midpoint from a known duration', {
   assertPosterColor(await thumbnail(), 'red');
 });
 
+test('timeline hover requests an exact seek frame and leaves the cover cache intact', { skip: !ffmpeg }, async t => {
+  const { service, thumbnail } = await posterFixture(t, [0], 48, 10);
+  const seek = await thumbnail(undefined, false, service.asset().asset.id, { headers: { 'x-jiancang-video-seek-ms': '4000' } });
+  assertPosterColor(seek, 'red');
+  const cover = await thumbnail();
+  assert.notDeepEqual(cover, seek);
+  assert.deepEqual(await thumbnail(undefined, false, service.asset().asset.id, {
+    headers: { 'x-jiancang-video-seek-ms': '4000' },
+  }), seek);
+});
+
 test('rebuilding a video replaces its cached cover and retains other entries', { skip: !ffmpeg }, async t => {
   const { service, thumbnail, cachedThumbnail } = await posterFixture(t, [0], 60, 10);
   const { asset, library, file } = service.asset();

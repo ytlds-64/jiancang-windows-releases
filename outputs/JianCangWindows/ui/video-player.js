@@ -692,7 +692,72 @@
     return { button, menu, dismiss };
   }
 
-  function createMediaPlayer(media, { poster, autoplay = true, resourceKey, saveFrame, saveNotes, noteSync, audio } = {}) {
+  function attachSeekPreview(controls, seek, duration, fetchFrame, signal) {
+    const panel = makeElement('div', 'desktop-video-seek-preview');
+    const image = makeElement('img');
+    const time = makeElement('span');
+    panel.hidden = image.hidden = true;
+    panel.setAttribute('aria-hidden', 'true');
+    image.alt = '';
+    panel.append(image, time);
+    controls.append(panel);
+    let timer;
+    let request;
+    let previewTime;
+    let objectURL;
+
+    function clearFrame() {
+      clearTimeout(timer);
+      request?.abort();
+      if (objectURL) URL.revokeObjectURL(objectURL);
+      objectURL = undefined;
+      image.removeAttribute('src');
+      image.hidden = true;
+    }
+
+    function hide() {
+      clearFrame();
+      previewTime = undefined;
+      panel.hidden = true;
+    }
+
+    seek.addEventListener('pointermove', event => {
+      const length = duration();
+      if (event.pointerType === 'touch' || !length) return;
+      const track = seek.getBoundingClientRect();
+      const rails = controls.getBoundingClientRect();
+      const fraction = Math.max(0, Math.min(1, (event.clientX - track.left - 4.5) / Math.max(1, track.width - 9)));
+      const seconds = fraction * length;
+      const interval = Math.max(0.5, Math.ceil(length / 60));
+      const sample = Math.round(Math.min(Math.max(0, length - 0.05), Math.floor(seconds / interval) * interval) * 1000);
+      time.textContent = timestamp(seconds);
+      const inset = Math.min(82, rails.width / 2);
+      const centre = Math.max(inset, Math.min(rails.width - inset, event.clientX - rails.left));
+      panel.style.left = `${centre}px`;
+      panel.hidden = false;
+      if (sample === previewTime) return;
+      previewTime = sample;
+      clearFrame();
+      const controller = new AbortController();
+      request = controller;
+      timer = setTimeout(async () => {
+        try {
+          const response = await fetchFrame(sample, controller.signal);
+          if (!response.ok || controller.signal.aborted) return;
+          const blob = await response.blob();
+          if (controller.signal.aborted || !blob.size || blob.type !== 'image/jpeg') return;
+          objectURL = URL.createObjectURL(blob);
+          image.src = objectURL;
+          image.hidden = false;
+        } catch { /* Time remains visible when the frame is not available. */ }
+      }, 110);
+    }, { signal });
+    seek.addEventListener('pointerleave', hide, { signal });
+    seek.addEventListener('pointercancel', hide, { signal });
+    signal.addEventListener('abort', hide, { once: true });
+  }
+
+  function createMediaPlayer(media, { poster, autoplay = true, resourceKey, saveFrame, saveNotes, noteSync, audio, fetchSeekFrame } = {}) {
     const controller = new AbortController();
     const { signal } = controller;
     const element = makeElement('div', 'desktop-video-player');
@@ -752,6 +817,7 @@
     if (frameButton) controls.append(frameButton);
     if (fullscreenButton) controls.append(fullscreenButton);
     element.append(picture, controls, rate.menu);
+    if (fetchSeekFrame) attachSeekPreview(controls, seek, duration, fetchSeekFrame, signal);
 
     let playingFrame = 0;
     let seekFrame = 0;

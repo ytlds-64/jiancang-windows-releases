@@ -256,6 +256,11 @@ class LibraryService {
     const sameFolder = previous?.root === root && previous.identity === identity;
     if (sameFolder && previous.fingerprint === fingerprint) return null;
     if (sameFolder && library.logIncomplete && previous.publicLibrary.libraryId === library.libraryId && !previous.publicLibrary.logIncomplete) {
+      const waiting = library.syncRead?.waiting;
+      if (Number.isSafeInteger(waiting) && previous.publicLibrary.syncRead?.waiting !== waiting) {
+        previous.publicLibrary = { ...previous.publicLibrary, syncRead: { ...previous.publicLibrary.syncRead, waiting } };
+        previous.cacheKey = randomUUID();
+      }
       return 'iCloud 正在接收变更，暂时显示上次完整的素材库。';
     }
     const { originals, originalCandidates, hydrationCandidates, sourceThumbnails, pathIndependentIdentity,

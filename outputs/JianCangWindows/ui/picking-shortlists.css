@@ -1,0 +1,28 @@
+.picking-shortlists-dialog { width: min(94vw, 720px); }
+.picking-shortlists-dialog > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 20px;
+  border-block-end: 1px solid var(--line);
+}
+.picking-shortlists-dialog > section { padding: 16px 20px; max-height: 72vh; overflow: auto; }
+.picking-shortlists-actions, .picking-shortlists-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.picking-shortlists-list { display: grid; justify-items: start; gap: 8px; }
+.picking-shortlists-row { width: 100%; padding-block: 6px; border-block-start: 1px solid var(--line); }
+.picking-shortlists-row label { flex: 1 1 14em; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.picking-shortlists-row label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picking-shortlists-actions :is(input, select), .picking-shortlists-row select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}

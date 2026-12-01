@@ -1,6 +1,6 @@
 [package]
 name = "jiancang-tauri"
-version = "0.36.56"
+version = "0.36.57"
 edition = "2021"
 description = "见藏 Windows 素材管理工具"
 

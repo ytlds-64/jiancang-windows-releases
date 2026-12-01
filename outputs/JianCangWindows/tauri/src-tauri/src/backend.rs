@@ -177,6 +177,22 @@ impl Backend {
                 .header("x-jiancang-poster-request", token)
                 .header("x-jiancang-poster-priority", priority);
         }
+        if path.starts_with("/thumbnail/") && request.method() == Method::GET {
+            if let Some(milliseconds) = request.uri().query().and_then(|query| {
+                query
+                    .split('&')
+                    .filter_map(|part| part.split_once('='))
+                    .find_map(|(name, value)| {
+                        if name == "seekAt" && value.len() <= 9 && value.bytes().all(|byte| byte.is_ascii_digit()) {
+                            value.parse::<u32>().ok()
+                        } else {
+                            None
+                        }
+                    })
+            }) {
+                forward = forward.header("x-jiancang-video-seek-ms", milliseconds.to_string());
+            }
+        }
         let response = forward.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
         let mut result = Response::builder().status(response.status());
         for name in [

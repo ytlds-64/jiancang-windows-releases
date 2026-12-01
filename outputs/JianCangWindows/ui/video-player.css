@@ -33,6 +33,7 @@
 }
 
 .desktop-video-controls {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -166,6 +167,35 @@
 .desktop-video-seek {
   flex: 1 1 auto;
   min-width: 18px;
+}
+
+.desktop-video-seek-preview {
+  position: absolute;
+  z-index: 2;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  overflow: hidden;
+  border: 1px solid var(--video-divider);
+  border-radius: 6px;
+  background: var(--video-control);
+  color: var(--video-ink);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.desktop-video-seek-preview img:not([hidden]) {
+  display: block;
+  width: 148px;
+  max-width: 85cqw;
+  max-height: 124px;
+  object-fit: contain;
+}
+
+.desktop-video-seek-preview span {
+  display: block;
+  padding: 4px 8px;
+  font-size: 11px;
 }
 
 .desktop-video-range::-webkit-slider-runnable-track {

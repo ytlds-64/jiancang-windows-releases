@@ -6,7 +6,8 @@ const { createHash } = require('node:crypto');
 const { sourceStamp } = require('./thumbnail-cache.cjs');
 
 const eaglePaths = ['metadata.json', 'mtime.json', 'images'];
-const syncPaths = ['library.json', 'changes', 'blobs', path.join('blobs', '.locations')];
+const syncPreviewDirectory = path.join('blobs', '.studio', 'v1', 'previews');
+const syncPaths = ['library.json', 'changes', 'blobs', path.join('blobs', '.locations'), syncPreviewDirectory];
 const localPaths = ['jiancang-local.json', 'originals'];
 const syncDeviceID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const syncTemporary = /^\.materialshelf-publish-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
