@@ -6,10 +6,12 @@ const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { openContainedFile, readStableBytes } = require('./original-file.cjs');
-const { imageExtensions, readImageDimensions } = require('./image-dimensions.cjs');
+const { imageDimensions, imageExtensions, readImageDimensions } = require('./image-dimensions.cjs');
 
 const maxBlobBytes = 16 * 1024 ** 3;
 const maxJSONBytes = 65_536;
+const maxSyncPreviewBytes = 1024 * 1024;
+const maxSyncPreviewEdge = 1024;
 const transferBuffer = 1024 * 1024;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hash = /^[0-9a-f]{64}$/;
@@ -286,4 +288,90 @@ async function publishSyncOriginal({ root, libraryId, birthId, prepared, onProgr
   }
 }
 
-module.exports = { prepareSyncOriginal, publishSyncOriginal, publishSyncFileNoReplace, validateSyncWriteRoot };
+function isSyncPreviewJPEG(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length < 4 || bytes.length > maxSyncPreviewBytes ||
+      bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+  const [width, height] = imageDimensions(bytes);
+  if (!(width > 0 && height > 0 && width <= maxSyncPreviewEdge && height <= maxSyncPreviewEdge)) return false;
+
+  // Walk the JPEG marker lengths and scan escapes. An early EOI followed
+  // by a second image or appended data must never become a shared preview.
+  let offset = 2;
+  let inScan = false;
+  let sawScan = false;
+  while (offset < bytes.length) {
+    if (inScan) offset = bytes.indexOf(0xff, offset);
+    if (offset < 0 || bytes[offset] !== 0xff) return false;
+    while (bytes[offset] === 0xff) offset++;
+    const marker = bytes[offset++];
+    if (inScan && (marker === 0 || (marker >= 0xd0 && marker <= 0xd7))) continue;
+    inScan = false;
+    if (marker === 0xd9) return sawScan && offset === bytes.length;
+    if (marker === undefined || marker < 0xc0 || (marker >= 0xd0 && marker <= 0xd8) || offset + 2 > bytes.length) return false;
+    const length = bytes.readUInt16BE(offset);
+    if (length < 2 || offset + length > bytes.length) return false;
+    if (marker === 0xda) {
+      sawScan = true;
+      inScan = true;
+    }
+    offset += length;
+  }
+  return false;
+}
+
+async function publishSyncPreview({ root, libraryId, sha256, bytes } = {}) {
+  if (typeof sha256 !== 'string' || !hash.test(sha256) || !Buffer.isBuffer(bytes) || bytes.length > maxSyncPreviewBytes) {
+    throw errorWith('同步预览图格式无效。', 'INVALID_PREVIEW');
+  }
+  // Own the buffer across asynchronous writes and never replace a preview
+  // created by a different device.
+  const content = Buffer.from(bytes);
+  if (!isSyncPreviewJPEG(content)) throw errorWith('同步预览图格式无效。', 'INVALID_PREVIEW');
+  const rootIdentity = await validateSyncWriteRoot(root, libraryId);
+  const chain = [];
+  let parent = { path: root, identity: rootIdentity };
+  for (const name of ['blobs', '.studio', 'v1', 'previews']) {
+    parent = await ensureChild(parent.path, parent.identity, name);
+    chain.push(parent);
+  }
+  const filename = `${sha256}.jpg`;
+  const target = path.join(parent.path, filename);
+  const temporary = path.join(parent.path, `.materialshelf-publish-${randomUUID()}`);
+  const alreadyPublished = async () => {
+    for (const file of [target, path.join(parent.path, `.${filename}.icloud`)]) {
+      const entry = await status(file);
+      if (!entry) continue;
+      if (!entry.isFile() || entry.isSymbolicLink()) {
+        throw errorWith('同步预览图位置已变化。', 'UNSAFE_PATH');
+      }
+      return true;
+    }
+    return false;
+  };
+  if (await alreadyPublished()) return false;
+
+  let ownsTemporary = false;
+  try {
+    const file = await fs.open(temporary, 'wx', 0o600);
+    ownsTemporary = true;
+    try { await file.writeFile(content); await file.sync(); }
+    finally { await file.close(); }
+    if (rootIdentity !== await validateSyncWriteRoot(root, libraryId)) {
+      throw errorWith('同步目录位置已变化。', 'UNSAFE_PATH');
+    }
+    for (const folder of chain) await validateDirectory(folder.path, folder.identity);
+    if (await alreadyPublished()) return false;
+    try { await publishSyncFileNoReplace(temporary, target); }
+    catch (error) {
+      if (error.code === 'EEXIST' && await alreadyPublished()) return false;
+      throw error;
+    }
+    return true;
+  } finally {
+    if (ownsTemporary) await validateDirectory(parent.path, parent.identity)
+      .then(() => fs.rm(temporary, { force: true })).catch(() => {});
+  }
+}
+
+module.exports = { prepareSyncOriginal, publishSyncOriginal, publishSyncFileNoReplace, publishSyncPreview,
+  validateSyncWriteRoot, maxSyncPreviewBytes };

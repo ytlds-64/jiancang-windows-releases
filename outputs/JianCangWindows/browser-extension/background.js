@@ -230,7 +230,7 @@ async function collectorTargets(connect, allowCache) {
   if (allowCache && cachedTargets && cachedTargets.expires > Date.now()) return cachedTargets.result;
   if (!targetRequest) {
     targetRequest = post('targets', {}).then(result => {
-      if (result.confirmedCapture !== true) throw new Error('请先将见藏升级到 0.36.9 或更新版本。');
+      if (result.confirmedCapture !== true) throw new Error('请先更新见藏，再试一次采集。');
       cachedTargets = { result, expires: Date.now() + 12_000 };
       return result;
     }).finally(() => { targetRequest = undefined; });
@@ -287,19 +287,26 @@ function rememberCaptureDestination({ target }, requestId) {
   return captureUsageWrites;
 }
 
-// Executed in the clicked document. Same-origin reads can reuse that site's login.
-async function readBrowserImage(rawURL) {
-  const url = new URL(rawURL, document.baseURI);
-  const sameOrigin = url.origin === location.origin;
+// This is also injected into the clicked document, where same-origin reads can use the site's login.
+async function readBrowserImage(rawURL, fromWorker = false, xhsCDN = false) {
+  const url = new URL(rawURL, fromWorker ? undefined : document.baseURI);
+  if (xhsCDN) url.protocol = 'https:';
+  const sameOrigin = !fromWorker && url.origin === location.origin;
   if ((!sameOrigin && url.protocol === 'blob:') || !['http:', 'https:', 'blob:'].includes(url.protocol) ||
       url.username || url.password) return null;
   const limit = 32 * 1024 ** 2;
   const response = await fetch(url, { credentials: sameOrigin ? 'same-origin' : 'omit', cache: 'force-cache',
-    mode: sameOrigin ? 'same-origin' : 'cors', redirect: sameOrigin ? 'follow' : 'error', referrerPolicy: 'same-origin',
+    mode: sameOrigin ? 'same-origin' : 'cors', redirect: sameOrigin ? 'follow' : 'error',
+    referrerPolicy: fromWorker ? 'no-referrer' : xhsCDN ? 'strict-origin-when-cross-origin' : 'same-origin',
     signal: AbortSignal.timeout(8000) });
-  const contentType = response.headers.get('content-type')?.split(';')[0].trim();
+  let contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   const safeRaster = /^image\/(?:png|jpe?g|gif|webp|bmp|x-ms-bmp|avif)$/i;
-  if (!response.ok || !safeRaster.test(contentType ?? '') || Number(response.headers.get('content-length')) > limit) return null;
+  const sniff = xhsCDN && (!contentType || contentType === 'application/octet-stream');
+  if (!response.ok || !response.body || (!safeRaster.test(contentType ?? '') && !sniff) ||
+      Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel().catch(() => {});
+    return null;
+  }
   const chunks = [];
   let total = 0;
   const reader = response.body.getReader();
@@ -315,7 +322,28 @@ async function readBrowserImage(rawURL) {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+  if (!total) return null;
+  if (sniff) {
+    const signature = new Uint8Array(await new Blob(chunks).slice(0, 12).arrayBuffer());
+    const ascii = (start, end) => String.fromCharCode(...signature.slice(start, end));
+    if (signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff) contentType = 'image/jpeg';
+    else if (signature[0] === 0x89 && ascii(1, 8) === 'PNG\r\n\x1a\n') contentType = 'image/png';
+    else if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') contentType = 'image/webp';
+    else if (ascii(0, 6) === 'GIF89a' || ascii(0, 6) === 'GIF87a') contentType = 'image/gif';
+    else if (ascii(4, 8) === 'ftyp' && ['avif', 'avis'].includes(ascii(8, 12))) contentType = 'image/avif';
+    else return null;
+  }
   const image = new Blob(chunks, { type: contentType });
+  if (fromWorker) {
+    const bytes = new Uint8Array(await image.arrayBuffer());
+    const encoded = [];
+    // Each full block is a multiple of three bytes, so padding only occurs at the end.
+    const blockSize = 24 * 1024;
+    for (let offset = 0; offset < bytes.length; offset += blockSize) {
+      encoded.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + blockSize))));
+    }
+    return { data: 'data:' + contentType + ';base64,' + encoded.join(''), resolvedImageURL: response.url };
+  }
   return new Promise((resolve, reject) => {
     const fileReader = new FileReader();
     fileReader.onload = () => resolve({ data: fileReader.result, resolvedImageURL: response.url });
@@ -324,15 +352,32 @@ async function readBrowserImage(rawURL) {
   });
 }
 
-async function imageContent(clicked, url) {
+function isXiaohongshuPhoto(pageURL, imageURL) {
+  const page = URL.parse(pageURL ?? '');
+  const image = URL.parse(imageURL ?? '');
+  return !!page && /^(?:www\.|m\.)?xiaohongshu\.com$/i.test(page.hostname) &&
+    !!image && ['http:', 'https:'].includes(image.protocol) &&
+    !image.username && !image.password && !image.port &&
+    /^sns-(?!avatar-)[a-z\d-]+\.xhscdn\.com$/i.test(image.hostname);
+}
+
+async function imageContent(clicked, url, xhsCDN) {
   if (!Number.isInteger(clicked.tabId) || !/^(?:https?:|blob:)/.test(url)) return undefined;
   try {
     const target = clicked.documentId ? { tabId: clicked.tabId, documentIds: [clicked.documentId] } :
       { tabId: clicked.tabId, frameIds: [clicked.frameId ?? 0] };
     const [result] = await chrome.scripting.executeScript({
-      target, func: readBrowserImage, args: [url],
+      target, func: readBrowserImage, args: [url, false, xhsCDN],
     });
     return typeof result?.result?.data === 'string' ? result.result : undefined;
+  } catch { return undefined; }
+}
+
+async function extensionImageContent(url, xhsCDN) {
+  try {
+    const permittedURL = new URL(url);
+    if (xhsCDN) permittedURL.protocol = 'https:';
+    if (await hasSiteAccess(permittedURL.href)) return await readBrowserImage(permittedURL.href, true, xhsCDN);
   } catch { return undefined; }
 }
 
@@ -363,7 +408,7 @@ async function capture(payload, clicked, { quick = true, retry = false, quiet = 
   activeCaptures++;
   try {
     await connectBrowser();
-    await collectorTargets(false, true);
+    const targets = await collectorTargets(false, true);
     payload.requestId ??= crypto.randomUUID();
     if (retry) {
       const result = await post('capture-status', { requestId: payload.requestId }, { timeout: 12_000 }).catch(error => {
@@ -377,10 +422,17 @@ async function capture(payload, clicked, { quick = true, retry = false, quiet = 
       if (typeof payload.url !== 'string' || !/^(?:https?:|blob:|data:image\/)/i.test(payload.url)) {
         throw new Error('无法读取这张图片，请尝试使用右键采集。');
       }
-      const image = await imageContent(clicked, payload.url);
+      const requireBrowserImage = targets.browserReadsImages === true;
+      const xhsCDN = isXiaohongshuPhoto(payload.pageURL, payload.url);
+      let image = await imageContent(clicked, payload.url, xhsCDN);
+      const fallbackImageURL = requireBrowserImage || xhsCDN ? httpURL(payload.url) : undefined;
+      if (!image && fallbackImageURL) image = await extensionImageContent(fallbackImageURL, xhsCDN);
       payload.imageData = image?.data;
       payload.resolvedImageURL = httpURL(image?.resolvedImageURL);
       if (!payload.imageData && payload.url.startsWith('blob:')) throw new Error('浏览器无法读取此图片，请先另存图片。');
+      if (!payload.imageData && requireBrowserImage && fallbackImageURL) {
+        throw new Error('浏览器无法读取此图片，请先另存图片或检查扩展对此网站的访问权限。');
+      }
     } else if (!httpURL(payload.url)) {
       throw new Error('当前内容无法采集，请打开网页后重试。');
     }

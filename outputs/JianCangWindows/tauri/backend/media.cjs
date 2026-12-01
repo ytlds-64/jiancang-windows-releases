@@ -12,6 +12,7 @@ const { readLivePhotoPart } = require('../../live-photo.cjs');
 const { isTextPreview, readTextPreview } = require('../../text-preview.cjs');
 const { createThumbnailCache } = require('../../thumbnail-cache.cjs');
 const { toolInputProtocol } = require('../../video-trim.cjs');
+const { publishSyncPreview, maxSyncPreviewBytes } = require('../../sync-upload.cjs');
 
 const images = new Map(Object.entries({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif',
   webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon' }));
@@ -30,6 +31,8 @@ const imageThumbnailLimit = 64 * 1024 ** 2;
 const videoThumbnailLimit = 32 * 1024 ** 3;
 const legacyVideoStagingLimit = 512 * 1024 ** 2;
 const thumbnailBytes = 2 * 1024 ** 2;
+const maximumPreviewUploads = 24;
+const recentPreviewUploads = 8192;
 const maximumPosterQueue = 32;
 const posterRequestToken = /^[a-f0-9]{32}$/;
 const importThumbnailRequests = 64;
@@ -392,6 +395,9 @@ function mediaHandler(service) {
   let activePoster = null;
   const posterRequests = new Map();
   const cancelledPosterRequests = new Set();
+  const previewUploads = new Map();
+  const previewUploadHistory = new Map();
+  let publishingPreviews = false;
   let decodeQueue = Promise.resolve();
   let queuedDecodes = 0;
   let pendingStillBytes = 0;
@@ -402,6 +408,49 @@ function mediaHandler(service) {
   const importLanes = [Promise.resolve(), Promise.resolve()];
   let importLane = 0;
   let importRequests = 0;
+
+  async function publishQueuedPreviews() {
+    if (publishingPreviews) return;
+    publishingPreviews = true;
+    try {
+      while (previewUploads.size && !service.shutdown.signal.aborted) {
+        const [key, { library, asset, bytes }] = previewUploads.entries().next().value;
+        let nextAttempt = Date.now() + 30_000;
+        try {
+          const entry = service.writable(library.registrationId);
+          if (entry.kind === 'jiancang' && entry.root === library.root && entry.libraryId === library.publicLibrary.libraryId) {
+            await publishSyncPreview({ root: entry.root, libraryId: entry.libraryId, sha256: asset.id, bytes });
+            nextAttempt = Number.POSITIVE_INFINITY;
+          }
+        } catch { /* A cloud preview can be published on a later visit. */ }
+        finally {
+          previewUploads.delete(key);
+          if (previewUploadHistory.size >= recentPreviewUploads) {
+            previewUploadHistory.delete(previewUploadHistory.keys().next().value);
+          }
+          previewUploadHistory.set(key, nextAttempt);
+        }
+      }
+    } finally {
+      if (service.shutdown.signal.aborted) previewUploads.clear();
+      publishingPreviews = false;
+    }
+  }
+
+  function queueCloudPreview({ library, asset }, bytes) {
+    if (library.publicLibrary?.format !== 6 || asset.trashed || service.shutdown.signal.aborted ||
+        !Buffer.isBuffer(bytes) || bytes.length > maxSyncPreviewBytes ||
+        bytes[0] !== 0xff || bytes[1] !== 0xd8 || previewUploads.size >= maximumPreviewUploads) return;
+    const key = JSON.stringify([library.registrationId, library.identity, library.root, library.publicLibrary.libraryId, asset.id]);
+    if (previewUploads.has(key) || (previewUploadHistory.get(key) ?? 0) > Date.now()) return;
+    previewUploads.set(key, { library, asset, bytes });
+    void publishQueuedPreviews();
+  }
+
+  function sendThumbnailJPEG(request, response, original, bytes, shouldPublish = true) {
+    sendBytes(request, response, bytes, 'image/jpeg');
+    if (shouldPublish && request.method === 'GET') queueCloudPreview(original, bytes);
+  }
 
   function cancelPosterRequests(ids) {
     if (!Array.isArray(ids) || ids.length > 128) throw new Error('视频封面请求数量不正确。');
@@ -689,7 +738,7 @@ function mediaHandler(service) {
           signal.throwIfAborted();
           if (generated) {
             await checkFolder(library);
-            sendBytes(request, response, generated, 'image/jpeg');
+            sendThumbnailJPEG(request, response, original, generated);
             return;
           }
         }
@@ -704,14 +753,21 @@ function mediaHandler(service) {
       if (asset.kind !== 'audio' && !heifExtensions.has(asset.extension)) {
         const generated = await generateThumbnail(original, 640, undefined, posterRequest);
         signal.throwIfAborted();
-        if (generated) { sendBytes(request, response, generated, 'image/jpeg'); return; }
+        if (generated) {
+          // A transient fallback can show the first video frame but only
+          // the renderer's durable poster should be shared with peers.
+          const shouldPublish = asset.kind !== 'video' ||
+            cache.get(thumbnailCacheKey(library, asset, thumbnailRendition(asset, 640))) === generated;
+          sendThumbnailJPEG(request, response, original, generated, shouldPublish);
+          return;
+        }
       }
     }
     if (imageRoles.has(role) && heifExtensions.has(asset.extension)) {
       const bytes = await generateThumbnail(original, role === 'thumbnail' ? 640 : 1600);
       signal.throwIfAborted();
       if (!bytes) throw new Error('此 HEIC 图片暂不支持预览。');
-      sendBytes(request, response, bytes, 'image/jpeg');
+      sendThumbnailJPEG(request, response, original, bytes, role === 'thumbnail');
       return;
     }
     if (asset.extension === 'livp' && (role === 'live-motion' || ['thumbnail', 'original', 'board-image', 'palette-image'].includes(role))) {
@@ -723,7 +779,7 @@ function mediaHandler(service) {
           const bytes = await generateThumbnail(original, role === 'thumbnail' ? 640 : 1600, resource.bytes);
           signal.throwIfAborted();
           if (!bytes) throw new Error('此实况照片的 HEIC 封面暂不支持预览。');
-          sendBytes(request, response, bytes, 'image/jpeg');
+          sendThumbnailJPEG(request, response, original, bytes, role === 'thumbnail');
           return;
         }
         const type = motion ? 'video/quicktime' : images.get(resource.extension);

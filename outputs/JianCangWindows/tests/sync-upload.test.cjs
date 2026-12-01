@@ -7,11 +7,18 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { readLibrary } = require('../sync-library.cjs');
-const { prepareSyncOriginal, publishSyncOriginal, publishSyncFileNoReplace } = require('../sync-upload.cjs');
+const { prepareSyncOriginal, publishSyncOriginal, publishSyncFileNoReplace, publishSyncPreview } = require('../sync-upload.cjs');
 
 const bytes = Buffer.from('Test file at the sync provider');
 const deviceId = '9EC34FA5-7C05-4F0E-8124-CDE965A41D88';
 const libraryId = 'E80BBCAC-14BA-44DE-9634-3146D13F387D';
+const smallJPEG = Buffer.from([
+  '/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/',
+  '7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC/',
+  '/EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/',
+  'EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/',
+  'bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A+L6KKK/lM/38P//Z',
+].join(''), 'base64');
 
 async function fixture(t, version = 6) {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-incoming-')));
@@ -33,6 +40,46 @@ async function stage(staging) {
 function destination(root, birthId, prepared) {
   return path.join(root, 'blobs', '.incoming', `${prepared.blob.sha256}.${birthId}.${prepared.fileExtension}`);
 }
+
+test('publishes a bounded JPEG sidecar once and leaves existing provider entries untouched', async t => {
+  const { root } = await fixture(t);
+  const sha256 = 'a'.repeat(64);
+  const args = { root, libraryId, sha256, bytes: smallJPEG };
+  const results = await Promise.all([publishSyncPreview(args), publishSyncPreview(args)]);
+  assert.equal(results.filter(Boolean).length, 1);
+  const previews = path.join(root, 'blobs', '.studio', 'v1', 'previews');
+  const file = path.join(previews, `${sha256}.jpg`);
+  assert.deepEqual(await fs.readFile(file), smallJPEG);
+  assert.deepEqual(await fs.readdir(previews), [path.basename(file)]);
+
+  const stub = path.join(previews, `.${sha256}.jpg.icloud`);
+  await fs.rename(file, stub);
+  assert.equal(await publishSyncPreview(args), false);
+  assert.deepEqual(await fs.readdir(previews), [path.basename(stub)]);
+  assert.deepEqual(await fs.readFile(stub), smallJPEG);
+});
+
+test('rejects oversized, concatenated, unsafe or older-library preview writes', async t => {
+  const { root, directory } = await fixture(t);
+  const args = { root, libraryId, sha256: 'b'.repeat(64), bytes: smallJPEG };
+  const large = Buffer.from(smallJPEG);
+  const sof = large.indexOf(Buffer.from([0xff, 0xc0]));
+  assert.ok(sof > 0);
+  large.writeUInt16BE(1025, sof + 7);
+  for (const invalid of [large, Buffer.concat([smallJPEG, smallJPEG]), Buffer.alloc(1024 * 1024 + 1)]) {
+    await assert.rejects(publishSyncPreview({ ...args, bytes: invalid }), { code: 'INVALID_PREVIEW' });
+  }
+  await assert.rejects(publishSyncPreview({ ...args, sha256: '../library' }), { code: 'INVALID_PREVIEW' });
+  const older = await fixture(t, 5);
+  await assert.rejects(publishSyncPreview({ ...args, root: older.root }), { code: 'INVALID_LIBRARY' });
+
+  const outside = path.join(directory, 'outside');
+  await fs.mkdir(path.join(root, 'blobs'));
+  await fs.mkdir(outside);
+  await fs.symlink(outside, path.join(root, 'blobs', '.studio'), 'junction');
+  await assert.rejects(publishSyncPreview(args), { code: 'UNSAFE_PATH' });
+  assert.deepEqual(await fs.readdir(outside), []);
+});
 
 test('streams large originals and exposes an incoming generation that the Windows reader resolves after the birth', async t => {
   const { root, staging, directory, birthId: rawBirth } = await fixture(t);

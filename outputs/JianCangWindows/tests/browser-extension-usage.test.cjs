@@ -17,10 +17,13 @@ const collections = [
 const libraries = ['first', 'second'].map(targetId => ({ targetId, libraryId: 'shared-library-id', collections }));
 const target = (index, collectionId) => ({ targetId: libraries[index].targetId, libraryId: libraries[index].libraryId, collectionId });
 
-async function worker(storage, receiptFor) {
+async function worker(storage, receiptFor, {
+  pageURL = 'https://example.invalid/album', browserReadsImages = false,
+  executeScript = async () => [], fetchImage, hasPermission,
+} = {}) {
   const script = await fs.readFile(extension, 'utf8');
   const event = { addListener() {} };
-  const sender = { id: 'test-extension', url: 'https://example.invalid/album', tab: { id: 5 }, frameId: 0 };
+  const sender = { id: 'test-extension', url: pageURL, tab: { id: 5 }, frameId: 0 };
   let listener;
   const chrome = {
     runtime: { id: sender.id, getURL: name => `chrome-extension://${sender.id}/${name}`,
@@ -29,17 +32,19 @@ async function worker(storage, receiptFor) {
       get: async key => ({ [key]: structuredClone(storage[key]) }),
       set: async values => Object.assign(storage, structuredClone(values)),
     } },
-    permissions: { onAdded: event, onRemoved: event },
+    permissions: { onAdded: event, onRemoved: event, contains: async rule => hasPermission?.(rule) ?? false },
     alarms: { onAlarm: event, get: async () => ({}) },
     action: { onClicked: event }, contextMenus: { onClicked: event },
-    scripting: { executeScript: async () => [] },
+    scripting: { executeScript },
   };
   const response = (result, status = 200) => ({ ok: status === 200, status, json: async () => structuredClone(result) });
-  runInNewContext(script, { chrome, URL, AbortSignal, crypto: { randomUUID }, setTimeout: setImmediate,
+  runInNewContext(script, { chrome, URL, AbortSignal, Blob, btoa, crypto: { randomUUID }, setTimeout: setImmediate,
     fetch: async (url, input) => {
+      if (fetchImage && new URL(url).hostname !== '127.0.0.1') return fetchImage(String(url), input);
       const operation = new URL(url).pathname.split('/').at(-1);
       const payload = JSON.parse(input.body);
-      if (operation === 'targets') return response({ ok: true, confirmedCapture: true, libraries, target: target(0, null) });
+      if (operation === 'targets') return response({ ok: true, confirmedCapture: true, browserReadsImages,
+        libraries, target: target(0, null) });
       return receiptFor(operation, payload, response);
     } });
   return (action, params = {}) => new Promise(resolve => {
@@ -72,6 +77,42 @@ test('browser collector ranks familiar destinations by count then recency indepe
   assert.deepEqual(collectionIDs(ranked.libraries[1]), ['untouched', 'parent', 'recent', 'favorite']);
   assert.equal(ranked.libraries[0].collections[0].parentId, 'parent');
   assert.deepEqual(ranked.target, target(0, null));
+});
+
+test('Xiaohongshu photo capture uses HTTPS and reads image bytes from an authorized CDN when the page read fails', async () => {
+  const storage = { captureToken: 'synthetic' };
+  const pageURL = 'https://www.xiaohongshu.com/explore/0123456789abcdef01234567';
+  const photoURL = 'http://sns-webpic-qc.xhscdn.com/photo!note-preview';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+WQAAAAASUVORK5CYII=', 'base64');
+  const received = [];
+  const save = await worker(storage, (_operation, payload, reply) => {
+    received.push(payload);
+    return reply({ ok: true, assetId: payload.requestId, target: payload.target });
+  }, {
+    pageURL, browserReadsImages: true,
+    executeScript: async ({ args }) => {
+      assert.deepEqual(Array.from(args), [args[0], false, args[0] === photoURL || args[0] === photoURL + '?bad']);
+      return [];
+    },
+    hasPermission: ({ origins }) => origins.length === 1 && origins[0] === 'https://sns-webpic-qc.xhscdn.com/*',
+    fetchImage: (url, options) => {
+      assert.equal(url, photoURL.replace('http:', 'https:') + (url.endsWith('?bad') ? '?bad' : ''));
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.redirect, 'error');
+      const bytes = url.endsWith('?bad') ? '<html>blocked</html>' : png;
+      const response = new Response(bytes, { headers: { 'content-type': 'application/octet-stream' } });
+      return { ok: response.ok, url, headers: response.headers, body: response.body };
+    },
+  });
+
+  const payload = { requestId: randomUUID(), target: target(0, null), batch: true };
+  assert.equal((await save('image', { ...payload, url: photoURL })).ok, true);
+  assert.equal(received[0].pageURL, pageURL);
+  assert.equal(received[0].imageData, 'data:image/png;base64,' + png.toString('base64'));
+  assert.equal(received[0].resolvedImageURL, photoURL.replace('http:', 'https:'));
+  assert.equal((await save('image', { ...payload, url: photoURL + '?bad' })).ok, false);
+  assert.equal((await save('image', { ...payload, url: 'https://sns-webpic-qc.xhscdn.com.example.invalid/photo' })).ok, false);
+  assert.equal(received.length, 1);
 });
 
 test('browser collector records only completed captures with exact confirmed destinations and deduplicates retried receipts', async () => {

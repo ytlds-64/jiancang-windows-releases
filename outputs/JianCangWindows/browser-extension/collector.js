@@ -8,6 +8,10 @@
   const douyin = /^(?:[a-z0-9-]+\.)*douyin\.com$/i.test(location.hostname);
   const socialHosts = /^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/i;
   const social = socialHosts.test(location.hostname);
+  const xiaohongshu = /^(?:www\.|m\.)?xiaohongshu\.com$/i.test(location.hostname);
+  const xhsNotePath = /^\/(?:explore|discovery\/item|search_result)\/[a-f\d]{24}\/?$/i;
+  const xhsCarouselSelector = '[class*="note-slider"], .swiper, .swiper-container';
+  const xhsNoteSelector = '#noteContainer, .note-detail-mask, .note-item';
   const articleSelector = 'article, [role="article"]';
   const minimumSlideSide = 150;
   const batchImageLimit = 40;
@@ -51,6 +55,36 @@
   function visibleImageURL(image) {
     const url = image?.currentSrc;
     return image?.complete && image.naturalWidth > 0 && /^(?:https?:|blob:|data:image\/)/i.test(url) ? url : '';
+  }
+
+  function xiaohongshuPhotoURL(image) {
+    const raw = visibleImageURL(image);
+    const url = URL.parse(raw);
+    if (!url || !['https:', 'http:'].includes(url.protocol) || url.port || url.username || url.password ||
+        !/^sns-(?!avatar-)[a-z\d-]+\.xhscdn\.com$/i.test(url.hostname)) return '';
+    return raw;
+  }
+
+  function xiaohongshuPhotoAt(event) {
+    const origin = event.composedPath()[0];
+    if (!(origin instanceof Element) || origin.closest('button,input,select,textarea,[contenteditable],[role="button"]')) return null;
+    function visibleAtPointer(image) {
+      if (!(image instanceof HTMLImageElement) || !xiaohongshuPhotoURL(image) ||
+          image.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return false;
+      const rect = image.getBoundingClientRect();
+      return rect.width >= 60 && rect.height >= 60 && event.clientX >= rect.left && event.clientX < rect.right &&
+        event.clientY >= rect.top && event.clientY < rect.bottom;
+    }
+    const direct = event.composedPath().find(visibleAtPointer);
+    if (direct) return direct;
+    const scope = origin.closest(xhsCarouselSelector) ?? origin.closest(xhsNoteSelector);
+    if (!scope) return null;
+    const topmost = document.elementsFromPoint(event.clientX, event.clientY)
+      .find(node => scope.contains(node) && visibleAtPointer(node));
+    if (topmost) return topmost;
+    // Some note covers stop responding to native dragging and draw an overlay over the photo.
+    const photos = [...scope.querySelectorAll('img')].filter(visibleAtPointer);
+    return photos.length === 1 ? photos[0] : null;
   }
 
   function findDouyinSlide(event) {
@@ -111,11 +145,17 @@
       if (!link) return undefined;
       const url = URL.parse(link.href);
       if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password) return undefined;
+      if (xiaohongshu) return url.origin === location.origin && xhsNotePath.test(url.pathname) ? url.href : undefined;
       if (!social) return url.origin === location.origin && url.pathname !== '/' && url.href !== image.currentSrc ? url.href : undefined;
       return socialHosts.test(url.hostname) && /^\/(?:[a-z\d_]+\/status|i\/web\/status)\/\d+(?:\/|$)/i.test(url.pathname)
         ? url.href : undefined;
     }
     const enclosing = valid(image.closest('a[href]'));
+    if (xiaohongshu && !enclosing) {
+      const note = image.closest('.note-item');
+      const links = new Set(Array.from(note?.querySelectorAll('a[href]') ?? [], valid).filter(Boolean));
+      if (links.size === 1) return links.values().next().value;
+    }
     if (enclosing || !social) return enclosing;
     const post = image.closest(articleSelector);
     if (!post || image.closest('[role="link"]:not(a)')) return undefined;
@@ -140,7 +180,30 @@
     const near = selector => nearby.map(node => node.closest(selector)).find(Boolean);
     let scope = near(articleSelector);
     let candidates;
-    if (douyin) {
+    if (xiaohongshu) {
+      const photos = [...document.images].filter(image => xiaohongshuPhotoURL(image) &&
+        image.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false);
+      const detail = document.querySelector('#noteContainer');
+      // A note overlay may coexist with the feed. Keep a batch inside the opened note.
+      if (detail && detail.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false &&
+          inViewportArea(detail) > 0) {
+        const carousel = photos.map(image => ({ node: image.closest(xhsCarouselSelector), area: inViewportArea(image) }))
+          .filter(entry => entry.node && detail.contains(entry.node) && entry.area > 0)
+          .sort((a, b) => b.area - a.area)[0]?.node;
+        scope = carousel ?? detail;
+      } else {
+        scope = near(xhsCarouselSelector) ?? near(xhsNoteSelector);
+      }
+      if (scope) {
+        candidates = photos.filter(image => scope.contains(image));
+      } else {
+        const photo = nearby.find(image => photos.includes(image)) ??
+          photos.map(image => ({ image, area: inViewportArea(image) })).filter(entry => entry.area > 0)
+            .sort((a, b) => b.area - a.area)[0]?.image;
+        const post = photo?.closest(xhsCarouselSelector) ?? photo?.closest(xhsNoteSelector);
+        candidates = post ? photos.filter(image => post.contains(image)) : photo ? [photo] : [];
+      }
+    } else if (douyin) {
       const slides = [...document.querySelectorAll('.dySwiperSlide')];
       const slide = near('.dySwiperSlide') || slides.map(node => ({ node, area: inViewportArea(node) }))
         .filter(entry => entry.area > 0).sort((a, b) => b.area - a.area)[0]?.node;
@@ -262,7 +325,11 @@
     lastPointer = { x: event.clientX, y: event.clientY };
     if (event.button !== 0 || !event.isPrimary || event.composedPath().includes(collector?.host)) return;
     if (pointerDrag) endImageDrag();
-    const slide = douyin && event.pointerType === 'mouse' && (automatic || collector) ? findDouyinSlide(event) : null;
+    let slide;
+    if (event.pointerType === 'mouse' && (automatic || collector)) {
+      if (xiaohongshu) slide = xiaohongshuPhotoAt(event);
+      else if (douyin) slide = findDouyinSlide(event);
+    }
     if (slide) pointerDrag = { id: event.pointerId, image: slide, anchor: lastPointer };
     if (!slide && !event.composedPath().some(node => node instanceof HTMLImageElement)) return;
     lastImagePress = { ...lastPointer, time: performance.now() };
@@ -797,7 +864,7 @@
     function openBatch() {
       const { images, truncated } = collectBatchImages(anchor);
       batchTruncated = truncated;
-      batchTitle.textContent = `${social || douyin ? '当前帖子' : '当前网页'} · ${images.length} 张图片`;
+      batchTitle.textContent = `${social || douyin || xiaohongshu ? '当前帖子' : '当前网页'} · ${images.length} 张图片`;
       batchEntries = images.map((image, index) => {
         const card = element('label', 'batch-item');
         const checkbox = element('input');

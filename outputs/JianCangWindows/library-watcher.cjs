@@ -22,8 +22,9 @@ function visibleChange(kind, filename) {
   }
   if (kind === 'local') return localPaths.includes(head) && !rest.some(part => part.startsWith('.'));
   const temporaryJournal = head === 'changes' && rest.length === 2 && syncDeviceID.test(rest[0]) && syncTemporary.test(rest[1]);
-  const deviceProfiles = head === 'blobs' && rest[0] === '.studio' && rest[1] === 'v1' && rest[2] === 'devices';
-  return syncPaths.includes(head) && !temporaryJournal && !deviceProfiles &&
+  const optionalSidecar = head === 'blobs' && rest[0] === '.studio' && rest[1] === 'v1' &&
+    (rest[2] === 'devices' || rest[2] === 'previews');
+  return syncPaths.includes(head) && !temporaryJournal && !optionalSidecar &&
     !rest.some(part => part === '.ds_store' || part === 'thumbs.db' || part === '.incoming');
 }
 
