@@ -4736,25 +4736,29 @@ function inspectorTagField(asset, editor, gate, saving, onChange) {
 
 const inspectorCollectionPickers = new WeakMap();
 
-function inspectorCollectionChoices(libraryId, collections, selected, title) {
-  const choices = organizer.collectionChoices(libraryId, orderedCollectionsForLibrary(libraryId, collections), selected, title);
+function inspectorCollectionChoices(libraryId, collections, selected, title, previous) {
+  const choices = organizer.collectionChoices(libraryId, orderedCollectionsForLibrary(libraryId, collections), selected, title,
+    { filters: true, viewState: previous?.pickers.get(libraryId) });
   choices.group.dataset.inspectorCollectionLibrary = libraryId;
-  inspectorCollectionPickers.set(choices.group, () =>
-    choices.reorder(orderedCollectionsForLibrary(libraryId, localCollections(libraryId))));
+  inspectorCollectionPickers.set(choices.group, {
+    refresh: () => choices.reorder(orderedCollectionsForLibrary(libraryId, localCollections(libraryId))),
+    readViewState: choices.readViewState,
+  });
   return choices;
 }
 
 function refreshInspectorCollectionOrder() {
   for (const group of preview.querySelectorAll('[data-inspector-collection-library]')) {
-    inspectorCollectionPickers.get(group)?.();
+    inspectorCollectionPickers.get(group)?.refresh();
   }
 }
 
 function inspectorCollectionView(container) {
   const disclosure = container?.querySelector('.inspector-collections');
-  if (!disclosure?.open) return null;
-  return new Map([...disclosure.querySelectorAll('[data-inspector-collection-library]')].map(group =>
-    [group.dataset.inspectorCollectionLibrary, group.querySelector('.organize-collection-list').scrollTop]));
+  if (!disclosure) return null;
+  const pickers = new Map([...disclosure.querySelectorAll('[data-inspector-collection-library]')].map(group =>
+    [group.dataset.inspectorCollectionLibrary, inspectorCollectionPickers.get(group)?.readViewState()]));
+  return { open: disclosure.open, pickers };
 }
 
 function mountInspectorCollectionDisclosure(disclosure, previous, populate) {
@@ -4762,16 +4766,9 @@ function mountInspectorCollectionDisclosure(disclosure, previous, populate) {
     if (disclosure.open && disclosure.childElementCount === 1) populate();
   };
   disclosure.addEventListener('toggle', fill);
-  if (!previous) return;
+  if (!previous?.open) return;
   disclosure.open = true;
   fill();
-  requestAnimationFrame(() => {
-    if (!disclosure.isConnected || !disclosure.open) return;
-    for (const group of disclosure.querySelectorAll('[data-inspector-collection-library]')) {
-      const scrollTop = previous.get(group.dataset.inspectorCollectionLibrary);
-      if (scrollTop !== undefined) group.querySelector('.organize-collection-list').scrollTop = scrollTop;
-    }
-  });
 }
 
 function inspectorEditor(asset, collections, gate, previousCollections) {
@@ -4871,7 +4868,8 @@ function inspectorEditor(asset, collections, gate, previousCollections) {
       details.append(node('p', 'inspector-membership-readonly', membershipText.textContent));
       return;
     }
-    const choices = inspectorCollectionChoices(libraryId, collections, inspectorFieldValue(editor, 'collectionIds'), '更改所属集合');
+    const choices = inspectorCollectionChoices(libraryId, collections, inspectorFieldValue(editor, 'collectionIds'),
+      '更改所属集合', previousCollections);
     choices.group.addEventListener('change', () => {
       changeInspectorField(editor, 'collectionIds', choices.value().sort());
       updateMembership();
@@ -5160,7 +5158,8 @@ function batchInspectorEditor(assets, model, editor, previousCollections) {
       const base = new Set(group.memberships);
       const existing = editor.collections.get(group.id);
       const selected = group.memberships.filter(id => !existing?.removeCollectionIds.includes(id)).concat(existing?.addCollectionIds || []);
-      const choices = inspectorCollectionChoices(group.id, group.collections, selected, groups.length > 1 ? group.name : '更改共同集合');
+      const choices = inspectorCollectionChoices(group.id, group.collections, selected,
+        groups.length > 1 ? group.name : '更改共同集合', previousCollections);
       choices.group.addEventListener('change', () => {
         const next = new Set(choices.value());
         const addCollectionIds = [...next].filter(id => !base.has(id));

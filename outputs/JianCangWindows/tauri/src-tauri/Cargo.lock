@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "jiancang-tauri"
-version = "0.36.58"
+version = "0.36.59"
 dependencies = [
  "reqwest",
  "serde",

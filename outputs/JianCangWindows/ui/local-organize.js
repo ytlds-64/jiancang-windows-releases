@@ -114,19 +114,22 @@
     return output;
   }
 
-  function collectionChoices(registrationId, collections, selected, title, { lockSelected = false } = {}) {
+  function collectionChoices(registrationId, collections, selected, title, { lockSelected = false, filters = false, viewState } = {}) {
     const tree = collectionTree(registrationId, collections);
     const group = element('fieldset', 'organize-collections');
     group.append(element('legend', 'organize-label', title));
     const selectedIds = new Set(selected.map(id => rawId(registrationId, id)));
     const choices = new Map();
     const list = element('div', 'organize-collection-list');
-    function updateChoice({ item, control }, { name, level, path }) {
+    const normalizeSearch = value => String(value ?? '').normalize('NFKC').toLocaleLowerCase('zh-CN');
+    function updateChoice(choice, { name, level, path }) {
+      const { item, control } = choice;
       const text = item.lastElementChild;
       if (text.textContent !== name) text.textContent = name;
       if (item.title !== path) {
         item.title = path;
         control.setAttribute('aria-label', path);
+        if (filters) choice.searchPath = normalizeSearch(path);
       }
       const indent = `${Math.min(9, level) * 12}px`;
       if (item.style.getPropertyValue('--collection-indent') !== indent) {
@@ -140,9 +143,100 @@
       choices.set(entry.id, choice);
       list.append(choice.item);
     }
-    if (!choices.size) list.append(element('p', 'organize-hint', '此素材库还没有集合。'));
-    group.append(list);
+    const empty = element('p', 'organize-hint', '此素材库还没有集合。');
+    empty.hidden = choices.size > 0;
+    empty.setAttribute('role', 'status');
+    list.append(empty);
     let order = tree.map(entry => entry.id);
+    let search;
+    let onlyChecked;
+    let filtering = false;
+    let lastScroll = viewState?.scrollTop ?? 0;
+    let unfilteredScroll = viewState?.unfilteredScroll ?? 0;
+    let unfilteredHeight = viewState?.unfilteredHeight ?? 0;
+
+    function applyFilters(resetScroll = false) {
+      const words = normalizeSearch(search.value).split(/[\s/›>\\]+/u).filter(Boolean);
+      const active = !!words.length || onlyChecked.checked;
+      const wasFiltering = filtering;
+      const scrollTop = list.scrollTop;
+      if (active && !wasFiltering && list.isConnected) {
+        unfilteredScroll = scrollTop;
+        unfilteredHeight = list.offsetHeight;
+      }
+      filtering = active;
+      list.classList.toggle('is-filtered', active);
+      if (unfilteredHeight) list.style.setProperty('--collection-filter-height', `${unfilteredHeight}px`);
+      const focused = document.activeElement;
+      let focusedIndex = -1;
+      const shown = [];
+      order.forEach((id, index) => {
+        const choice = choices.get(id);
+        const visible = (!onlyChecked.checked || choice.control.checked) && words.every(word => choice.searchPath.includes(word));
+        if (choice.item.hidden === visible) choice.item.hidden = !visible;
+        if (visible) shown.push({ index, control: choice.control });
+        else if (choice.control === focused) focusedIndex = index;
+      });
+      let message = '还没有勾选集合。';
+      if (words.length) message = onlyChecked.checked ? '已勾选的集合中没有匹配项。' : '没有找到匹配的集合。';
+      if (empty.textContent !== message) empty.textContent = message;
+      empty.hidden = shown.length > 0;
+      if (focusedIndex >= 0) {
+        const next = shown.find(item => item.index > focusedIndex && !item.control.disabled);
+        const previous = shown.findLast(item => item.index < focusedIndex && !item.control.disabled);
+        (next?.control ?? previous?.control ?? (onlyChecked.checked ? onlyChecked : search)).focus({ preventScroll: true });
+      }
+      if (resetScroll && active) list.scrollTop = 0;
+      else if (resetScroll && wasFiltering) list.scrollTop = unfilteredScroll;
+      else list.scrollTop = scrollTop;
+    }
+
+    if (filters && choices.size) {
+      const controls = element('div', 'organize-collection-filters');
+      search = input('search', viewState?.query ?? '');
+      search.className = 'organize-collection-search';
+      search.placeholder = '搜索集合';
+      search.setAttribute('aria-label', '按名称或路径搜索集合');
+      search.autocomplete = 'off';
+      const checked = checkbox('仅看已勾选', Boolean(viewState?.checkedOnly));
+      onlyChecked = checked.control;
+      controls.append(search, checked.item);
+      controls.addEventListener('change', event => {
+        event.stopPropagation();
+        if (event.target === onlyChecked) applyFilters(true);
+      });
+      search.addEventListener('input', event => {
+        if (!event.isComposing) applyFilters(true);
+      });
+      search.addEventListener('compositionstart', event => event.stopPropagation());
+      search.addEventListener('compositionend', event => {
+        event.stopPropagation();
+        applyFilters(true);
+      });
+      search.addEventListener('keydown', event => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey) event.preventDefault();
+        if (event.key === 'Escape' && search.value) {
+          event.preventDefault();
+          event.stopPropagation();
+          search.value = '';
+          applyFilters(true);
+        }
+      });
+      list.addEventListener('change', () => { if (onlyChecked.checked) applyFilters(); });
+      list.addEventListener('scroll', () => { if (list.clientHeight) lastScroll = list.scrollTop; }, { passive: true });
+      group.append(controls);
+    }
+    group.append(list);
+    if (search) {
+      applyFilters();
+      const restoreScroll = lastScroll;
+      if (restoreScroll > 0) requestAnimationFrame(() => {
+        if (list.isConnected && search.value === viewState.query && onlyChecked.checked === viewState.checkedOnly) {
+          list.scrollTop = restoreScroll;
+        }
+      });
+    }
     function reorder(updatedCollections) {
       const next = collectionTree(registrationId, updatedCollections);
       if (next.length !== choices.size || next.some(entry => !choices.has(entry.id))) return;
@@ -158,8 +252,13 @@
       if (focus && document.activeElement !== focus) focus.focus({ preventScroll: true });
       list.scrollTop = scrollTop;
       order = nextOrder;
+      if (search && filtering) applyFilters();
     }
-    return { group, reorder, value: () => order.filter(id => choices.get(id).control.checked) };
+    return { group, reorder, value: () => order.filter(id => choices.get(id).control.checked),
+      readViewState: () => ({
+        query: search?.value ?? '', checkedOnly: Boolean(onlyChecked?.checked),
+        scrollTop: list.clientHeight ? list.scrollTop : lastScroll, unfilteredScroll, unfilteredHeight,
+      }) };
   }
 
   const ratingOptions = [[0, '未评分'], [1, '★'], [2, '★★'], [3, '★★★'], [4, '★★★★'], [5, '★★★★★']];
