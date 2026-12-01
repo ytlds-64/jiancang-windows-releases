@@ -85,18 +85,21 @@
   }
 
   function collectionTree(registrationId, collections, excludedId = null) {
-    const siblings = new Map();
+    const entries = new Map();
     for (const item of collections) {
       const id = rawId(registrationId, item.id);
-      if (!id || id.includes(':')) continue;
-      const parentId = rawId(registrationId, item.parentId);
-      const parent = parentId?.includes(':') ? null : parentId;
+      if (!id || id.includes(':') || entries.has(id)) continue;
+      entries.set(id, { id, name: item.name, parentId: rawId(registrationId, item.parentId) });
+    }
+    const siblings = new Map();
+    for (const { id, name, parentId } of entries.values()) {
+      const parent = parentId !== id && entries.has(parentId) ? parentId : null;
       if (!siblings.has(parent)) siblings.set(parent, []);
-      siblings.get(parent).push({ id, name: item.name });
+      siblings.get(parent).push({ id, name });
     }
     const output = [];
     const seen = new Set();
-    const pending = (siblings.get(null) ?? []).map(item => ({ ...item, level: 0 })).reverse();
+    const pending = (siblings.get(null) ?? []).map(item => ({ ...item, level: 0, path: item.name })).reverse();
     while (pending.length) {
       const item = pending.pop();
       if (item.id === excludedId || seen.has(item.id)) continue;
@@ -104,7 +107,8 @@
       output.push(item);
       const children = siblings.get(item.id) ?? [];
       for (let index = children.length - 1; index >= 0; index--) {
-        pending.push({ ...children[index], level: item.level + 1 });
+        const child = children[index];
+        pending.push({ ...child, level: item.level + 1, path: `${item.path} / ${child.name}` });
       }
     }
     return output;
@@ -115,18 +119,47 @@
     const group = element('fieldset', 'organize-collections');
     group.append(element('legend', 'organize-label', title));
     const selectedIds = new Set(selected.map(id => rawId(registrationId, id)));
-    const choices = [];
+    const choices = new Map();
     const list = element('div', 'organize-collection-list');
-    for (const { id, name, level } of tree) {
-      const { item, control } = checkbox(name, selectedIds.has(id));
-      control.disabled = lockSelected && control.checked;
-      item.style.setProperty('--collection-indent', `${Math.min(9, level) * 12}px`);
-      choices.push({ id, control });
-      list.append(item);
+    function updateChoice({ item, control }, { name, level, path }) {
+      const text = item.lastElementChild;
+      if (text.textContent !== name) text.textContent = name;
+      if (item.title !== path) {
+        item.title = path;
+        control.setAttribute('aria-label', path);
+      }
+      const indent = `${Math.min(9, level) * 12}px`;
+      if (item.style.getPropertyValue('--collection-indent') !== indent) {
+        item.style.setProperty('--collection-indent', indent);
+      }
     }
-    if (!choices.length) list.append(element('p', 'organize-hint', '此素材库还没有集合。'));
+    for (const entry of tree) {
+      const choice = checkbox(entry.name, selectedIds.has(entry.id));
+      choice.control.disabled = lockSelected && choice.control.checked;
+      updateChoice(choice, entry);
+      choices.set(entry.id, choice);
+      list.append(choice.item);
+    }
+    if (!choices.size) list.append(element('p', 'organize-hint', '此素材库还没有集合。'));
     group.append(list);
-    return { group, value: () => choices.filter(choice => choice.control.checked).map(choice => choice.id) };
+    let order = tree.map(entry => entry.id);
+    function reorder(updatedCollections) {
+      const next = collectionTree(registrationId, updatedCollections);
+      if (next.length !== choices.size || next.some(entry => !choices.has(entry.id))) return;
+      const nextOrder = next.map(entry => entry.id);
+      const scrollTop = list.scrollTop;
+      const focus = list.contains(document.activeElement) ? document.activeElement : null;
+      next.forEach((entry, index) => {
+        const choice = choices.get(entry.id);
+        updateChoice(choice, entry);
+        const { item } = choice;
+        if (list.children[index] !== item) list.insertBefore(item, list.children[index]);
+      });
+      if (focus && document.activeElement !== focus) focus.focus({ preventScroll: true });
+      list.scrollTop = scrollTop;
+      order = nextOrder;
+    }
+    return { group, reorder, value: () => order.filter(id => choices.get(id).control.checked) };
   }
 
   const ratingOptions = [[0, '未评分'], [1, '★'], [2, '★★'], [3, '★★★'], [4, '★★★★'], [5, '★★★★★']];

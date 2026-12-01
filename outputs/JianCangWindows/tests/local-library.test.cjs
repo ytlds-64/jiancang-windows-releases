@@ -23,6 +23,48 @@ async function library(t) {
 const originalPNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', 'base64');
 const editedPNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+M/wHwAEAQH/cetH5QAAAABJRU5ErkJggg==', 'base64');
 
+test('moves a local collection branch across parents and to root without changing memberships', async t => {
+  const { ingest, mutate, read } = await library(t);
+  const foreign = await library(t);
+  const create = async (name, parentId = null, color) =>
+    (await mutate({ action: 'createCollection', name, parentId, color })).id;
+  const oldParent = await create('原集合');
+  const newParent = await create('目标集合');
+  const branch = await create('素材分支', oldParent, '123456');
+  const child = await create('子集合', branch);
+  const grandchild = await create('孙集合', child);
+  const gone = await create('已删除集合');
+  await mutate({ action: 'deleteCollection', id: gone });
+  const foreignID = (await foreign.mutate({ action: 'createCollection', name: '另一个库的集合' })).id;
+  const asset = (await ingest({ jobId: 'collection-branch', filename: '分支内素材.png', bytes: originalPNG,
+    collectionIds: [branch, grandchild] })).id;
+  const before = await read();
+  const move = (parentId, expectedParentId) => mutate({ action: 'editCollection', id: branch, parentId, expectedParentId });
+
+  for (const id of [branch, child, grandchild]) {
+    await assert.rejects(move(id, oldParent), /自己的子集合/);
+  }
+  for (const id of [gone, foreignID]) {
+    await assert.rejects(move(id, oldParent), /上级集合已变化/);
+  }
+  assert.equal((await read()).revision, before.revision);
+  await move(newParent, oldParent);
+  await assert.rejects(move(null, oldParent), /位置已变化/);
+  const nested = await read();
+  assert.deepEqual(nested.collections.find(item => item.id === branch), {
+    ...before.collections.find(item => item.id === branch), parentId: newParent,
+  });
+  await move(null, newParent);
+  const rooted = await read();
+  assert.equal(rooted.collections.find(item => item.id === branch).parentId, null);
+  assert.equal(rooted.collections.find(item => item.id === child).parentId, branch);
+  assert.equal(rooted.collections.find(item => item.id === grandchild).parentId, child);
+  assert.deepEqual(rooted.assets.find(item => item.id === asset).collectionIds, [branch, grandchild]);
+  assert.deepEqual(await fs.readFile(rooted.originals.get(asset)), originalPNG);
+  assert.equal((await mutate({ action: 'undo' })).undone, true);
+  assert.equal((await read()).collections.find(item => item.id === branch).parentId, newParent);
+});
+
 test('merges selected duplicate metadata with one undo and rejects a stale preview or changed original', async t => {
   const { ingest, mutate, read } = await library(t);
   const first = (await mutate({ action: 'createCollection', name: '原件集合' })).id;

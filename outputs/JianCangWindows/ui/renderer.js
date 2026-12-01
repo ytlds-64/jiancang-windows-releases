@@ -155,10 +155,12 @@ let beforeSmart = null;
 const navigationHistory = { back: [], forward: [] };
 const navigationHistoryLimit = 80;
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let collectionParentWrite = false;
 const collectionOrder = window.createJianCangCollectionOrder({ tree: byId('collection-tree'), reduceMotion,
   getItem: id => directories.get(id),
   getSiblings: item => children.get(directories.has(item.parentId) ? item.parentId : null) || [],
-  render: renderNavigation, announce: showToast });
+  canMove: canMoveCollection, moveParent: moveCollectionParent,
+  render: renderCollectionOrdering, announce: showToast });
 const collectionFinder = window.createJianCangCollectionFinder({ dialog: byId('collection-finder'),
   getLibraries: () => catalogEntries().map(entry => {
     const { libraryId: registrationId, library } = entry;
@@ -506,6 +508,98 @@ function canCopyAssets(assets) {
 }
 
 function localCollections(id) { return catalogEntries().find(entry => entry.libraryId === id)?.library.collections ?? []; }
+
+function compareCollectionNames(a, b) {
+  return collator.compare(a.name, b.name) || a.id.localeCompare(b.id);
+}
+
+function orderedCollectionsForLibrary(libraryId, collections) {
+  const prefix = `${libraryId}:`;
+  const qualify = id => id ? id.startsWith(prefix) ? id : `${prefix}${id}` : null;
+  const original = new Map();
+  const candidates = collections.map(item => {
+    const id = qualify(item.id);
+    original.set(id, item);
+    return { ...item, id, parentId: qualify(item.parentId) };
+  });
+  return collectionOrder.ordered(candidates.sort(compareCollectionNames)).map(item => original.get(item.id));
+}
+
+function renderCollectionOrdering() {
+  renderNavigation();
+  refreshInspectorCollectionOrder();
+}
+
+function collectionOrigin(item) {
+  if (!item || item.sourceLibraryId || typeof item.id !== 'string') return null;
+  const separator = item.id.indexOf(':');
+  return separator > 0 ? item.id.slice(0, separator) : null;
+}
+
+function canMoveCollection(item) {
+  const origin = collectionOrigin(item);
+  return Boolean(origin && directories.has(item.id) && !collectionParentWrite && !batchWorking &&
+    !crossLibraryWrite && !organizer.immediatePending && canOrganizeFromMenu(origin));
+}
+
+async function moveCollectionParent({ item, target, parentId, expectedParentId }) {
+  const origin = collectionOrigin(item);
+  if (!canMoveCollection(item) || (target && collectionOrigin(target) !== origin)) {
+    showToast('这个集合暂时无法移动，请检查素材库的写入状态。');
+    return false;
+  }
+  const prefix = `${origin}:`;
+  const rawId = id => id?.startsWith(prefix) ? id.slice(prefix.length) : null;
+  const source = directories.get(item.id);
+  const actualParentId = rawId(source.parentId);
+  if (actualParentId !== rawId(expectedParentId) || (parentId && (!rawId(parentId) || !directories.has(parentId)))) {
+    showToast('集合位置已变化，请重新拖动。');
+    return false;
+  }
+  if (actualParentId === rawId(parentId)) return false;
+  const visited = new Set([item.id]);
+  for (let ancestor = parentId; rawId(ancestor); ancestor = directories.get(ancestor)?.parentId) {
+    if (visited.has(ancestor) || !directories.has(ancestor)) {
+      showToast('不能移入这个集合。');
+      return false;
+    }
+    visited.add(ancestor);
+  }
+  collectionParentWrite = true;
+  try {
+    const result = await mutateLocal(origin, {
+      action: 'editCollection', id: rawId(item.id), parentId: rawId(parentId), expectedParentId: actualParentId,
+    });
+    if (!result?.ok) throw new Error(result?.message || '暂时无法移动集合，请重试。');
+    if (result.pending > 0) {
+      if (result.state) setState(result.state);
+      showToast('移动已加入待提交队列，写入完成后会显示新位置。');
+      return false;
+    }
+    if (parentId) openedCollections.add(parentId);
+    if (result.state) setState(result.state);
+    renderCollectionOrdering();
+    rememberWorkspace();
+    const destination = parentId && directories.get(parentId);
+    showToast(destination ? `已将「${source.name}」移入「${destination.name}」。` : `已将「${source.name}」移到顶层。`);
+    return true;
+  } catch (error) {
+    showToast(error.message || '暂时无法移动集合，请重试。');
+    return false;
+  } finally {
+    collectionParentWrite = false;
+  }
+}
+
+function collectionFullPath(item) {
+  const parts = [];
+  const visited = new Set();
+  for (let current = item; current && !visited.has(current.id); current = directories.get(current.parentId)) {
+    visited.add(current.id);
+    parts.push(current.name);
+  }
+  return parts.reverse().join(' / ');
+}
 
 function currentLibraryTarget() {
   const folder = directories.get(collectionId);
@@ -1041,7 +1135,7 @@ function rebuildNavigation() {
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent).push(item);
   }
-  for (const siblings of children.values()) siblings.sort((a, b) => collator.compare(a.name, b.name) || a.id.localeCompare(b.id));
+  for (const siblings of children.values()) siblings.sort(compareCollectionNames);
   for (const view of sections) totals.set(view.id, 0);
   const sourceTotals = new Map();
   for (const asset of library.assets) {
@@ -2028,7 +2122,7 @@ function showCollectionMenu(id, item, anchor, position) {
   closeWorkspaceMenus();
   const menu = byId('collection-menu');
   const registrationId = item.sourceLibraryId || id;
-  const collections = localCollections(registrationId);
+  const collections = orderedCollectionsForLibrary(registrationId, localCollections(registrationId));
   const canWrite = canOrganizeFromMenu(registrationId);
   const canEdit = !item.sourceLibraryId && canWrite;
   const { up, down, custom } = collectionOrder.options(item);
@@ -2084,6 +2178,9 @@ function showCollectionMenu(id, item, anchor, position) {
     { collection: item, operation: 'rename' })).hidden = !canEdit;
   action('move', () => organizer.collection(id, collections,
     { collection: item, operation: 'move' })).hidden = !canEdit;
+  const nested = collectionOrigin(item) && collectionOrigin(directories.get(item.parentId)) === id;
+  action('move-root', () => void moveCollectionParent({ item, parentId: null, expectedParentId: item.parentId })).hidden =
+    !nested || !canMoveCollection(item);
   const colorMenu = byId('collection-menu-colors');
   colorMenu.hidden = !canEdit;
   if (canEdit) {
@@ -2217,6 +2314,7 @@ function renderNavigation() {
       button.querySelector('svg').style.color = `#${item.color}`;
     }
     button.dataset.collectionId = item.id;
+    button.title = collectionFullPath(item);
     row.dataset.collectionSortId = item.id;
     row.dataset.collectionSortLevel = depth;
     const indent = Math.min(depth, 6);
@@ -2241,11 +2339,12 @@ function renderNavigation() {
     if (item.sourceLibraryId) labelImportDestination(row, item.sourceLibraryId, item.name);
     else labelImportDestination(row, origin, item.name, item.id.slice(origin.length + 1));
     const canEdit = !item.sourceLibraryId && writable.has(origin);
-    if (orderable) {
+    const canReparent = canEdit && canOrganizeFromMenu(origin);
+    if (orderable || canReparent) {
       const handle = makeButton('', 'grip', 'icon-button collection-order-handle', event => showCollectionMenu(origin, item, event.currentTarget));
-      handle.setAttribute('aria-label', `排序集合 ${item.name}`);
+      handle.setAttribute('aria-label', `移动或排序集合 ${item.name}`);
       handle.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown Home End');
-      handle.title = '拖动排序，或用方向键移动';
+      handle.title = canReparent ? '拖到行上方或下方调整顺序，拖到行中间移入子集合' : '拖到行上方或下方调整顺序';
       row.append(handle);
     }
     if (canEdit) {
@@ -4635,7 +4734,47 @@ function inspectorTagField(asset, editor, gate, saving, onChange) {
   return { field, commit };
 }
 
-function inspectorEditor(asset, collections, gate) {
+const inspectorCollectionPickers = new WeakMap();
+
+function inspectorCollectionChoices(libraryId, collections, selected, title) {
+  const choices = organizer.collectionChoices(libraryId, orderedCollectionsForLibrary(libraryId, collections), selected, title);
+  choices.group.dataset.inspectorCollectionLibrary = libraryId;
+  inspectorCollectionPickers.set(choices.group, () =>
+    choices.reorder(orderedCollectionsForLibrary(libraryId, localCollections(libraryId))));
+  return choices;
+}
+
+function refreshInspectorCollectionOrder() {
+  for (const group of preview.querySelectorAll('[data-inspector-collection-library]')) {
+    inspectorCollectionPickers.get(group)?.();
+  }
+}
+
+function inspectorCollectionView(container) {
+  const disclosure = container?.querySelector('.inspector-collections');
+  if (!disclosure?.open) return null;
+  return new Map([...disclosure.querySelectorAll('[data-inspector-collection-library]')].map(group =>
+    [group.dataset.inspectorCollectionLibrary, group.querySelector('.organize-collection-list').scrollTop]));
+}
+
+function mountInspectorCollectionDisclosure(disclosure, previous, populate) {
+  const fill = () => {
+    if (disclosure.open && disclosure.childElementCount === 1) populate();
+  };
+  disclosure.addEventListener('toggle', fill);
+  if (!previous) return;
+  disclosure.open = true;
+  fill();
+  requestAnimationFrame(() => {
+    if (!disclosure.isConnected || !disclosure.open) return;
+    for (const group of disclosure.querySelectorAll('[data-inspector-collection-library]')) {
+      const scrollTop = previous.get(group.dataset.inspectorCollectionLibrary);
+      if (scrollTop !== undefined) group.querySelector('.organize-collection-list').scrollTop = scrollTop;
+    }
+  });
+}
+
+function inspectorEditor(asset, collections, gate, previousCollections) {
   const form = node('form', 'inspector-editor');
   form.dataset.readonly = String(Boolean(gate));
   const libraryId = asset.sourceLibraryId;
@@ -4727,13 +4866,12 @@ function inspectorEditor(asset, collections, gate) {
   }
   summary.append(node('span', 'inspector-collection-label', '集合'), membershipText);
   details.append(summary);
-  details.addEventListener('toggle', () => {
-    if (!details.open || details.childElementCount !== 1) return;
+  mountInspectorCollectionDisclosure(details, previousCollections, () => {
     if (gate) {
       details.append(node('p', 'inspector-membership-readonly', membershipText.textContent));
       return;
     }
-    const choices = organizer.collectionChoices(libraryId, collections, inspectorFieldValue(editor, 'collectionIds'), '更改所属集合');
+    const choices = inspectorCollectionChoices(libraryId, collections, inspectorFieldValue(editor, 'collectionIds'), '更改所属集合');
     choices.group.addEventListener('change', () => {
       changeInspectorField(editor, 'collectionIds', choices.value().sort());
       updateMembership();
@@ -4745,8 +4883,6 @@ function inspectorEditor(asset, collections, gate) {
     summary.setAttribute('aria-disabled', 'true');
     summary.addEventListener('click', event => event.preventDefault());
   }
-  details.open = preview.dataset.inspectedAsset === asset.id &&
-    preview.querySelector('.inspector-collections')?.open === true;
   form.append(details, footer);
   if (gate) {
     const notice = node('div', 'inspector-write-gate');
@@ -4936,7 +5072,7 @@ function batchMetadata(assets) {
     note: sharedValue(assets, 'note', ''), sourceURL: sharedValue(assets, 'sourceURL', ''), rating: sharedValue(assets, 'rating', 0) };
 }
 
-function batchInspectorEditor(assets, model, editor) {
+function batchInspectorEditor(assets, model, editor, previousCollections) {
   const { editable, groups } = model;
   const readonly = !editable.length;
   const form = node('form', 'inspector-editor inspector-batch-editor');
@@ -5015,8 +5151,7 @@ function batchInspectorEditor(assets, model, editor) {
   membership.title = membershipText;
   collectionsTitle.append(node('span', 'inspector-collection-label', '集合'), membership);
   collections.append(collectionsTitle);
-  collections.addEventListener('toggle', () => {
-    if (!collections.open || collections.childElementCount > 1) return;
+  mountInspectorCollectionDisclosure(collections, previousCollections, () => {
     if (readonly) {
       collections.append(node('p', 'inspector-membership-readonly', membershipText));
       return;
@@ -5025,7 +5160,7 @@ function batchInspectorEditor(assets, model, editor) {
       const base = new Set(group.memberships);
       const existing = editor.collections.get(group.id);
       const selected = group.memberships.filter(id => !existing?.removeCollectionIds.includes(id)).concat(existing?.addCollectionIds || []);
-      const choices = organizer.collectionChoices(group.id, group.collections, selected, groups.length > 1 ? group.name : '更改共同集合');
+      const choices = inspectorCollectionChoices(group.id, group.collections, selected, groups.length > 1 ? group.name : '更改共同集合');
       choices.group.addEventListener('change', () => {
         const next = new Set(choices.value());
         const addCollectionIds = [...next].filter(id => !base.has(id));
@@ -5150,8 +5285,10 @@ function renderBatchInspector() {
   const { editable, ...summary } = model;
   const editorKey = JSON.stringify([selectedKey, editable.map(asset => asset.id), summary]);
   if (details.dataset.editorKey === editorKey || batchInspectorDraft.saving && details.firstChild) return;
+  const previousCollections = details.dataset.selectionKey === selectedKey ? inspectorCollectionView(details) : null;
   details.dataset.editorKey = editorKey;
-  details.replaceChildren(batchInspectorEditor(assets, model, batchInspectorDraft));
+  details.dataset.selectionKey = selectedKey;
+  details.replaceChildren(batchInspectorEditor(assets, model, batchInspectorDraft, previousCollections));
 }
 
 function inspectorDimensions(asset, image) {
@@ -5277,6 +5414,7 @@ function renderInspector() {
   }
   selectionKey = key;
   const sameAsset = preview.dataset.inspectedAsset === asset.id;
+  const previousCollections = sameAsset ? inspectorCollectionView(preview) : null;
   const scrollTop = sameAsset ? preview.scrollTop : 0;
   const focusedElement = sameAsset && preview.contains(document.activeElement) ? document.activeElement : null;
   const focused = focusedElement?.dataset?.quickAction;
@@ -5349,7 +5487,7 @@ function renderInspector() {
     while (stage.nextSibling) stage.nextSibling.remove();
   } else body.append(stage);
   body.append(inspectorPalette(asset, recognition?.palette ?? (recognition?.primaryColor ? [recognition.primaryColor] : [])));
-  body.append(inspectorEditor(asset, collections, gate));
+  body.append(inspectorEditor(asset, collections, gate, previousCollections));
 
   const info = node('div', 'info');
   const params = node('dl');

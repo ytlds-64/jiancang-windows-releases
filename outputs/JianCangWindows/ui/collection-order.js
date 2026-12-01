@@ -3,11 +3,19 @@
 (() => {
   const key = 'jiancang.collection-order.v1';
 
+  function libraryOf(item) {
+    if (item?.sourceLibraryId || typeof item?.id !== 'string' || item.id.indexOf(':') < 1) return null;
+    return item.id.slice(0, item.id.indexOf(':'));
+  }
+
+  function parentOf(item) {
+    const library = libraryOf(item);
+    return library && item.parentId?.startsWith(`${library}:`) ? item.parentId : null;
+  }
+
   function groupKey(item) {
-    if (!item || item.sourceLibraryId || !item.id.includes(':')) return null;
-    const library = item.id.slice(0, item.id.indexOf(':'));
-    const parent = item.parentId?.startsWith(`${library}:`) ? item.parentId : null;
-    return JSON.stringify([library, parent]);
+    const library = libraryOf(item);
+    return library ? JSON.stringify([library, parentOf(item)]) : null;
   }
 
   function readOrder() {
@@ -18,11 +26,13 @@
     } catch { return new Map(); }
   }
 
-  window.createJianCangCollectionOrder = ({ tree, getSiblings, getItem, render, announce, reduceMotion }) => {
+  window.createJianCangCollectionOrder = ({ tree, getSiblings, getItem, render, announce, reduceMotion,
+    canMove = () => false, moveParent }) => {
     const saved = readOrder();
     const scroller = tree.closest('.sidebar-scroll');
     const animations = new WeakMap();
     let drag;
+    let movingParent = false;
     let suppressClick;
 
     function store(group, ids) {
@@ -69,7 +79,7 @@
 
     function options(item) {
       const siblings = siblingsFor(item);
-      const index = siblings.indexOf(item);
+      const index = siblings.findIndex(sibling => sibling.id === item?.id);
       return { up: index > 0, down: index >= 0 && index < siblings.length - 1, custom: saved.has(groupKey(item)) };
     }
 
@@ -80,13 +90,13 @@
 
     function update(item, action) {
       const group = groupKey(item);
-      if (!group) return;
+      if (!group || movingParent) return;
       if (action === 'reset') {
         if (!saved.has(group)) return;
         store(group);
       } else {
         const siblings = siblingsFor(item);
-        const index = siblings.indexOf(item);
+        const index = siblings.findIndex(sibling => sibling.id === item.id);
         if (index < 0) return;
         const target = { start: 0, end: siblings.length - 1, up: index - 1, down: index + 1 }[action];
         if (!Number.isInteger(target) || target < 0 || target >= siblings.length || target === index) return;
@@ -99,84 +109,102 @@
       announce(action === 'reset' ? '同级集合已恢复按名称排序。' : `已调整「${item.name}」的位置。`);
     }
 
-    function collectBlocks(order) {
-      const requested = new Set(order);
-      const blocks = new Map();
-      let current;
-      for (const row of tree.children) {
-        const id = row.dataset.collectionSortId;
-        const level = Number(row.dataset.collectionSortLevel);
-        if (requested.has(id)) {
-          current = { root: row, level, rows: [row] };
-          blocks.set(id, current);
-        } else if (current && level > current.level) {
-          current.rows.push(row);
-        } else {
-          current = null;
-        }
-      }
-      return blocks;
-    }
-
-    function animateOffset(row, distance, after) {
-      if (reduceMotion.matches || Math.abs(distance) < 1) {
-        after?.();
-        return;
-      }
+    function animateOffset(row, distance) {
+      if (reduceMotion.matches || Math.abs(distance) < 1) return;
+      animations.get(row)?.cancel();
       const animation = row.animate([{ transform: `translateY(${distance}px)` }, { transform: 'none' }],
         { duration: 160, easing: 'cubic-bezier(.2,.7,.25,1)' });
       animations.set(row, animation);
       void animation.finished.then(() => {
         if (animations.get(row) === animation) animations.delete(row);
-        after?.();
       }, () => {});
     }
 
-    function moveBlock(active, target) {
-      const from = active.order.indexOf(active.item.id);
-      if (from === target) return;
-      const block = active.blocks.get(active.order[target]);
-      const siblingRows = active.order.slice(Math.min(from, target), Math.max(from, target) + 1)
-        .flatMap(id => active.blocks.get(id).rows)
-        .filter(row => row !== active.source.root);
+    function renderOrder(id) {
       const before = new Map();
       if (!reduceMotion.matches) {
         const bounds = scroller.getBoundingClientRect();
-        for (const row of siblingRows) {
+        for (const row of tree.children) {
           const rect = row.getBoundingClientRect();
-          if (rect.bottom >= bounds.top - 36 && rect.top <= bounds.bottom + 36) before.set(row, rect.top);
+          if (rect.bottom >= bounds.top && rect.top <= bounds.bottom) before.set(row.dataset.collectionSortId, rect.top);
         }
       }
-      const reference = from < target ? block.rows.at(-1).nextElementSibling : block.root;
-      const fragment = document.createDocumentFragment();
-      for (const row of active.source.rows) fragment.append(row);
-      tree.insertBefore(fragment, reference);
-      active.handle.focus({ preventScroll: true });
-      active.order.splice(from, 1);
-      active.order.splice(target, 0, active.item.id);
-      for (const [row, offset] of before) {
-        animations.get(row)?.cancel();
-        animateOffset(row, offset - row.getBoundingClientRect().top);
+      render();
+      for (const row of tree.children) {
+        const top = before.get(row.dataset.collectionSortId);
+        if (top !== undefined) animateOffset(row, top - row.getBoundingClientRect().top);
       }
+      focusedHandle(id);
     }
 
-    function updateDrag() {
-      const active = drag;
-      if (!active?.moving) return;
-      const treeTop = tree.getBoundingClientRect().top;
-      const pointer = active.y - treeTop - active.grip + active.rowHeight / 2;
-      const from = active.order.indexOf(active.item.id);
-      const midpoint = index => {
-        const block = active.blocks.get(active.order[index]);
-        const last = block.rows.at(-1);
-        return (block.root.offsetTop + last.offsetTop + last.offsetHeight) / 2;
-      };
-      let next = from;
-      while (next > 0 && pointer < midpoint(next - 1)) next--;
-      if (next === from) while (next < active.order.length - 1 && pointer > midpoint(next + 1)) next++;
-      moveBlock(active, next);
-      const distance = active.y - treeTop - active.grip - active.source.root.offsetTop;
-      active.source.root.style.transform = `translateY(${distance}px)`;
+    function dropPlan(item, target, position) {
+      const library = libraryOf(item);
+      if (!library || libraryOf(target) !== library || target.id === item.id) return null;
+      const parentId = position === 'inside' ? target.id : parentOf(target);
+      const expectedParentId = parentOf(item);
+      if (position === 'inside' && parentId === expectedParentId) return null;
+      if (parentId !== expectedParentId && (!moveParent || !canMove(item))) return null;
+      const visited = new Set([item.id]);
+      for (let ancestorId = parentId; ancestorId;) {
+        if (visited.has(ancestorId)) return null;
+        visited.add(ancestorId);
+        const ancestor = getItem(ancestorId);
+        if (libraryOf(ancestor) !== library) return null;
+        ancestorId = parentOf(ancestor);
+      }
+      return { item, target, parentId, expectedParentId, position };
+    }
+
+    function selectLanding(active) {
+      const row = document.elementFromPoint(active.x, active.y)?.closest('[data-collection-sort-id]');
+      if (!row || !tree.contains(row)) return null;
+      const target = getItem(row.dataset.collectionSortId);
+      const { top, height } = row.getBoundingClientRect();
+      if (!height) return null;
+      const fraction = (active.y - top) / height;
+      const movable = !!moveParent && canMove(active.item);
+      const edge = movable ? .27 : .5;
+      const position = fraction < edge ? 'before' : fraction >= 1 - edge ? 'after' : 'inside';
+      const plan = dropPlan(active.item, target, position);
+      return plan ? { plan, row } : null;
+    }
+
+    function showLanding(active, next) {
+      if (active.landing?.row === next?.row && active.landing?.plan.position === next?.plan.position) return;
+      if (active.landing) delete active.landing.row.dataset.collectionLanding;
+      active.landing = next;
+      if (next) next.row.dataset.collectionLanding = next.plan.position;
+      tree.classList.toggle('has-collection-landing', Boolean(next));
+    }
+
+    async function commitDrop({ item: source, target: destination, position }) {
+      const plan = dropPlan(getItem(source.id), getItem(destination.id), position);
+      if (!plan) return;
+      const { item, target, parentId, expectedParentId } = plan;
+      const targetSiblings = position === 'inside' ? siblingsFor({ ...item, parentId }) : siblingsFor(target);
+      const ids = targetSiblings.map(sibling => sibling.id).filter(id => id !== item.id);
+      const targetIndex = ids.indexOf(target.id);
+      if (position !== 'inside' && targetIndex < 0) return;
+      ids.splice(position === 'inside' ? ids.length : targetIndex + Number(position === 'after'), 0, item.id);
+
+      if (parentId === expectedParentId) {
+        const current = targetSiblings.map(sibling => sibling.id);
+        if (ids.every((id, index) => id === current[index])) return;
+        store(groupKey(item), ids);
+      } else {
+        movingParent = true;
+        try {
+          if (await moveParent(plan) !== true) return;
+          const oldGroup = groupKey(item);
+          if (saved.has(oldGroup)) store(oldGroup, saved.get(oldGroup).filter(id => id !== item.id));
+          store(groupKey({ ...item, parentId }), ids);
+        } catch (error) {
+          announce(error.message || '暂时无法移动集合，请重试。');
+          return;
+        } finally { movingParent = false; }
+      }
+      renderOrder(item.id);
+      if (parentId === expectedParentId) announce(`已调整「${item.name}」的位置。`);
     }
 
     function autoScroll(active) {
@@ -188,12 +216,12 @@
       if (delta) {
         const before = scroller.scrollTop;
         scroller.scrollTop += delta;
-        if (scroller.scrollTop !== before) updateDrag();
+        if (scroller.scrollTop !== before) showLanding(active, selectLanding(active));
       }
       active.frame = requestAnimationFrame(() => autoScroll(active));
     }
 
-    function finish({ commit = false, rerender = false } = {}) {
+    function finish({ commit = false } = {}) {
       const active = drag;
       if (!active) return;
       drag = null;
@@ -202,62 +230,51 @@
       if (!active.moving) return;
       suppressClick = { id: active.item.id, until: performance.now() + 500 };
       tree.classList.remove('is-collection-sorting');
-      const row = active.source.root;
-      const from = row.getBoundingClientRect().top;
-      row.style.transform = '';
-      row.classList.remove('is-collection-sort-moving');
-      if (rerender) return;
-      if (!commit) {
-        render();
-        focusedHandle(active.item.id);
-        return;
-      }
-      if (active.order.some((id, index) => id !== active.before[index])) {
-        store(groupKey(active.item), active.order);
-        announce(`已调整「${active.item.name}」的位置。`);
-      }
-      animations.get(row)?.cancel();
-      row.classList.add('is-collection-sort-moving');
-      animateOffset(row, from - row.getBoundingClientRect().top, () => row.classList.remove('is-collection-sort-moving'));
-      focusedHandle(active.item.id);
+      const plan = active.landing?.plan;
+      showLanding(active, null);
+      active.source.classList.remove('is-collection-sort-moving');
+      if (commit && plan) void commitDrop(plan);
     }
 
     tree.addEventListener('pointerdown', event => {
       suppressClick = null;
       const handle = event.target.closest('.collection-order-handle');
       const source = handle?.closest('[data-collection-sort-id]');
-      if (!source || event.button !== 0 || !event.isPrimary || drag) return;
+      if (!source || event.button !== 0 || !event.isPrimary || drag || movingParent) return;
       const item = getItem(source.dataset.collectionSortId);
-      const order = siblingsFor(item).map(sibling => sibling.id);
-      if (order.length < 2) return;
-      const blocks = collectBlocks(order);
-      if (blocks.size !== order.length) return;
+      if (!libraryOf(item) || (siblingsFor(item).length < 2 && (!moveParent || !canMove(item)))) return;
       animations.get(source)?.cancel();
-      const rect = source.getBoundingClientRect();
-      drag = { item, handle, order, before: [...order], blocks, source: blocks.get(item.id), pointerId: event.pointerId,
-        x: event.clientX, initialY: event.clientY, y: event.clientY, grip: event.clientY - rect.top, rowHeight: rect.height };
+      drag = { item, handle, source, pointerId: event.pointerId,
+        initialX: event.clientX, initialY: event.clientY, x: event.clientX, y: event.clientY };
     });
 
     window.addEventListener('pointermove', event => {
       const active = drag;
       if (!active || active.pointerId !== event.pointerId) return;
+      active.x = event.clientX;
       active.y = event.clientY;
       if (!active.moving) {
         if (!event.buttons) { finish(); return; }
-        if (Math.hypot(event.clientX - active.x, event.clientY - active.initialY) < 5) return;
+        if (Math.hypot(active.x - active.initialX, active.y - active.initialY) < 5) return;
         event.preventDefault();
         active.moving = true;
         active.handle.focus({ preventScroll: true });
         tree.setPointerCapture(event.pointerId);
         tree.classList.add('is-collection-sorting');
-        active.source.root.classList.add('is-collection-sort-moving');
+        active.source.classList.add('is-collection-sort-moving');
         active.frame = requestAnimationFrame(() => autoScroll(active));
       }
-      updateDrag();
+      showLanding(active, selectLanding(active));
     });
 
     window.addEventListener('pointerup', event => {
-      if (drag?.pointerId === event.pointerId) finish({ commit: true });
+      if (drag?.pointerId !== event.pointerId) return;
+      if (drag.moving) {
+        drag.x = event.clientX;
+        drag.y = event.clientY;
+        showLanding(drag, selectLanding(drag));
+      }
+      finish({ commit: true });
     });
     for (const type of ['pointercancel', 'lostpointercapture']) tree.addEventListener(type, event => {
       if (drag?.pointerId === event.pointerId) finish();
@@ -289,6 +306,6 @@
       update(getItem(handle.closest('[data-collection-sort-id]').dataset.collectionSortId), action);
     });
 
-    return { branches, options, update, beforeRender: () => finish({ rerender: true }) };
+    return { ordered, branches, options, update, beforeRender: finish };
   };
 })();

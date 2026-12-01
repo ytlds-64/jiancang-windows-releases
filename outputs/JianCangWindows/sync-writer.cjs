@@ -266,6 +266,9 @@ function changeCollection(state, command) {
     return { changes: [...removed].map(id => ({ kind: 'collection', id, changes: { life: flag(false) } })), result: { id, count: removed.size } };
   }
   const title = name(command.name ?? previous?.name);
+  if (action === 'editCollection' && own(command, 'expectedParentId') && command.expectedParentId !== previous.parentId) {
+    throw new Error('集合的位置已变化，请刷新后重试。');
+  }
   const parentId = own(command, 'parentId') ? command.parentId ?? null : previous?.parentId ?? null;
   checkParent(collections, parentId, id);
   if ([...collections.values()].some(item => item.id !== id && item.parentId === parentId && folded(item.name) === folded(title))) {

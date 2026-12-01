@@ -617,6 +617,9 @@ function changeCollection(manifest, command, changes) {
   const previous = validID(id, uuidPattern) ? manifest.collections[id] : null;
   if (action !== 'createCollection' && !previous) throw new Error('集合已变化，请刷新后重试。');
   if (action === 'deleteCollection') return deleteCollection(manifest, id, changes);
+  if (action === 'editCollection' && Object.hasOwn(command, 'expectedParentId') && command.expectedParentId !== previous.parentId) {
+    throw new Error('集合的位置已变化，请刷新后重试。');
+  }
   const name = 'name' in command ? requiredName(command.name) : requiredName(previous?.name);
   const parentId = 'parentId' in command ? command.parentId ?? null : previous?.parentId ?? null;
   const color = typeof command.color === 'string' && /^[0-9a-f]{6}$/i.test(command.color) ? command.color : previous?.color ?? '46786B';

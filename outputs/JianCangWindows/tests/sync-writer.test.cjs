@@ -56,6 +56,52 @@ function remoteCollectionBirth(name, parentId = null) {
     colorHex: wrap('string', '46786B'), symbol: wrap('string', 'folder'), createdAt: wrap('double', time) };
 }
 
+test('moves a synchronized branch across parents and to root by publishing only its parent field', async t => {
+  const { entry, profile } = await setup(t);
+  await remote(entry, appleDevice, 1, mobileBirth, {}, true);
+  const writer = new DirectorySyncWriter({ directory: profile });
+  await writer.initialize();
+  t.after(() => writer.close());
+  const create = async (name, parentId = null, color) =>
+    (await writer.mutate(entry, { action: 'createCollection', name, parentId, color })).id;
+  const oldParent = await create('原集合');
+  const newParent = await create('目标集合');
+  const branch = await create('素材分支', oldParent, '123456');
+  const child = await create('子集合', branch);
+  const grandchild = await create('孙集合', child);
+  const gone = await create('已删除集合');
+  await writer.mutate(entry, { action: 'deleteCollection', id: gone });
+  await writer.mutate(entry, { action: 'edit', ids: [assetID], collectionIds: [branch, grandchild] });
+  const move = (parentId, expectedParentId) =>
+    writer.mutate(entry, { action: 'editCollection', id: branch, parentId, expectedParentId });
+  const before = await records(entry);
+  for (const id of [branch, child, grandchild]) {
+    await assert.rejects(move(id, oldParent), /自己的子集合/);
+  }
+  for (const id of [gone, randomUUID()]) {
+    await assert.rejects(move(id, oldParent), /上级集合已变化/);
+  }
+  assert.deepEqual(await records(entry), before);
+  await move(newParent, oldParent);
+  await assert.rejects(move(null, oldParent), /位置已变化/);
+  const nested = await readLibrary(entry.root);
+  assert.equal(nested.collections.find(item => item.id === branch).parentId, newParent);
+  await move(null, newParent);
+  const rooted = await readLibrary(entry.root);
+  assert.deepEqual(rooted.collections.find(item => item.id === branch), {
+    ...nested.collections.find(item => item.id === branch), parentId: null,
+  });
+  assert.equal(rooted.collections.find(item => item.id === child).parentId, branch);
+  assert.equal(rooted.collections.find(item => item.id === grandchild).parentId, child);
+  assert.deepEqual(new Set(rooted.assets.find(item => item.id === assetID).collectionIds), new Set([branch, grandchild]));
+  assert.deepEqual(await fs.readFile(rooted.originals.get(assetID)), original);
+  const moves = (await records(entry)).slice(before.length);
+  assert.deepEqual(moves.map(item => [item.entityID, item.changes]),
+    [[branch, { parentID: wrap('string', newParent) }], [branch, { parentID: nil }]]);
+  assert.equal((await writer.mutate(entry, { action: 'undo' })).undone, true);
+  assert.equal((await readLibrary(entry.root)).collections.find(item => item.id === branch).parentId, newParent);
+});
+
 test('clears just the selected collection membership from a format-6 sync library', async t => {
   const { entry, profile } = await setup(t);
   const current = randomUUID();
