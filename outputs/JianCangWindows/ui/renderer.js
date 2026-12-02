@@ -155,7 +155,10 @@ let beforeSmart = null;
 const navigationHistory = { back: [], forward: [] };
 const navigationHistoryLimit = 80;
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
-let collectionParentWrite = false;
+const catalogEdits = window.createJianCangCatalogEdits((write, accepted, message) => {
+  write.finishPlacement?.(accepted);
+  if (message) showToast(message);
+});
 const collectionOrder = window.createJianCangCollectionOrder({ tree: byId('collection-tree'), reduceMotion,
   getItem: id => directories.get(id),
   getSiblings: item => children.get(directories.has(item.parentId) ? item.parentId : null) || [],
@@ -507,7 +510,10 @@ function canCopyAssets(assets) {
     (assets.every(asset => asset.sourceKind === 'eagle') || copyDestinations(assets).length > 0);
 }
 
-function localCollections(id) { return catalogEntries().find(entry => entry.libraryId === id)?.library.collections ?? []; }
+function localCollections(id) {
+  const entry = catalogEntries().find(catalog => catalog.libraryId === id);
+  return entry ? catalogEdits.project(id, entry.library, { collectionsOnly: true }).collections : [];
+}
 
 function compareCollectionNames(a, b) {
   return collator.compare(a.name, b.name) || a.id.localeCompare(b.id);
@@ -538,11 +544,11 @@ function collectionOrigin(item) {
 
 function canMoveCollection(item) {
   const origin = collectionOrigin(item);
-  return Boolean(origin && directories.has(item.id) && !collectionParentWrite && !batchWorking &&
+  return Boolean(origin && directories.has(item.id) && !catalogEdits.collectionPending(origin) && !batchWorking &&
     !crossLibraryWrite && !organizer.immediatePending && canOrganizeFromMenu(origin));
 }
 
-async function moveCollectionParent({ item, target, parentId, expectedParentId }) {
+async function moveCollectionParent({ item, target, parentId, expectedParentId, ids }) {
   const origin = collectionOrigin(item);
   if (!canMoveCollection(item) || (target && collectionOrigin(target) !== origin)) {
     showToast('这个集合暂时无法移动，请检查素材库的写入状态。');
@@ -565,20 +571,15 @@ async function moveCollectionParent({ item, target, parentId, expectedParentId }
     }
     visited.add(ancestor);
   }
-  collectionParentWrite = true;
   try {
     const result = await mutateLocal(origin, {
       action: 'editCollection', id: rawId(item.id), parentId: rawId(parentId), expectedParentId: actualParentId,
-    });
+    }, { placement: ids && { item, parentId, ids } });
     if (!result?.ok) throw new Error(result?.message || '暂时无法移动集合，请重试。');
     if (result.pending > 0) {
-      if (result.state) setState(result.state);
-      showToast('移动已加入待提交队列，写入完成后会显示新位置。');
-      return false;
+      showToast('集合已移动，等待同步提交。');
+      return true;
     }
-    if (parentId) openedCollections.add(parentId);
-    if (result.state) setState(result.state);
-    renderCollectionOrdering();
     rememberWorkspace();
     const destination = parentId && directories.get(parentId);
     showToast(destination ? `已将「${source.name}」移入「${destination.name}」。` : `已将「${source.name}」移到顶层。`);
@@ -586,8 +587,6 @@ async function moveCollectionParent({ item, target, parentId, expectedParentId }
   } catch (error) {
     showToast(error.message || '暂时无法移动集合，请重试。');
     return false;
-  } finally {
-    collectionParentWrite = false;
   }
 }
 
@@ -689,13 +688,29 @@ function renderLocalControls() {
   if (appMenu.matches(':popover-open')) refreshAppMenu();
 }
 
-async function mutateLocal(id, command) {
+async function mutateLocal(id, command, { placement } = {}) {
   const write = command.action === 'trash' ? startTrashWrite(id, command.ids) : null;
   const current = currentViewerAsset();
   const affected = current?.sourceLibraryId === id && viewerAssetLeavesView(current, command);
   if (affected) viewerRemoval = { id: current.id, index: previewIndices.get(current.id) };
+  let edit;
   try {
+    // Keyboard rating can advance within the pre-rating gallery order.
+    if (!affected && !(keyboardRatingPending && preferences.autoAdvanceRating)) {
+      edit = catalogEdits.prepare(id, command, state);
+    }
+    if (edit) {
+      if (placement) edit.finishPlacement = collectionOrder.stagePlacement(placement);
+      if (edit.collection && command.parentId) {
+        const parentId = collectionKey(id, command.parentId);
+        openedCollections.add(parentId);
+        revealCollectionAncestors(parentId);
+      }
+      renderCatalogEdit(edit, { animate: Boolean(placement) });
+    }
     const result = await bridge.mutateLocalLibrary(id, command);
+    if (edit && catalogEdits.acknowledge(edit, result, state)) renderCatalogEdit(edit);
+    if (edit?.message) return { ...result, ok: false, message: edit.message };
     if (write) {
       if (!result?.ok) finishTrashWrite(write);
       else {
@@ -711,10 +726,25 @@ async function mutateLocal(id, command) {
     if (!result?.ok && affected && viewerRemoval?.id === current.id) viewerRemoval = null;
     return result;
   } catch (error) {
+    if (edit && catalogEdits.acknowledge(edit, null, state)) renderCatalogEdit(edit);
     if (write) finishTrashWrite(write);
     if (affected && viewerRemoval?.id === current.id) viewerRemoval = null;
     throw error;
   }
+}
+
+function renderCatalogEdit({ registrationId, collection, ids }, { animate = false } = {}) {
+  if (!browseCatalog || (scopeId !== null && scopeId !== registrationId)) return;
+  browseCatalog = buildBrowseCatalog(catalogEntries());
+  assetFilters.updateAssets(browseCatalog.assets);
+  rebuildNavigation();
+  const shape = JSON.stringify([writableLibraries().map(entry => entry.id), browseCatalog.collections]);
+  if (collection || shape !== navigationShapeKey) {
+    if (animate) collectionOrder.renderOrder(collectionKey(registrationId, ids.values().next().value));
+    else renderCollectionOrdering();
+    navigationShapeKey = shape;
+  } else refreshNavigationCounts();
+  renderGallery({ animate: false, preserveViewport: true });
 }
 
 function trashWriteInProgress(id) {
@@ -792,19 +822,22 @@ function groupKey(id) { return `library:${id}`; }
 function projectedCatalog(entry) {
   const { libraryId, library } = entry;
   const key = catalogKey(entry);
+  const editRevision = catalogEdits.revision(libraryId);
   const previous = catalogProjection.get(libraryId);
-  if (previous?.key === key) return previous;
+  if (previous?.key === key && previous.editRevision === editRevision) return previous;
+  const { assets, collections } = catalogEdits.project(libraryId, library);
   const projected = {
     key,
+    editRevision,
     libraryId,
     name: library.directoryName,
-    assets: library.assets.map(asset => ({
+    assets: assets.map(asset => ({
       ...asset, id: collectionKey(libraryId, asset.id), sourceAssetId: asset.id,
       sourceLibraryId: libraryId, sourceName: library.directoryName, sourceKind: library.kind,
       sourceRevision: entry.revision,
       collectionIds: asset.collectionIds.map(id => collectionKey(libraryId, id)),
     })),
-    collections: library.collections.map(collection => ({
+    collections: collections.map(collection => ({
       ...collection, id: collectionKey(libraryId, collection.id),
       parentId: collection.parentId ? collectionKey(libraryId, collection.parentId) : null,
     })),
@@ -1207,6 +1240,7 @@ function revealCollectionAncestors(id) {
 
 function setState(next, { scopeChanged = false, navigationBookmark = null } = {}) {
   state = next;
+  catalogEdits.reconcile(next);
   reconcileTrashWrites();
   reconcileInspectorWrites();
   browserCaptureTools.refreshEmptyTargets();
@@ -1231,7 +1265,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   const entries = catalogEntries();
   const writable = writableLibraries().map(entry => entry.id);
   const key = JSON.stringify([scopeId, writable, entries.filter(entry => scopeId === null || entry.libraryId === scopeId)
-    .map(entry => [entry.libraryId, entry.revision ?? entry.library.assets.length])]);
+    .map(entry => [entry.libraryId, entry.revision ?? entry.library.assets.length, catalogEdits.revision(entry.libraryId)])]);
   if (connected) {
     if (key !== lastCatalogKey || scopeChanged || navigationBookmark) {
       browseCatalog = buildBrowseCatalog(entries);

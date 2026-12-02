@@ -9,7 +9,7 @@ const { runInNewContext } = require('node:vm');
 
 const code = readFileSync(path.join(__dirname, '../ui/collection-order.js'), 'utf8');
 
-function fixture({ writable = true, succeeds = true } = {}) {
+function fixture({ writable = true, succeeds = true, permission } = {}) {
   const values = [
     { id: 'lib:parent', name: 'Parent', parentId: null },
     { id: 'lib:child', name: 'Child', parentId: 'lib:parent' },
@@ -75,8 +75,15 @@ function fixture({ writable = true, succeeds = true } = {}) {
     reduceMotion: { matches: true }, canMove: () => writable,
     async moveParent(plan) {
       moves.push(plan);
-      if (succeeds) library.set(plan.item.id, { ...plan.item, parentId: plan.parentId });
-      return succeeds;
+      const placed = controller.stagePlacement(plan);
+      library.set(plan.item.id, { ...plan.item, parentId: plan.parentId });
+      controller.renderOrder(plan.item.id);
+      if (permission) await permission;
+      placed(succeeds);
+      if (!succeeds) {
+        library.set(plan.item.id, plan.item);
+        controller.renderOrder(plan.item.id);
+      }
     },
   });
   function event(row, fraction, x = 100) {
@@ -122,15 +129,20 @@ test('collection edges reorder siblings and the center proposes a child relation
 });
 
 test('cross-parent edge placement preserves the requested sibling order and failed writes preserve saved preferences', async () => {
-  const cross = fixture();
+  let release;
+  const permission = new Promise(resolve => { release = resolve; });
+  const cross = fixture({ permission });
   cross.start(1);
   cross.hover(3, .1);
   assert.equal(cross.landing(3), 'before');
   cross.drop(3, .1);
-  await settle();
+  assert.equal(cross.saved.size, 0);
   assert.equal(cross.moves[0].position, 'before');
   assert.deepEqual(cross.order('lib:next'), ['lib:child', 'lib:sibling']);
   assert.equal(cross.renders, 1);
+  release();
+  await settle();
+  assert.deepEqual(cross.saved.get('["lib","lib:next"]'), ['lib:child', 'lib:sibling']);
 
   const failed = fixture({ succeeds: false });
   failed.start(1);
@@ -139,7 +151,7 @@ test('cross-parent edge placement preserves the requested sibling order and fail
   await settle();
   assert.deepEqual(failed.order('lib:parent'), ['lib:child']);
   assert.equal(failed.saved.size, 0);
-  assert.equal(failed.renders, 0);
+  assert.equal(failed.renders, 2);
 });
 
 test('invalid targets, leaving the sidebar, and Escape clear landing without writes', () => {

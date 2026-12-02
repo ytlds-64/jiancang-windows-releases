@@ -31,6 +31,7 @@
     const saved = readOrder();
     const scroller = tree.closest('.sidebar-scroll');
     const animations = new WeakMap();
+    const staged = new Map();
     let drag;
     let movingParent = false;
     let suppressClick;
@@ -46,14 +47,15 @@
       const arranged = new Map();
       for (const item of siblings) {
         const group = groupKey(item);
-        if (!saved.has(group)) continue;
+        if (!saved.has(group) && !staged.has(group)) continue;
         if (!arranged.has(group)) arranged.set(group, []);
         arranged.get(group).push(item);
       }
       if (!arranged.size) return siblings;
       for (const [group, items] of arranged) {
-        const rank = new Map(saved.get(group).map((id, index) => [id, index]));
-        const last = saved.get(group).length;
+        const ids = staged.get(group) ?? saved.get(group);
+        const rank = new Map(ids.map((id, index) => [id, index]));
+        const last = ids.length;
         items.sort((a, b) => (rank.get(a.id) ?? last) - (rank.get(b.id) ?? last));
         arranged.set(group, items.values());
       }
@@ -90,7 +92,7 @@
 
     function update(item, action) {
       const group = groupKey(item);
-      if (!group || movingParent) return;
+      if (!group || movingParent || staged.has(group)) return;
       if (action === 'reset') {
         if (!saved.has(group)) return;
         store(group);
@@ -120,7 +122,7 @@
       }, () => {});
     }
 
-    function renderOrder(id) {
+    function renderOrder(id, draw = render) {
       const before = new Map();
       if (!reduceMotion.matches) {
         const bounds = scroller.getBoundingClientRect();
@@ -129,12 +131,24 @@
           if (rect.bottom >= bounds.top && rect.top <= bounds.bottom) before.set(row.dataset.collectionSortId, rect.top);
         }
       }
-      render();
+      draw();
       for (const row of tree.children) {
         const top = before.get(row.dataset.collectionSortId);
         if (top !== undefined) animateOffset(row, top - row.getBoundingClientRect().top);
       }
       focusedHandle(id);
+    }
+
+    function stagePlacement({ item, parentId, ids }) {
+      const oldGroup = groupKey(item);
+      const newGroup = groupKey({ ...item, parentId });
+      staged.set(newGroup, ids);
+      return accepted => {
+        staged.delete(newGroup);
+        if (!accepted) return;
+        if (saved.has(oldGroup)) store(oldGroup, saved.get(oldGroup).filter(id => id !== item.id));
+        store(newGroup, ids);
+      };
     }
 
     function dropPlan(item, target, position) {
@@ -188,20 +202,18 @@
       ids.splice(position === 'inside' ? ids.length : targetIndex + Number(position === 'after'), 0, item.id);
 
       if (parentId === expectedParentId) {
+        if (staged.has(groupKey(item))) return;
         const current = targetSiblings.map(sibling => sibling.id);
         if (ids.every((id, index) => id === current[index])) return;
         store(groupKey(item), ids);
       } else {
         movingParent = true;
         try {
-          if (await moveParent(plan) !== true) return;
-          const oldGroup = groupKey(item);
-          if (saved.has(oldGroup)) store(oldGroup, saved.get(oldGroup).filter(id => id !== item.id));
-          store(groupKey({ ...item, parentId }), ids);
+          await moveParent({ ...plan, ids });
         } catch (error) {
           announce(error.message || '暂时无法移动集合，请重试。');
-          return;
         } finally { movingParent = false; }
+        return;
       }
       renderOrder(item.id);
       if (parentId === expectedParentId) announce(`已调整「${item.name}」的位置。`);
@@ -306,6 +318,6 @@
       update(getItem(handle.closest('[data-collection-sort-id]').dataset.collectionSortId), action);
     });
 
-    return { ordered, branches, options, update, beforeRender: finish };
+    return { ordered, branches, options, update, renderOrder, stagePlacement, beforeRender: finish };
   };
 })();

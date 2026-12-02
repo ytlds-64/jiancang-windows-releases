@@ -7,10 +7,12 @@ CRCCheck force
 !include "x64.nsh"
 
 !ifdef PRODUCTION
+  !include "FileFunc.nsh"
   !define PRODUCT "见藏"
   !define INSTALL_DIR "$LOCALAPPDATA\Programs\JianCang-WebView2"
   !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\JianCang.WebView2"
   !define CLOSE_MODE " -Production"
+  Var OnlineUpdate
 !else
   !define PRODUCT "见藏 Tauri ${RELEASE_VERSION} 测试版"
   !define INSTALL_DIR "$LOCALAPPDATA\Programs\JianCang-Tauri-Candidate-${RELEASE_VERSION}"
@@ -33,8 +35,14 @@ VIProductVersion "${RELEASE_VERSION}.0"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "启动${PRODUCT}"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchCandidate
+!ifdef PRODUCTION
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnlineUpdatePage
+!endif
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+!ifdef PRODUCTION
+  !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipOnlineUpdatePage
+!endif
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -104,6 +112,7 @@ Function .onInit
   have_webview:
   !ifdef PRODUCTION
     !insertmacro CheckProductionSetup setup_busy
+    Call DetectOnlineUpdate
     Return
     setup_busy:
       SetErrorLevel 5
@@ -112,6 +121,46 @@ Function .onInit
       Abort
   !endif
 FunctionEnd
+
+!ifdef PRODUCTION
+Function DetectOnlineUpdate
+  ; Previous stable versions run the verified installer from a private download
+  ; directory and do not pass an update argument.
+  IfFileExists "$INSTDIR\jiancang-tauri.exe" 0 done
+  ${GetFileName} "$EXEPATH" $0
+  StrCmp $0 "JianCang-Windows-${RELEASE_VERSION}-x64-Setup.exe" 0 done
+  ${GetParent} "$EXEDIR" $0
+  GetFullPathName $1 "$APPDATA\com.jiancang.desktop.tauri\windows-webview2-updates"
+  StrCmp $0 $1 0 done
+  ${GetFileName} "$EXEDIR" $0
+  StrCpy $1 $0 9
+  StrCmp $1 "download-" 0 done
+  StrLen $1 $0
+  StrCmp $1 15 update
+  StrCmp $1 73 update done
+  update:
+    StrCpy $OnlineUpdate 1
+    SetAutoClose true
+  done:
+FunctionEnd
+
+Function SkipOnlineUpdatePage
+  ${If} $OnlineUpdate == 1
+    Abort
+  ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  ${If} $OnlineUpdate == 1
+    ClearErrors
+    Call LaunchCandidate
+    ${If} ${Errors}
+      IfSilent +2
+      MessageBox MB_OK|MB_ICONEXCLAMATION "见藏已更新，但无法自动打开。请从开始菜单启动见藏。"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+!endif
 
 Function LaunchCandidate
   ExecShell "open" "$INSTDIR\jiancang-tauri.exe" "" SW_SHOWNORMAL

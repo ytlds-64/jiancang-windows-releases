@@ -510,6 +510,18 @@
           };
           if (name) command.name = name.value.trim();
           if (parent || !current) command.parentId = parent ? (parent.value || null) : location;
+          if (operation === 'move') {
+            status.close();
+            if (command.parentId === location) return;
+            command.expectedParentId = location;
+            try {
+              const result = await request(registrationId, command);
+              notify(result.message || '集合已移动。');
+            } catch (error) {
+              notify(error?.message || '暂时无法移动集合，请重试。');
+            }
+            return;
+          }
           const result = await request(registrationId, command);
           status.close();
           notify(result.message || (current ? '集合已保存。' : '集合已创建。'));
