@@ -102,15 +102,17 @@ contextBridge.exposeInMainWorld('jiancang', {
   resolveSyncConflicts: (id, commands) => ipcRenderer.invoke('sync-conflicts:resolve-batch', id, commands),
   createLocalLibrary: name => ipcRenderer.invoke('local:create', name),
   mutateLocalLibrary: (id, command) => ipcRenderer.invoke('local:mutate', id, command),
-  chooseImport: (id, collection, type) => ipcRenderer.invoke('local-import:choose', id, collection, type),
+  chooseImport: (id, collection, type, preserveFolderHierarchy) =>
+    ipcRenderer.invoke('local-import:choose', id, collection, type, preserveFolderHierarchy),
   droppedFileHasPath: file => !!webUtils.getPathForFile(file),
-  dropItems: (id, collection, files, { images, imageURL, link } = {}) => {
+  dropItems: (id, collection, files, { images, imageURL, link, preserveFolderHierarchy } = {}) => {
     const paths = Array.from(files ?? [], file => webUtils.getPathForFile(file)).filter(Boolean);
-    return ipcRenderer.invoke('local-import:drop-items', id, collection, { paths, images, imageURL, link });
+    return ipcRenderer.invoke('local-import:drop-items', id, collection, { paths, images, imageURL, link, preserveFolderHierarchy });
   },
   capturePasteImport: () => ipcRenderer.invoke('local-import:capture-paste'),
   releasePasteImport: token => ipcRenderer.invoke('local-import:release-paste', token),
-  pasteImport: (id, collection, text, token) => ipcRenderer.invoke('local-import:paste', id, collection, text, token),
+  pasteImport: (id, collection, text, token, preserveFolderHierarchy) =>
+    ipcRenderer.invoke('local-import:paste', id, collection, text, token, preserveFolderHierarchy),
   copyEagle: (id, collection, references, preserve) => ipcRenderer.invoke('local-import:copy-eagle', id, collection, references, preserve),
   copyAssets: (id, collection, references, preserve) => ipcRenderer.invoke('local-import:copy-assets', id, collection, references, preserve),
   importTasks: (id, includeTasks) => ipcRenderer.invoke('local-import:list', id, includeTasks),

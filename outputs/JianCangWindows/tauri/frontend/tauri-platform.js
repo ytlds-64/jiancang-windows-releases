@@ -293,7 +293,7 @@
   }
 
   async function submitWebDrop(id, collectionId, { files = [], videoFiles = [], images = [], imageURL = [],
-    link, sourceURL, skipped, nativeToken }) {
+    link, sourceURL, skipped, nativeToken, preserveFolderHierarchy }) {
     const uploads = [
       ...[...files, ...videoFiles].map((file, index) => ({ name: file.name, byteCount: file.size,
         ...(index >= files.length && { kind: 'video' }),
@@ -306,8 +306,8 @@
       const inline = imageURL.map(inlineDropImage).find(Boolean);
       if (inline) uploads.push(inline);
     }
-    const metadata = { imageURL: urls, link, sourceURL, skipped, nativeToken };
-    if (!uploads.length && nativeToken) return call('local-import:native-drop', [id, collectionId, nativeToken]);
+    const metadata = { imageURL: urls, link, sourceURL, skipped, nativeToken, preserveFolderHierarchy };
+    if (!uploads.length && nativeToken) return call('local-import:native-drop', [id, collectionId, nativeToken, preserveFolderHierarchy]);
     if (!uploads.length) return call('local-import:drop-items', [id, collectionId, metadata]);
     const { token } = await call('local-import:drop-begin', [id, collectionId,
       { ...metadata, images: uploads.map(({ name, byteCount, kind }) => ({ name, byteCount, kind })) }]);
@@ -508,7 +508,8 @@
       contract.onNativeFileDrop = listener => window.addEventListener('jiancang-native-drop', event => {
         if (!transferringFile) listener(event.detail);
       });
-      contract.importNativeFiles = (id, collection, token) => renderer.invoke('local-import:native-drop', id, collection, token);
+      contract.importNativeFiles = (id, collection, token, preserveFolderHierarchy) =>
+        renderer.invoke('local-import:native-drop', id, collection, token, preserveFolderHierarchy);
       contract.importLegacyPresets = () => call('presets:import-legacy');
       Object.defineProperty(window, name, { value: Object.freeze(contract) });
     },

@@ -290,6 +290,45 @@ test('committed imports reuse an exact rendered poster, and skip changed origina
   assert.equal((await media('thumbnail', local, written.id)).status, 404);
 });
 
+test('folder imports preserve hierarchy by default and flatten under the chosen collection on request',
+  { timeout: 15_000 }, async () => {
+    const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-tauri-folder-layout-')));
+    let backend;
+    try {
+      backend = await start(path.join(temp, 'profile'));
+      const { command } = backend;
+      const { activeLibraryId: id } = await command('local:create', '目标图库', temp);
+      const target = await command('local:mutate', id, { action: 'createCollection', name: '目标集合' });
+      const routes = [
+        { top: '有层级', file: '原目录.txt', data: 'preserved content' },
+        { top: '平铺选择', file: '平铺素材.txt', data: 'plain content', flatten: true },
+      ];
+      for (const route of routes) {
+        const folder = path.join(temp, route.top, '子目录');
+        await fs.mkdir(folder, { recursive: true });
+        await fs.writeFile(path.join(folder, route.file), route.data);
+        const args = route.flatten ? [false] : [];
+        const result = await command('local-import:choose', id, target.id, [path.dirname(folder)], ...args);
+        assert.equal(result.queued, 1);
+      }
+      const catalog = await waitFor(async () => {
+        const { summary } = await command('local-import:list', id, false);
+        const result = (await command('library:state')).library;
+        return summary.done === 2 && result.assets.length === 2 ? result : null;
+      });
+      const child = catalog.collections.find(collection => collection.name === '子目录');
+      const preserved = catalog.collections.find(collection => collection.name === '有层级');
+      assert.equal(child.parentId, preserved.id);
+      assert.equal(preserved.parentId, target.id);
+      assert.equal(catalog.collections.some(collection => collection.name === '平铺选择'), false);
+      assert.deepEqual(new Set(catalog.assets.find(asset => asset.name === '原目录').collectionIds), new Set([child.id, target.id]));
+      assert.deepEqual(catalog.assets.find(asset => asset.name === '平铺素材').collectionIds, [target.id]);
+    } finally {
+      await backend?.close();
+      await fs.rm(temp, { recursive: true, force: true });
+    }
+  });
+
 test('stock Node private bridge manages local libraries and reads Eagle and verified iCloud assets', { timeout: 25_000 }, async () => {
   const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-tauri-sidecar-')));
   const profile = path.join(temp, 'profile');

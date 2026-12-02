@@ -5826,10 +5826,19 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (viewer && !shortcut && !event.altKey && !formFocused) {
-    if ((key === 'j' || key === 'l') && currentViewerAsset()?.kind === 'audio' &&
-        viewer.player?.seekBy(key === 'j' ? -5 : 5)) {
-      event.preventDefault();
-      return;
+    if (key === 'j' || key === 'k' || key === 'l') {
+      const kind = currentViewerAsset()?.kind;
+      const player = viewer.player;
+      const videoShortcut = kind === 'video' && !event.shiftKey && !document.querySelector('[popover]:popover-open');
+      if (key === 'k' && videoShortcut && player) {
+        event.preventDefault();
+        player.pause();
+        return;
+      }
+      if (key !== 'k' && (kind === 'audio' || videoShortcut) && player?.seekBy(key === 'j' ? -5 : 5)) {
+        event.preventDefault();
+        return;
+      }
     }
     if ((event.key === 'PageUp' || event.key === 'PageDown') &&
         pdfPreviews.get(viewerMedia)?.move(event.key === 'PageUp' ? -1 : 1)) {

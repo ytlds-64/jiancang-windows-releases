@@ -420,6 +420,8 @@
         <dd><input id="keyboard-rating-auto-advance" type="checkbox"></dd>
         <dt>打开或关闭图片预览</dt><dd><kbd>Space</kbd></dd>
         <dt>播放或暂停音频、视频</dt><dd><kbd>Space</kbd></dd>
+        <dt>音频、视频快退 / 快进 5 秒</dt><dd><kbd>J</kbd> / <kbd>L</kbd></dd>
+        <dt>暂停视频</dt><dd><kbd>K</kbd></dd>
         <dt>音频快退、快进 5 秒</dt><dd><kbd>J</kbd> / <kbd>L</kbd></dd>
         <dt>PDF 大预览翻页</dt><dd><kbd>Page Up</kbd> / <kbd>Page Down</kbd></dd>
         <dt>退出预览</dt><dd><kbd>Esc</kbd></dd>
@@ -613,6 +615,10 @@
         <div class="local-intake-target">
           <label class="intake-field">目标素材库<select id="local-import-target"></select></label>
           <label class="intake-field">导入到<select id="local-import-collection"></select></label>
+          <label class="intake-field" id="local-import-folder-mode">文件夹导入<select id="local-import-folder-layout">
+            <option value="preserve">保留目录层级</option>
+            <option value="flat">平铺到所选位置</option>
+          </select></label>
         </div>
         <div class="local-intake-actions" id="local-import-actions">
           <button id="local-import-files" type="button" class="outline-button">选择文件</button>

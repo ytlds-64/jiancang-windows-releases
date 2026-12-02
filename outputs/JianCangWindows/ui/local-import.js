@@ -8,6 +8,13 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
   const cancelDialog = get('local-import-cancel-dialog');
   const target = get('local-import-target');
   const collection = get('local-import-collection');
+  const folderLayout = get('local-import-folder-layout');
+  const folderLayoutKey = 'jiancang.folderImportLayout';
+  try { if (localStorage.getItem(folderLayoutKey) === 'flat') folderLayout.value = 'flat'; } catch {}
+  folderLayout.addEventListener('change', () => {
+    try { localStorage.setItem(folderLayoutKey, folderLayout.value); } catch {}
+  });
+  const preserveFolderHierarchy = () => folderLayout.value !== 'flat';
   const queueList = get('local-queue-list');
   const badge = get('local-import-count');
   const pauseQueue = get('local-queue-pause');
@@ -157,6 +164,7 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     get('local-copy-preserve').parentElement.hidden = !references;
     get('local-copy-actions').hidden = !references && !pendingDrop;
     get('local-import-actions').hidden = !!references || !!pendingDrop;
+    get('local-import-folder-mode').hidden = !!references;
     errorAt('local-import-error', '');
     if (!importDialog.open) importDialog.showModal();
     void updateQueue();
@@ -448,9 +456,11 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     void updateQueue();
   });
   for (const [id, kind] of [['local-import-files', 'file'], ['local-import-folders', 'folder']]) {
-    get(id).addEventListener('click', () => intake(() => bridge.chooseImport(target.value, collection.value || null, kind), target.value));
+    get(id).addEventListener('click', () => intake(() => bridge.chooseImport(target.value, collection.value || null,
+      kind, preserveFolderHierarchy()), target.value));
   }
-  get('local-import-paste').addEventListener('click', () => intake(() => bridge.pasteImport(target.value, collection.value || null), target.value));
+  get('local-import-paste').addEventListener('click', () => intake(() => bridge.pasteImport(target.value, collection.value || null,
+    undefined, undefined, preserveFolderHierarchy()), target.value));
   get('local-copy-submit').addEventListener('click', () => {
     const id = target.value;
     const collectionId = collection.value || null;
@@ -517,7 +527,8 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
       if (!result?.token) throw new Error(result?.message || '无法读取剪贴板，请重新复制后再粘贴。');
       const release = () => { void bridge.releasePasteImport(result.token).catch(() => {}); };
       if (document.querySelector('dialog[open]')) { release(); return; }
-      await transfer((id, collectionId) => bridge.pasteImport(id, collectionId, undefined, result.token), release);
+      await transfer((id, collectionId) => bridge.pasteImport(id, collectionId, undefined, result.token,
+        preserveFolderHierarchy()), release);
     } catch (error) { notify(error?.message || '无法读取剪贴板，请重新复制后再粘贴。'); }
     finally { capturingPaste = false; }
   }
@@ -614,7 +625,7 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     }
     const skipped = files.length - nativeIndices.size - nativeFiles.length - virtualFiles.length - videoFiles.length;
     if (native?.token && !virtualFiles.length && !videoFiles.length) {
-      const result = await bridge.importNativeFiles(id, collectionId, native.token);
+      const result = await bridge.importNativeFiles(id, collectionId, native.token, preserveFolderHierarchy());
       return { ...result, skipped: (result?.skipped ?? 0) + skipped };
     }
     if (!nativeFiles.length && !virtualFiles.length && !videoFiles.length && !imageURL.length && !link) {
@@ -624,13 +635,13 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     }
     if (bridge.dropWebImages && !nativeFiles.length) {
       return bridge.dropWebImages(id, collectionId, virtualFiles, { videoFiles, imageURL, link, sourceURL,
-        skipped, nativeToken: native?.token });
+        skipped, nativeToken: native?.token, preserveFolderHierarchy: preserveFolderHierarchy() });
     }
     const images = await Promise.all(virtualFiles.map(async file => {
       const data = await file.arrayBuffer().catch(() => null);
       return { name: file.name, bytes: data ? new Uint8Array(data) : null };
     }));
-    return bridge.dropItems(id, collectionId, nativeFiles, { images, imageURL, link });
+    return bridge.dropItems(id, collectionId, nativeFiles, { images, imageURL, link, preserveFolderHierarchy: preserveFolderHierarchy() });
   }
   function setDropRow(row) {
     if (importDropRow === row) return;
@@ -732,7 +743,7 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
       return;
     }
     const { id, collectionId } = destination;
-    void intake(() => bridge.importNativeFiles(id, collectionId, event.token), id,
+    void intake(() => bridge.importNativeFiles(id, collectionId, event.token, preserveFolderHierarchy()), id,
       { direct: true, collectionId });
   });
 

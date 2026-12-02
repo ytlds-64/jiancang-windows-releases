@@ -4,6 +4,7 @@
 .intake-field { display: grid; gap: 5px; font-size: 12px; color: var(--muted); }
 .intake-field :is(input, select) { width: 100%; min-width: 0; min-height: 36px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); color: var(--ink); font-size: 13px; }
 .local-intake-target { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
+#local-import-folder-mode { grid-column: 1 / -1; max-width: 250px; }
 .local-intake-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #local-create-form .local-intake-actions, #local-copy-actions { justify-content: flex-end; }
 #local-copy-actions label { margin-right: auto; display: inline-flex; align-items: center; gap: 4px; }

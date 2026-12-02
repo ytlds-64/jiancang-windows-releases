@@ -86,6 +86,15 @@ async function collectImportSources(paths, protectedRoots) {
   return { sources, skipped };
 }
 
+function applyFolderImportLayout(sources, preserveFolderHierarchy) {
+  if (preserveFolderHierarchy !== false) return sources;
+  return sources.map(source => {
+    if (source.kind !== 'file' || !source.collectionPaths) return source;
+    const { collectionPaths, ...file } = source;
+    return file;
+  });
+}
+
 function sourceCollectionPaths(ids, collections) {
   const indexed = new Map(collections.map(collection => [collection.id, collection]));
   return ids.slice(0, 32).flatMap(id => {
@@ -99,4 +108,4 @@ function sourceCollectionPaths(ids, collections) {
   });
 }
 
-module.exports = { clipboardWebURLs, collectImportSources, inLibrary, maximumImportBatch, sourceCollectionPaths, syncUploadId, webURL };
+module.exports = { applyFolderImportLayout, clipboardWebURLs, collectImportSources, inLibrary, maximumImportBatch, sourceCollectionPaths, syncUploadId, webURL };

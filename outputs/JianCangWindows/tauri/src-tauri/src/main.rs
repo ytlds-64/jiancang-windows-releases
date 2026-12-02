@@ -378,7 +378,7 @@ async fn library_command(
                     backend
                         .call(
                             &name,
-                            vec![argument(&args, 0), argument(&args, 1), json!(paths)],
+                            vec![argument(&args, 0), argument(&args, 1), json!(paths), argument(&args, 3)],
                         )
                         .await
                 }
@@ -397,7 +397,7 @@ async fn library_command(
             backend
                 .call(
                     "local-import:choose",
-                    vec![argument(&args, 0), argument(&args, 1), json!(paths)],
+                    vec![argument(&args, 0), argument(&args, 1), json!(paths), argument(&args, 3)],
                 )
                 .await
         }

@@ -8,7 +8,7 @@ const { readRegistry, writeRegistry, registerLibrary, detachLibrary, locationMat
 const { createLocalLibrary, mutateLocalLibrary, importLocalAsset, expireLocalTrash } = require('../../local-library.cjs');
 const { LocalImportQueue } = require('../../local-import-queue.cjs');
 const { openInboxOriginal } = require('../../folder-inbox.cjs');
-const { collectImportSources, inLibrary, maximumImportBatch, sourceCollectionPaths, syncUploadId, webURL } = require('../../local-workflow.cjs');
+const { applyFolderImportLayout, collectImportSources, inLibrary, maximumImportBatch, sourceCollectionPaths, syncUploadId, webURL } = require('../../local-workflow.cjs');
 const { isWithin, openContainedFile, exportFilename } = require('../../original-file.cjs');
 const { createLibraryWatcher, folderIdentity } = require('../../library-watcher.cjs');
 const { createEagleLocalApi, planEagleRename } = require('../../eagle-local-api.cjs');
@@ -623,13 +623,13 @@ class LibraryService {
     return { ok: true, count, failed, state: this.state() };
   }
 
-  async enqueue(id, collectionId, paths) {
+  async enqueue(id, collectionId, paths, preserveFolderHierarchy) {
     if (!Array.isArray(paths) || paths.length > maximumImportBatch || !paths.every(absolutePath)) throw new Error('请选择要导入的文件或分批添加。');
     if (!paths.length) return { cancelled: true };
     const target = this.captureTarget({ targetId: id, collectionId }, { allowPending: true });
     const { sources, skipped } = await this.pathSources(paths);
     if (!sources.length) throw new Error('没有可导入的文件。');
-    return this.enqueueSources(id, collectionId, sources, skipped, target.libraryId);
+    return this.enqueueSources(id, collectionId, applyFolderImportLayout(sources, preserveFolderHierarchy), skipped, target.libraryId);
   }
 
   pathSources(paths) {

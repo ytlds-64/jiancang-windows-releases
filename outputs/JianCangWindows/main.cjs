@@ -23,7 +23,7 @@ const { createLocalLibrary, openLocalOriginal, importLocalAsset, mutateLocalLibr
   validateEditedImage, duplicateMergeMetadata } = require('./local-library.cjs');
 const { LocalImportQueue } = require('./local-import-queue.cjs');
 const { BrowserCapture, prepareBrowserExtension, refreshBrowserExtension } = require('./browser-capture.cjs');
-const { clipboardWebURLs, collectImportSources, inLibrary, maximumImportBatch, sourceCollectionPaths, syncUploadId, webURL } = require('./local-workflow.cjs');
+const { applyFolderImportLayout, clipboardWebURLs, collectImportSources, inLibrary, maximumImportBatch, sourceCollectionPaths, syncUploadId, webURL } = require('./local-workflow.cjs');
 const { DirectorySyncWriter } = require('./sync-writer.cjs');
 const { createWindowsUpdater } = require('./windows-updater.cjs');
 const { createUpdateRequest } = require('./windows-update-network.cjs');
@@ -3101,7 +3101,7 @@ async function createLibrary(name) {
   });
 }
 
-async function enqueuePaths(id, collectionId, selected) {
+async function enqueuePaths(id, collectionId, selected, preserveFolderHierarchy) {
   writableLibrary(id);
   if (!Array.isArray(selected) || selected.length > maximumImportBatch) {
     throw new Error('一次最多导入 10,000 个文件，请分批添加。');
@@ -3109,12 +3109,13 @@ async function enqueuePaths(id, collectionId, selected) {
   const { sources, skipped } = await collectImportSources(selected, registry.entries.map(entry => entry.root));
   if (!sources.length) throw new Error('没有可导入的文件。可在 Eagle 素材上右键复制到见藏本地库。');
   writableLibrary(id);
-  return { ...await importQueue().enqueue({ targetId: id, collectionId, sources }), skipped };
+  return { ...await importQueue().enqueue({ targetId: id, collectionId,
+    sources: applyFolderImportLayout(sources, preserveFolderHierarchy) }), skipped };
 }
 
 async function enqueueDrop(id, collectionId, items) {
   writableLibrary(id);
-  const { paths = [], images = [], imageURL, link } = items ?? {};
+  const { paths = [], images = [], imageURL, link, preserveFolderHierarchy } = items ?? {};
   if (!Array.isArray(paths) || paths.length > maximumImportBatch || !Array.isArray(images) || images.length > 32) {
     throw new Error('拖入的项目过多，请分批导入。');
   }
@@ -3148,7 +3149,8 @@ async function enqueueDrop(id, collectionId, items) {
   if (!sources.length) throw new Error('这个来源未提供可导入的文件或图片，请另存为文件后再拖入。');
   if (sources.length > maximumImportBatch) throw new Error('一次最多导入 10,000 个文件，请分批添加。');
   writableLibrary(id);
-  return { ...await importQueue().enqueue({ targetId: id, collectionId, sources }), skipped };
+  return { ...await importQueue().enqueue({ targetId: id, collectionId,
+    sources: applyFolderImportLayout(sources, preserveFolderHierarchy) }), skipped };
 }
 
 async function readClipboardImportSources() {
@@ -3293,7 +3295,7 @@ function handleLocalWorkflow() {
     shell.showItemInFolder(latest);
     return { ok: true };
   });
-  localAction('local-import:choose', async (id, collectionId, type) => {
+  localAction('local-import:choose', async (id, collectionId, type, preserveFolderHierarchy) => {
     writableLibrary(id);
     if (type !== 'file' && type !== 'folder') throw new Error('无法识别此导入方式。');
     const folder = type === 'folder';
@@ -3302,7 +3304,7 @@ function handleLocalWorkflow() {
       properties: [folder ? 'openDirectory' : 'openFile', 'multiSelections'],
     });
     if (choice.canceled || !choice.filePaths.length) return { cancelled: true };
-    return { ok: true, ...await enqueuePaths(id, collectionId, choice.filePaths) };
+    return { ok: true, ...await enqueuePaths(id, collectionId, choice.filePaths, preserveFolderHierarchy) };
   });
   localAction('local-import:drop-items', async (id, collectionId, items) =>
     ({ ok: true, ...await enqueueDrop(id, collectionId, items) }));
@@ -3316,7 +3318,7 @@ function handleLocalWorkflow() {
     if (clipboardImportSnapshot?.token === token) clipboardImportSnapshot = undefined;
     return { ok: true };
   });
-  localAction('local-import:paste', async (id, collectionId, text, token) => {
+  localAction('local-import:paste', async (id, collectionId, text, token, preserveFolderHierarchy) => {
     writableLibrary(id);
     const queue = importQueue();
     if (token !== undefined) {
@@ -3326,14 +3328,15 @@ function handleLocalWorkflow() {
       }
       snapshot.enqueuing = true;
       try {
-        const result = await queue.enqueue({ targetId: id, collectionId, sources: snapshot.sources });
+        const result = await queue.enqueue({ targetId: id, collectionId, sources: applyFolderImportLayout(snapshot.sources, preserveFolderHierarchy) });
         if (clipboardImportSnapshot === snapshot) clipboardImportSnapshot = undefined;
         return { ok: true, ...result };
       } finally { snapshot.enqueuing = false; }
     }
     const urls = text === undefined ? null : clipboardWebURLs(text);
     if (urls && !urls.length) throw new Error('只支持 HTTP 或 HTTPS 网址，每行一个。');
-    const sources = urls ? urls.map(url => ({ kind: 'url', url })) : await readClipboardImportSources();
+    const sources = urls ? urls.map(url => ({ kind: 'url', url }))
+      : applyFolderImportLayout(await readClipboardImportSources(), preserveFolderHierarchy);
     return { ok: true, ...await queue.enqueue({ targetId: id, collectionId, sources }) };
   });
   async function copyFromLibraries(id, collectionId, references, preserveCollections, eagleOnly = false) {

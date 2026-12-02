@@ -4,7 +4,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
-const { clipboardWebURLs, maximumImportBatch, webURL } = require('../../local-workflow.cjs');
+const { applyFolderImportLayout, clipboardWebURLs, maximumImportBatch, webURL } = require('../../local-workflow.cjs');
 const { imageExtension, imageFilename, imageURLCandidates, inlineImage, maximumImageBytes } = require('../../dropped-image.cjs');
 const { maximumStagedVideoBytes, dropVideoSuffix } = require('../../local-import-queue.cjs');
 
@@ -112,7 +112,7 @@ class IntakeService {
     return { ok: true };
   }
 
-  async paste(id, collectionId, text, token) {
+  async paste(id, collectionId, text, token, preserveFolderHierarchy) {
     const snapshot = this.clipboard;
     const captured = token != null;
     if (captured && (!snapshot || snapshot.token !== token || snapshot.enqueuing)) {
@@ -122,13 +122,14 @@ class IntakeService {
       : typeof text === 'string' ? { sources: urlSources(text), skipped: 0 } : await this.clipboardSources();
     if (captured) snapshot.enqueuing = true;
     try {
-      const result = await this.library.serial(() => this.library.enqueueSources(id, collectionId, selection.sources, selection.skipped));
+      const sources = applyFolderImportLayout(selection.sources, preserveFolderHierarchy);
+      const result = await this.library.serial(() => this.library.enqueueSources(id, collectionId, sources, selection.skipped));
       if (captured) this.clearClipboard(token);
       return result;
     } finally { if (captured) snapshot.enqueuing = false; }
   }
 
-  enqueueDrop(id, collectionId, sources, { imageURL, link, sourceURL, skipped = 0 }, libraryId, nativeSelection) {
+  enqueueDrop(id, collectionId, sources, { imageURL, link, sourceURL, skipped = 0, preserveFolderHierarchy }, libraryId, nativeSelection) {
     const provenance = webURL(sourceURL) ?? undefined;
     if (sources.length) {
       if (provenance) for (const source of sources) source.sourceURL = provenance;
@@ -142,7 +143,8 @@ class IntakeService {
     if (!selection.length) throw new Error('此处没有可导入的文件。请使用浏览器采集或复制图片后粘贴。');
     return this.library.serial(() => {
       if (this.closed) throw new Error('本次拖入已取消，请重新拖入文件。');
-      return this.library.enqueueSources(id, collectionId, selection, skipped + (nativeSelection?.skipped ?? 0), libraryId);
+      const planned = applyFolderImportLayout(selection, preserveFolderHierarchy);
+      return this.library.enqueueSources(id, collectionId, planned, skipped + (nativeSelection?.skipped ?? 0), libraryId);
     });
   }
 
@@ -164,7 +166,7 @@ class IntakeService {
     return this.enqueueDrop(id, collectionId, sources, { imageURL, link, sourceURL, skipped });
   }
 
-  beginDrop(id, collectionId, { images, paths = [], imageURL, link, sourceURL, skipped } = {}) {
+  beginDrop(id, collectionId, { images, paths = [], imageURL, link, sourceURL, skipped, preserveFolderHierarchy } = {}) {
     if (this.closed) throw new Error('本次拖入已取消，请重新拖入文件。');
     if (this.dropUploads.size >= 2) throw new Error('正在处理其他拖入文件，请稍后再试。');
     if (!Array.isArray(images) || !images.length || images.length > maxDropImages || images.some(image =>
@@ -191,7 +193,7 @@ class IntakeService {
     const { libraryId } = this.library.captureTarget({ targetId: id, collectionId }, { allowPending: true });
     const token = randomUUID();
     const job = { token, id, collectionId, libraryId, paths, files: images.map(({ name, byteCount, kind }) => ({ name, byteCount, kind, received: 0 })),
-      videoBytes, imageURL: imageURLCandidates(imageURL), link: webURL(link), sourceURL: webURL(sourceURL),
+      videoBytes, preserveFolderHierarchy, imageURL: imageURLCandidates(imageURL), link: webURL(link), sourceURL: webURL(sourceURL),
       skipped: Number.isSafeInteger(skipped) && skipped >= 0 ? Math.min(skipped, maximumImportBatch) : 0 };
     this.dropUploads.set(token, job);
     this.renewDrop(job);
