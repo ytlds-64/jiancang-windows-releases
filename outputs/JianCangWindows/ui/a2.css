@@ -101,6 +101,7 @@ body .brand { gap: 9px; font-size: 19px; letter-spacing: .03em; padding: 0; }
 .preview-head .preview-head-actions:has([aria-label="素材操作"]) #close-preview-button { display: none; }
 .preview-panel .inspector-body:not(.inspector-selection) { margin: 0; padding: 0 16px 20px; }
 .preview-panel .preview-stage { --preview-height-limit: clamp(130px,31vh,344px); border-radius: 10px; border: none; margin-bottom: 13px; background: transparent; }
+.inspector-editor { --inspector-text-size: 14px; }
 .preview-panel .inspector-editor:not(.inspector-batch-editor) { gap: 0; }
 .inspector-editor:not(.inspector-batch-editor) > :is(.inspector-field,.inspector-collections,.inspector-palette,.a2-rate) {
   padding: 12px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; margin: 0;
@@ -108,31 +109,52 @@ body .brand { gap: 9px; font-size: 19px; letter-spacing: .03em; padding: 0; }
 .inspector-editor:not(.inspector-batch-editor) > .inspector-field-name { padding-top: 0; }
 .inspector-editor .inspector-field-name > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
 .inspector-editor:not(.inspector-batch-editor) .inspector-field :is(textarea,input):not(.inspector-tag-input) {
-  border: none; background: transparent; color: var(--ink); padding: 0; font-size: 14px; line-height: 1.52;
+  border: none; background: transparent; color: var(--ink); padding: 0; font-size: var(--inspector-text-size); line-height: 1.52;
   field-sizing: content; resize: none; min-height: 21px; max-height: none; overflow-wrap: anywhere;
 }
 .inspector-editor:not(.inspector-batch-editor) .inspector-field-name #inspector-name { font-size: 20px; font-weight: 650; line-height: 1.38; }
-.a2-metrics { display: grid; grid-template-columns: minmax(0,1.45fr) minmax(0,1.08fr) minmax(0,.91fr); container-type: inline-size; }
-.a2-metrics dl { margin: 0; padding: 11px 4px 11px 11px; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.a2-metrics dl:nth-child(3n+1) { border-left: 0; padding-left: 0; }
-.a2-metrics dt { color: var(--muted); font-size: 12px; margin: 0 0 5px; }
-.a2-metrics dd { margin: 0; font-size: clamp(12px,5.1cqi,18px); font-variant-numeric: tabular-nums; font-weight: 610; line-height: 1.32; overflow-wrap: anywhere; }
+/* Match the iPad inspector: keep labels readable and switch to rows when space is tight. */
+.a2-metrics {
+  display: grid;
+  grid-template-columns: auto auto auto;
+  container: metrics / inline-size;
+  font-size: var(--inspector-text-size);
+}
+.a2-metrics dl { margin: 0; min-width: 0; padding: 13px 4px 13px 12px; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .a2-metrics dl:has(dd[hidden]) { display: none; }
-.inspector-editor .inspector-collection-label, .inspector-editor .inspector-field > span, .a2-rate > span { font-size: 14px; font-weight: 600; color: var(--ink); }
+.a2-metrics dl:nth-child(3n+1 of :not(:has(dd[hidden]))) { border-left: 0; padding-left: 0; }
+.a2-metrics dt { color: var(--muted); margin: 0 0 4px; white-space: nowrap; }
+.a2-metrics dd { margin: 0; font-size: 20px; font-variant-numeric: tabular-nums; font-weight: 600; line-height: 1.32; overflow-wrap: anywhere; }
+/* Reserve room for localized dates and video rates, including while the probe runs. */
+.a2-metrics:not(:has(#inspector-dimensions)), .a2-metrics:has(#inspector-frame-rate) { --wide-metrics: yes; }
+@container metrics (width < 308px) or ((width < 376px) and style(--wide-metrics: yes)) {
+  .a2-metrics dl {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 0;
+    border-left: 0;
+  }
+  .a2-metrics dt { margin: 0; }
+  .a2-metrics dd { min-width: 0; text-align: right; font-size: 17px; }
+}
+.inspector-editor .inspector-collection-label, .inspector-editor .inspector-field > span, .a2-rate > span { font-size: var(--inspector-text-size); font-weight: 600; color: var(--ink); }
 .inspector-editor .inspector-collections summary { padding: 0; min-height: 20px; }
 .inspector-editor .inspector-collection-label { display: flex; gap: 9px; align-items: center; }
 .inspector-collection-label svg { width: 18px; height: 18px; }
-.inspector-editor .inspector-membership { font-size: 14px; color: var(--muted); }
+.inspector-editor .inspector-membership { font-size: var(--inspector-text-size); color: var(--muted); }
 .inspector-editor .inspector-tags { gap: 7px; padding-top: 4px; }
-.inspector-editor .inspector-tag { padding: 5px 12px; font-size: 14px; border: 0; border-radius: 24px; background: var(--glyph-bed); min-height: 28px; position: relative; }
+.inspector-editor .inspector-tag { padding: 5px 12px; font-size: var(--inspector-text-size); border: 0; border-radius: 24px; background: var(--glyph-bed); min-height: 28px; position: relative; }
 .inspector-editor .inspector-tag-remove { position: absolute; right: -4px; top: -4px; background: var(--rail); border-radius: 50%; }
 .inspector-editor .inspector-tag-add { height: 29px; width: 29px; border: none; }
 .inspector-editor .inspector-tag-add svg { width: 20px; height: 20px; }
-.inspector-editor .inspector-note-text { color: var(--muted) !important; margin: 0; font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inspector-editor .inspector-note-text { color: var(--muted) !important; margin: 0; font-size: var(--inspector-text-size); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inspector-editor .a2-edit-note { justify-self: end; z-index: 1; color: var(--accent); margin: 6px 0 -36px; }
 .a2-edit-note svg { width: 16px; height: 16px; }
 .inspector-editor .inspector-palette { align-items: center; gap: 6px; }
-.inspector-editor .inspector-palette-copy { order: -1; margin: 0 auto 0 0; padding: 0; font-size: 14px; font-weight: 550; color: var(--ink); }
+.inspector-editor .inspector-palette-copy { order: -1; margin: 0 auto 0 0; padding: 0; font-size: var(--inspector-text-size); font-weight: 550; color: var(--ink); }
 
 .inspector-editor .inspector-palette-copy svg { display: none; }
 .inspector-editor .inspector-swatch { width: clamp(21px, 2.7vw, 37px); height: auto; aspect-ratio: 1; border-radius: 8px; }
@@ -197,10 +219,6 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
 #viewer-viewport > .icon-button { opacity: .9; }
 #viewer-viewport > .icon-button:hover { opacity: 1; background: var(--paper); }
 .inspector-editor .inspector-collection-label { white-space: nowrap; flex: none; }
-@container (width < 255px) {
-  .a2-metrics > dl { padding-left: 4px; }
-  .a2-metrics > dl dt { font-size: 11px; }
-}
 @media (max-width: 725px) {
   .workspace { --rail-width: 150px; }
   .workspace.has-preview { grid-template-columns: var(--rail-width) minmax(0,1fr) min(260px,var(--preview-width)); }
