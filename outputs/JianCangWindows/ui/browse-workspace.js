@@ -44,4 +44,48 @@
       },
     };
   };
+
+  const layoutsKey = 'jiancang-collection-layouts-v1';
+  const maximumLayouts = 512;
+  const layouts = new Set(['masonry', 'rows', 'list']);
+  const validCollectionKey = value => typeof value === 'string' && value.length > 0 && value.length <= 401;
+
+  function cleanLayout(input) {
+    const value = {};
+    if (layouts.has(input?.layout)) value.layout = input.layout;
+    if (Number.isFinite(input?.tileSize) && input.tileSize >= 108 && input.tileSize <= 310) value.tileSize = input.tileSize;
+    if (typeof input?.captions === 'boolean') value.captions = input.captions;
+    return value;
+  }
+
+  window.createJianCangCollectionLayouts = function createCollectionLayouts(storage) {
+    const records = new Map();
+    try {
+      const payload = JSON.parse(storage.getItem(layoutsKey) || '[]');
+      for (const pair of Array.isArray(payload) ? payload.slice(-maximumLayouts) : []) {
+        if (!Array.isArray(pair) || pair.length !== 2 || !validCollectionKey(pair[0])) continue;
+        const value = cleanLayout(pair[1]);
+        if (Object.keys(value).length) records.set(pair[0], value);
+      }
+    } catch { /* Keep collection preferences for the current session. */ }
+    function save() {
+      try { storage.setItem(layoutsKey, JSON.stringify([...records])); } catch { /* Keep the in-memory preference. */ }
+    }
+    return {
+      read(id, defaults) {
+        return { ...cleanLayout(defaults), ...records.get(id) };
+      },
+      has(id) { return records.has(id); },
+      update(id, input) {
+        if (!validCollectionKey(id)) return;
+        const value = { ...records.get(id), ...cleanLayout(input) };
+        if (!Object.keys(value).length) return;
+        records.delete(id);
+        records.set(id, value);
+        if (records.size > maximumLayouts) records.delete(records.keys().next().value);
+      },
+      clear(id) { if (records.delete(id)) save(); },
+      save,
+    };
+  };
 })();

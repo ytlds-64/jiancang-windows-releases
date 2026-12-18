@@ -15,3 +15,16 @@ button#forget { color: inherit; background: transparent; }
 section { border-top: 1px solid light-dark(#d7cabc, #584c3d); margin-top: 16px; padding-top: 14px; }
 section p { margin-block: 6px; }
 #status, #last, #auto-drag-status { color: light-dark(#5a4e41, #c7b8a5); }
+
+[hidden] { display: none !important; }
+button.secondary { background: transparent; color: inherit; }
+.capture-list { display: grid; gap: 8px; margin-block: 10px 0; padding: 0; list-style: none; }
+.capture-list li, #change-target { border: 1px solid light-dark(#d7cabc, #584c3d); border-radius: 9px; padding: 10px 12px; overflow-wrap: anywhere; }
+.capture-list li > p { color: light-dark(#5a4e41, #c7b8a5); font-size: 13px; }
+.capture-list .actions { align-items: center; }
+.capture-list button { min-height: 32px; font-size: 13px; padding-block: 4px; }
+.capture-list a { color: light-dark(#744624, #f0b480); font-size: 13px; padding-inline-end: 5px; }
+.target-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-block: 8px; }
+.target-fields label, .target-fields select { display: block; min-width: 0; }
+.target-fields select { width: 100%; margin-top: 3px; padding: 7px; border: 1px solid light-dark(#d7cabc, #584c3d); border-radius: 6px; color: inherit; background: transparent; font: inherit; }
+@media (max-width: 430px) { .target-fields { grid-template-columns: 1fr; } }

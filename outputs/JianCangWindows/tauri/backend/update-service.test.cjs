@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { candidateManifestName, candidateReleaseFormat, manifestName, readManifest,
-  releaseMessage, updateFileName } = require('../../windows-update.cjs');
+  releaseMessage, stableReleaseFormat, updateFileName } = require('../../windows-update.cjs');
 const { UpdateService } = require('./update-service.cjs');
 
 async function fixture(t) {
@@ -30,7 +30,7 @@ async function fixture(t) {
   await writeManifest();
   await fs.writeFile(path.join(folder, candidate.file), bytes);
   await fs.writeFile(path.join(folder, manifestName), JSON.stringify(desktop));
-  return { root, folder, candidate, desktop, publicKey, bytes, writeManifest };
+  return { root, folder, candidate, desktop, publicKey, bytes, writeManifest, makeRelease };
 }
 
 test('checks only the separately signed candidate installer and preserves the channel', async t => {
@@ -99,6 +99,124 @@ test('cancels a candidate transfer before opening the installer', async t => {
   assert.deepEqual([cancelled.phase, cancelled.bytes, cancelled.bytesPerSecond], ['available', 0, 0]);
   assert.equal(launched, false);
   assert.deepEqual(await fs.readdir(path.join(profile, 'windows-tauri-updates')), ['channel.json']);
+});
+
+test('reports the installer exit reason and records the new gallery reopening across restarts', async t => {
+  const { root, folder, publicKey, bytes, makeRelease } = await fixture(t);
+  const release = makeRelease(stableReleaseFormat);
+  await fs.writeFile(path.join(folder, stableReleaseFormat.manifestName), JSON.stringify(release));
+  await fs.writeFile(path.join(folder, release.file), bytes);
+  const profile = path.join(root, 'profile');
+  const receipt = path.join(profile, 'windows-webview2-updates', 'install-receipt.txt');
+  const events = new EventEmitter();
+  const options = { version: '0.36.27', installed: true, production: true, publicKey, request: null };
+  let finish;
+  const old = new UpdateService(profile, {
+    ...options,
+    onChange: next => events.emit(`update:${next.phase}`, next),
+    async launch() { return { completion: new Promise(resolve => { finish = resolve; }) }; },
+  });
+  t.after(() => old.close());
+  await old.initialize();
+  await old.command('windows-update:choose-folder', [folder, false]);
+  assert.equal((await old.command('windows-update:check')).phase, 'available');
+  assert.equal((await old.command('windows-update:install')).phase, 'launching');
+  assert.equal(old.status().autoReopen, true);
+  const failure = once(events, 'update:error', { signal: AbortSignal.timeout(1000) });
+  finish(2);
+  const [failed] = await failure;
+  assert.match(failed.message, /WebView2/);
+  assert.equal(failed.lastInstall.stage, 'webview-missing');
+  old.close();
+
+  await fs.writeFile(receipt, `${release.version}|installed`);
+  const manual = new UpdateService(profile, { ...options, version: release.version });
+  await manual.initialize();
+  await manual.confirmReopened();
+  assert.equal(manual.status().lastInstall.stage, 'installed');
+  manual.close();
+
+  const automatic = new UpdateService(profile, { ...options, version: release.version, reopenRequested: true });
+  await automatic.initialize();
+  assert.equal(automatic.status().lastInstall.stage, 'installed');
+  await automatic.confirmReopened();
+  assert.equal(automatic.status().lastInstall.stage, 'reopened');
+  assert.equal(await fs.readFile(receipt, 'utf8'), `${release.version}|reopened`);
+  automatic.close();
+
+  const subsequent = new UpdateService(profile, { ...options, version: release.version });
+  await subsequent.initialize();
+  assert.equal(subsequent.status().lastInstall.stage, 'reopened');
+  subsequent.close();
+});
+
+test('a stale success receipt cannot confirm this attempt, and a failed installer can retry its verified package', async t => {
+  const { root, publicKey, bytes, makeRelease } = await fixture(t);
+  const release = makeRelease(stableReleaseFormat);
+  const profile = path.join(root, 'profile');
+  const receipt = path.join(profile, 'windows-webview2-updates', 'install-receipt.txt');
+  const events = new EventEmitter();
+  const staleAttempt = '2'.repeat(32);
+  const attempts = [];
+  let downloads = 0;
+  let finish;
+  const options = { version: '0.36.27', installed: true, production: true, publicKey,
+    async request(url) {
+      if (url.pathname.endsWith(stableReleaseFormat.manifestName)) return Response.json(release);
+      assert.equal(path.basename(url.pathname), release.file);
+      downloads++;
+      return new Response(bytes);
+    } };
+  const old = new UpdateService(profile, { ...options,
+    onChange: next => events.emit(next.phase, next),
+    async launch(file, descriptor, attempt) {
+      assert.equal(descriptor.version, release.version);
+      assert.deepEqual(await fs.readFile(file), bytes);
+      assert.match(attempt, /^[a-f0-9]{32}$/);
+      attempts.push(attempt);
+      return { completion: new Promise(resolve => { finish = resolve; }) };
+    },
+  });
+  t.after(() => old.close());
+  await old.initialize();
+  await old.command('windows-update:set-channel', ['https://update-fixture.invalid/', false]);
+  assert.equal((await old.command('windows-update:check')).phase, 'available');
+  assert.equal((await old.command('windows-update:install')).phase, 'launching');
+  await fs.writeFile(receipt, `${release.version}|reopened|${staleAttempt}`);
+  let settled = once(events, 'error', { signal: AbortSignal.timeout(1000) });
+  finish(0);
+  let [failure] = await settled;
+  assert.equal(failure.lastInstall.stage, 'interrupted');
+  assert.equal(failure.bytes, bytes.length);
+  assert.equal(downloads, 1);
+
+  assert.equal((await old.command('windows-update:install')).phase, 'launching');
+  assert.equal(downloads, 1);
+  assert.notEqual(attempts[0], attempts[1]);
+  settled = once(events, 'error', { signal: AbortSignal.timeout(1000) });
+  finish(8);
+  [failure] = await settled;
+  assert.equal(failure.lastInstall.stage, 'close-failed');
+  assert.equal(failure.bytes, bytes.length);
+
+  assert.equal((await old.command('windows-update:install')).phase, 'launching');
+  assert.equal(downloads, 1);
+  const attempt = attempts.at(-1);
+  await fs.writeFile(receipt, `${release.version}|installed|${attempt}`);
+  for (const reopenAttempt of [staleAttempt, attempt]) {
+    const newApp = new UpdateService(profile, { ...options, version: release.version, reopenRequested: true, reopenAttempt });
+    try {
+      await newApp.initialize();
+      await newApp.confirmReopened();
+      assert.equal(newApp.status().lastInstall.stage, reopenAttempt === attempt ? 'reopened' : 'installed');
+    } finally { newApp.close(); }
+  }
+  settled = once(events, 'current', { signal: AbortSignal.timeout(1000) });
+  finish(0);
+  const [success] = await settled;
+  assert.equal(success.lastInstall.stage, 'reopened');
+  assert.equal(await fs.readFile(receipt, 'utf8'), `${release.version}|reopened|${attempt}`);
+  assert.equal(downloads, 1);
 });
 
 test('preserves candidate HTTPS partial download and manifest identity with injected transport', async t => {

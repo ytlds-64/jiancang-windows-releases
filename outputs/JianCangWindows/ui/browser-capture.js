@@ -252,9 +252,10 @@ window.createJianCangBrowserCapture = function createBrowserCapture({ bridge, ge
     status();
   }
 
-  async function open() {
+  async function open({ showHistory = false } = {}) {
     if (dialog.open) return;
     dialog.showModal();
+    if (showHistory) history.open = true;
     void refreshHistory();
     const fallback = getDefaultTarget();
     const result = await run(() => bridge.browserCaptureStatus());

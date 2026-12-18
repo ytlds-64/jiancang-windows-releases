@@ -5,11 +5,35 @@ const { constants, createWriteStream } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { execFile } = require('node:child_process');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
+const { promisify } = require('node:util');
 
 const verifiedPaths = new Map();
 const maxVerifiedPaths = 256;
+const run = promisify(execFile);
+
+async function localFileAvailability(files, signal) {
+  if (process.platform !== 'win32') return files.map(() => true);
+  const windows = process.env.SystemRoot;
+  if (!windows || !path.isAbsolute(windows)) return files.map(() => false);
+  // Cloud Files can report the full logical size before downloading anything.
+  // Check offline/recall flags without opening a data handle. Pass filenames as
+  // encoded JSON on stdin, so filenames stay outside the PowerShell program.
+  const shell = path.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = '$json=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine())); ' +
+    'foreach ($file in (ConvertFrom-Json -InputObject $json)) { ' +
+    'try { if (([int][IO.File]::GetAttributes($file) -band 0x441000) -eq 0) { "1" } else { "0" } } catch { "0" } }';
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  const task = run(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    { signal, timeout: 3000, windowsHide: true, maxBuffer: 4096 });
+  task.child.stdin?.on('error', () => {});
+  task.child.stdin?.end(Buffer.from(JSON.stringify(files), 'utf8').toString('base64') + '\n');
+  const { stdout } = await task;
+  const flags = stdout.trim().split(/\r?\n/);
+  return files.map((_, index) => flags.length === files.length && flags[index] === '1');
+}
 
 function isWithin(root, candidate) {
   const relative = path.relative(root, candidate);
@@ -70,25 +94,41 @@ async function readStablePrefix(handle, byteCount, byteLimit, signal) {
   return fileStamp(before) === fileStamp(await handle.stat({ bigint: true })) ? bytes : null;
 }
 
-async function verifyHandle(handle, asset, file, signal) {
-  const before = fileStamp(await handle.stat({ bigint: true }));
-  const key = `${asset.id}:${file}`;
-  if (verifiedPaths.get(key) === before) return;
-
+async function hashStableHandle(handle, byteCount, before, signal) {
   const digest = createHash('sha256');
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const buffer = Buffer.allocUnsafe(Math.min(byteCount, 1024 * 1024));
   let position = 0;
-  while (position < asset.byteCount) {
+  while (position < byteCount) {
     signal?.throwIfAborted();
-    const length = Math.min(buffer.length, asset.byteCount - position);
+    const length = Math.min(buffer.length, byteCount - position);
     const { bytesRead } = await handle.read(buffer, 0, length, position);
     if (bytesRead === 0) throw new Error('原件尚未完整同步。');
     digest.update(buffer.subarray(0, bytesRead));
     position += bytesRead;
   }
-  if (digest.digest('hex') !== asset.id || before !== fileStamp(await handle.stat({ bigint: true }))) {
+  if (before !== fileStamp(await handle.stat({ bigint: true }))) {
     throw new Error('原件校验失败。');
   }
+  return digest.digest('hex');
+}
+
+async function hashOriginalCandidate(root, file, byteCount, signal) {
+  const handle = await openOriginal(root, file, byteCount);
+  try {
+    const before = fileStamp(await handle.stat({ bigint: true }));
+    const digest = await hashStableHandle(handle, byteCount, before, signal);
+    const current = await fs.lstat(file, { bigint: true });
+    if (!current.isFile() || current.isSymbolicLink() || before !== fileStamp(current) ||
+        path.relative(file, await fs.realpath(file)) !== '') throw new Error('原件路径已变化，请刷新素材库。');
+    return digest;
+  } finally { await handle.close(); }
+}
+
+async function verifyHandle(handle, asset, file, signal) {
+  const before = fileStamp(await handle.stat({ bigint: true }));
+  const key = `${asset.id}:${file}`;
+  if (verifiedPaths.get(key) === before) return;
+  if (await hashStableHandle(handle, asset.byteCount, before, signal) !== asset.id) throw new Error('原件校验失败。');
   if (verifiedPaths.size >= maxVerifiedPaths) verifiedPaths.delete(verifiedPaths.keys().next().value);
   verifiedPaths.set(key, before);
 }
@@ -266,4 +306,4 @@ function exportFilename(name, extension) {
 }
 
 module.exports = { isWithin, openContainedFile, openOriginal, openVerifiedOriginal, readStableBytes, readStablePrefix, exportVerified, exportReadOnly, exportCapturedFrame, validateExportTarget,
-  withVerifiedThumbnailFile, withReadOnlyThumbnailFile, parseByteRange, exportFilename };
+  withVerifiedThumbnailFile, withReadOnlyThumbnailFile, parseByteRange, exportFilename, hashOriginalCandidate, localFileAvailability };

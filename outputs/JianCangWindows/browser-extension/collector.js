@@ -15,6 +15,7 @@
   const articleSelector = 'article, [role="article"]';
   const minimumSlideSide = 150;
   const batchImageLimit = 40;
+  const batchDraftLimit = 80;
   let collector;
   let automatic = false;
   let modeAnnounced = false;
@@ -29,6 +30,7 @@
   let warming;
   let destinationsVersion = 0;
   let pointerDrag;
+  let localBatchDraft = [];
 
   function contextActive() {
     if (chrome.runtime?.id) return true;
@@ -242,7 +244,7 @@
           /\/douyinDefault\.[^/]+$/i.test(URL.parse(url)?.pathname ?? '') || getComputedStyle(image).filter.includes('blur(')))) continue;
       if (images.length === batchImageLimit) return { images, truncated: true };
       seen.add(url);
-      images.push({ url, sourceLink: captureLinkForImage(image), name: (image.alt || '').trim().slice(0, 140),
+      images.push({ url, pageURL: location.href, sourceLink: captureLinkForImage(image), name: (image.alt || '').trim().slice(0, 140),
         width: image.naturalWidth, height: image.naturalHeight });
     }
     return { images, truncated: false };
@@ -429,6 +431,7 @@
     button:disabled { cursor: default; opacity: .55; }
     button:hover:not(:disabled), .row[aria-pressed="true"] { background: var(--hot); }
     button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .capture-settings { font-size: 13px; }
     .close { width: 30px; height: 30px; padding: 0; border-color: transparent; background: none; font-size: 19px; }
     .fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 7px; }
     .destinations { display: grid; align-content: start; gap: 3px; min-height: 0; max-height: min(42vh, 360px); overflow: auto; padding: 2px; }
@@ -453,6 +456,7 @@
     .enable, .retry-save { color: var(--accent); }
     .batch-panel { display: grid; gap: 7px; padding-block: 7px; border-top: 1px solid var(--line); }
     .batch-toolbar, .batch-actions { display: flex; align-items: center; justify-content: space-between; gap: 7px; flex-wrap: wrap; }
+    .batch-toolbar select { font-size: 13px; }
     .batch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(95px, 1fr)); gap: 6px;
       max-height: min(37vh, 250px); overflow: auto; padding: 2px; }
     .batch-item { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: start; align-items: start;
@@ -607,7 +611,12 @@
     mark.setAttribute('aria-hidden', 'true');
     const close = button('close', '×');
     close.setAttribute('aria-label', '关闭采集面板');
-    head.append(mark, element('strong', '', '见藏采集'), close);
+    const captureSettings = button('capture-settings', '采集记录');
+    captureSettings.hidden = fromDrag;
+    captureSettings.addEventListener('click', event => {
+      if (event.isTrusted) void send('options').catch(error => report(error.message, true));
+    });
+    head.append(mark, element('strong', '', '见藏采集'), captureSettings, close);
     const body = element('div', 'body');
     const well = element('div', 'well');
     const currentLabel = element('span');
@@ -637,7 +646,15 @@
     const batchToolbar = element('div', 'batch-toolbar');
     const batchTitle = element('strong');
     const batchSelectAll = button('batch-all', '全选');
-    batchToolbar.append(batchTitle, batchSelectAll);
+    const batchRescan = button('batch-rescan', '重扫图片');
+    const batchSize = element('select', 'batch-size');
+    batchSize.setAttribute('aria-label', '最小图片尺寸');
+    for (const [value, label] of [['0', '全部尺寸'], ['600', '短边 ≥ 600 px'], ['1080', '高清 · 短边 ≥ 1080 px']]) {
+      const option = element('option', '', label);
+      option.value = value;
+      batchSize.append(option);
+    }
+    batchToolbar.append(batchTitle, batchSize, batchSelectAll, batchRescan);
     const batchGrid = element('div', 'batch-grid');
     const batchSummary = element('p', 'status batch-status');
     batchSummary.setAttribute('role', 'status');
@@ -675,6 +692,7 @@
     let batchRunning = false;
     let batchEntries = null;
     let batchTruncated = false;
+    let batchDraftReady = false;
     let route;
     let routeVersion = 0;
     let collectionsById = new Map();
@@ -836,64 +854,121 @@
       }
     }
 
+    function matchesBatchSize(entry) {
+      return Math.min(entry.image.width, entry.image.height) >= Number(batchSize.value);
+    }
+
+    function saveBatchDraft() {
+      localBatchDraft = batchEntries.filter(entry => entry.state === 'new' && entry.checkbox.checked).map(entry => entry.image);
+      void send('batch-draft', { images: localBatchDraft }).catch(() => {});
+    }
+
     function updateBatch() {
       if (batchEntries === null) return;
-      const available = batchEntries.filter(entry => entry.state === 'new');
+      const available = batchEntries.filter(entry => entry.state === 'new' && matchesBatchSize(entry));
       const selected = available.filter(entry => entry.checkbox.checked).length;
+      const hidden = batchEntries.filter(entry => entry.state === 'new' && entry.checkbox.checked && !matchesBatchSize(entry)).length;
       const saved = batchEntries.filter(entry => entry.state === 'saved').length;
       const failed = batchEntries.filter(entry => entry.state === 'failed').length;
-      const pending = batchEntries.length - available.length - saved - failed;
+      const pending = batchEntries.filter(entry => entry.state === 'pending').length;
       for (const entry of batchEntries) {
+        entry.card.hidden = entry.state === 'new' && !matchesBatchSize(entry);
         entry.checkbox.disabled = busy || entry.state !== 'new';
         entry.detail.textContent = entry.message || `${entry.image.width} × ${entry.image.height}`;
         entry.detail.toggleAttribute('data-error', entry.state === 'failed');
       }
+      const visible = batchEntries.filter(entry => !entry.card.hidden).length;
+      batchTitle.textContent = `图片 · ${visible} / ${batchEntries.length}`;
       batchSelectAll.textContent = available.length && selected === available.length ? '取消全选' : '全选';
-      batchSelectAll.disabled = busy || !available.length;
+      batchSelectAll.disabled = busy || !batchDraftReady || !available.length;
+      batchRescan.disabled = busy || !batchDraftReady;
+      batchSize.disabled = busy || !batchDraftReady;
       batchSave.textContent = selected ? `保存 ${selected} 张图片` : '保存所选图片';
-      batchSave.disabled = busy || !loaded || !selected || !currentLibrary();
+      batchSave.disabled = busy || !batchDraftReady || !loaded || !selected || !currentLibrary();
       batchRetry.hidden = !failed;
       batchRetry.disabled = busy || !loaded;
       const destination = usesRules() ? '按采集规则分别归档' : collectionName(chosenId);
-      batchSummary.textContent = (saved || failed || pending) ?
-        `已保存 ${saved} 张 · 失败 ${failed} 张${pending ? ` · 处理中 ${pending} 张` : ''}` : batchEntries.length ?
-          `保存到${usesRules() ? ' ' : ' · '}${destination}${batchTruncated ? ` · 显示前 ${batchImageLimit} 张` : ''}` :
-          '未发现当前范围内已加载的图片。可先翻到需要的图片。';
+      const counts = [saved && `已保存 ${saved} 张`, failed && `失败 ${failed} 张`, pending && `处理中 ${pending} 张`].filter(Boolean);
+      if (hidden) counts.push(`${hidden} 张已勾选但被筛选隐藏`);
+      if (batchTruncated) counts.push('可滚动或翻页后重扫');
+      if (!batchEntries.length) counts.push('暂未发现已加载的图片。翻到需要的图片后可重扫。');
+      else if (!visible) counts.push('没有符合尺寸的图片。');
+      else if (!saved && !failed && !pending) counts.unshift(
+        usesRules() ? destination : `保存到「${destination}」`);
+      batchSummary.textContent = counts.join(' · ');
     }
 
-    function openBatch() {
-      const { images, truncated } = collectBatchImages(anchor);
-      batchTruncated = truncated;
-      batchTitle.textContent = `${social || douyin || xiaohongshu ? '当前帖子' : '当前网页'} · ${images.length} 张图片`;
-      batchEntries = images.map((image, index) => {
-        const card = element('label', 'batch-item');
-        const checkbox = element('input');
-        const name = image.name || `图片 ${index + 1}`;
-        checkbox.type = 'checkbox';
-        checkbox.setAttribute('aria-label', name);
-        checkbox.addEventListener('change', updateBatch);
-        const thumbnail = element('img');
-        thumbnail.alt = '';
-        thumbnail.decoding = 'async';
-        thumbnail.loading = 'lazy';
-        thumbnail.src = image.url;
-        thumbnail.draggable = false;
-        const detail = element('span');
-        card.append(checkbox, thumbnail, detail);
-        return { card, checkbox, detail, image, state: 'new' };
+    function newBatchEntry(image, index, checked = false) {
+      const card = element('label', 'batch-item');
+      const checkbox = element('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = checked;
+      checkbox.setAttribute('aria-label', image.name || `图片 ${index + 1}`);
+      checkbox.addEventListener('change', event => {
+        if (!event.isTrusted) return;
+        saveBatchDraft();
+        updateBatch();
       });
+      const thumbnail = element('img');
+      thumbnail.alt = '';
+      thumbnail.decoding = 'async';
+      thumbnail.loading = 'lazy';
+      thumbnail.src = image.url;
+      thumbnail.draggable = false;
+      const detail = element('span');
+      card.append(checkbox, thumbnail, detail);
+      return { card, checkbox, detail, image, state: 'new' };
+    }
+
+    function rescanBatch(fromCurrentPage = true) {
+      const { images, truncated } = collectBatchImages(fromCurrentPage ? undefined : anchor);
+      // Keep picks and save results, and replace unchecked results with the current scan.
+      const previous = new Map(batchEntries.map(entry => [entry.image.url, entry]));
+      const rows = new Map(batchEntries.filter(entry => entry.checkbox.checked || entry.state !== 'new')
+        .map(entry => [entry.image.url, entry]));
+      const gridTop = batchGrid.scrollTop;
+      for (const image of images) {
+        if (rows.size >= batchDraftLimit) break;
+        if (!rows.has(image.url)) rows.set(image.url, previous.get(image.url) || newBatchEntry(image, rows.size));
+      }
+      batchTruncated = truncated || rows.size >= batchDraftLimit;
+      batchEntries = [...rows.values()];
       batchGrid.replaceChildren(...batchEntries.map(entry => entry.card));
+      batchGrid.scrollTop = gridTop;
+      updateBatch();
+    }
+
+    async function openBatch() {
+      batchEntries = [];
+      rescanBatch(false);
+      const previous = await send('batch-draft').catch(() => ({ images: [] }));
+      if (!host.isConnected) return;
+      const remote = new Map(previous.images.map(image => [image.url, image]));
+      for (const image of localBatchDraft) remote.set(image.url, image);
+      const rows = new Map(batchEntries.map(entry => [entry.image.url, entry]));
+      const selected = [];
+      for (const image of [...remote.values()].slice(0, batchDraftLimit)) {
+        const entry = rows.get(image.url) ?? newBatchEntry(image, selected.length);
+        entry.checkbox.checked = true;
+        selected.push(entry);
+        rows.delete(image.url);
+      }
+      batchEntries = [...selected, ...rows.values()].slice(0, batchDraftLimit);
+      batchGrid.replaceChildren(...batchEntries.map(entry => entry.card));
+      batchDraftReady = true;
       updateBatch();
     }
 
     async function submitBatch(retrying) {
       if (busy || !loaded || !currentLibrary()) return;
-      const entries = batchEntries.filter(entry => retrying ? entry.state === 'failed' : entry.state === 'new' && entry.checkbox.checked);
+      const entries = batchEntries.filter(entry => retrying ? entry.state === 'failed' :
+        entry.state === 'new' && entry.checkbox.checked && matchesBatchSize(entry));
       if (!entries.length) return;
       busy = batchRunning = true;
       const destination = captureTarget();
       for (const entry of entries) {
-        entry.payload ??= { url: entry.image.url, sourceLink: entry.image.sourceLink, target: destination, requestId: requestId() };
+        entry.payload ??= { url: entry.image.url, pageURL: entry.image.pageURL, sourceLink: entry.image.sourceLink,
+          name: entry.image.name, target: destination, requestId: requestId() };
         entry.state = 'pending';
         entry.message = '等待保存';
       }
@@ -922,6 +997,7 @@
         if (confirmed) void send('batch-tone', { requestId: confirmed.payload.requestId }).catch(() => {});
       } finally {
         busy = batchRunning = false;
+        saveBatchDraft();
         setInteractive(Boolean(currentLibrary()) && loaded);
       }
     }
@@ -1020,15 +1096,19 @@
       batchPanel.hidden = !batchPanel.hidden;
       batchToggle.textContent = batchPanel.hidden ? '批量采集图片' : '收起图片';
       batchToggle.setAttribute('aria-expanded', String(!batchPanel.hidden));
-      if (!batchPanel.hidden && (batchEntries === null || !batchEntries.length)) openBatch();
+      if (!batchPanel.hidden && batchEntries === null) void openBatch();
+      else if (!batchPanel.hidden && batchDraftReady) rescanBatch();
     });
     batchSelectAll.addEventListener('click', event => {
-      if (!event.isTrusted || busy) return;
-      const available = batchEntries.filter(entry => entry.state === 'new');
+      if (!event.isTrusted || busy || !batchDraftReady) return;
+      const available = batchEntries.filter(entry => entry.state === 'new' && matchesBatchSize(entry));
       const check = available.some(entry => !entry.checkbox.checked);
       for (const entry of available) entry.checkbox.checked = check;
+      saveBatchDraft();
       updateBatch();
     });
+    batchSize.addEventListener('change', event => { if (event.isTrusted) updateBatch(); });
+    batchRescan.addEventListener('click', event => { if (event.isTrusted && !busy && batchDraftReady) rescanBatch(); });
     batchSave.addEventListener('click', event => { if (event.isTrusted) void submitBatch(false); });
     batchRetry.addEventListener('click', event => { if (event.isTrusted) void submitBatch(true); });
     retry.addEventListener('click', event => { if (event.isTrusted && !busy) void load(true); });

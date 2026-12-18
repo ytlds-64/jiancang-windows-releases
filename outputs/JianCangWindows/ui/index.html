@@ -16,6 +16,7 @@
     <link rel="stylesheet" href="./project-boards.css">
     <link rel="stylesheet" href="./picking-shortlists.css">
     <link rel="stylesheet" href="./asset-suggestions.css">
+    <link rel="stylesheet" href="./background-tasks.css">
     <link rel="stylesheet" href="./library-diagnostics.css">
     <link rel="stylesheet" href="./smart-tools.css">
     <link rel="stylesheet" href="./asset-list.css">
@@ -46,6 +47,7 @@
     <script src="./project-boards.js" defer></script>
     <script src="./picking-shortlists.js" defer></script>
     <script src="./asset-suggestions.js" defer></script>
+    <script src="./background-tasks.js" defer></script>
     <script src="./natural-image-search.js" defer></script>
     <script src="./library-diagnostics.js" defer></script>
     <script src="./smart-collections.js" defer></script>
@@ -64,12 +66,15 @@
     <script src="./cloud-originals.js" defer></script>
     <script src="./sync-conflicts.js" defer></script>
     <script src="./pdf-preview.js" defer></script>
+    <script src="./pdf-text-index.js" defer></script>
     <script src="./text-preview.js" defer></script>
     <script src="./collection-order.js" defer></script>
     <script src="./catalog-edit-preview.js" defer></script>
     <script src="./collection-finder.js" defer></script>
     <script src="./asset-search.js" defer></script>
     <script src="./windows-update.js" defer></script>
+    <link rel="stylesheet" href="./a2.css">
+    <script src="./a2.js" defer></script>
     <script src="./asset-context-menu.js" defer></script>
     <script src="./renderer.js" defer></script>
   </head>
@@ -99,6 +104,7 @@
               <button type="button" data-search-field="source" aria-pressed="false">来源网址</button>
               <button type="button" data-search-field="site" aria-pressed="false">来源网站</button>
               <button type="button" data-search-field="ocr" aria-pressed="false">图片文字</button>
+              <button type="button" data-search-field="pdf" aria-pressed="false">PDF 正文</button>
             </div>
             <p class="search-syntax-hint">用 <kbd>"海边 日落"</kbd> 匹配短语，用 <kbd>-草稿</kbd> 排除词。</p>
           </section>
@@ -160,7 +166,7 @@
       <aside class="sidebar" id="library-sidebar" aria-label="素材库导航">
         <div class="sidebar-scroll">
           <div class="library-heading">
-            <h2>素材库</h2>
+            <h2>素材库</h2><button type="button" class="icon-button" id="a2-hide-left" aria-label="收起素材库" title="收起素材库" data-icon="leftRail"></button>
             <button id="manage-libraries-button" type="button" class="icon-button" aria-label="管理素材库" title="管理素材库（Ctrl+L）" data-icon="more"></button>
           </div>
           <nav id="saved-libraries" class="saved-libraries" aria-label="已添加的素材库"></nav>
@@ -190,7 +196,7 @@
       <main class="browser" id="browser" aria-labelledby="gallery-title">
         <header class="gallery-toolbar">
           <div class="gallery-location">
-            <div class="gallery-history" role="group" aria-label="浏览历史">
+            <button type="button" class="icon-button a2-show-left" title="显示素材库" aria-label="显示素材库" data-icon="leftRail"></button><div class="gallery-history" role="group" aria-label="浏览历史">
               <button id="browse-back" type="button" class="icon-button" aria-label="浏览后退" title="浏览后退（Alt+←）" aria-keyshortcuts="Alt+ArrowLeft" data-icon="chevronLeft" disabled></button>
               <button id="browse-forward" type="button" class="icon-button" aria-label="浏览前进" title="浏览前进（Alt+→）" aria-keyshortcuts="Alt+ArrowRight" data-icon="chevronRight" disabled></button>
             </div>
@@ -204,7 +210,9 @@
             <button id="retry-local-trash" type="button" class="outline-button" hidden>继续清理</button>
             <button id="empty-local-trash" type="button" class="outline-button is-local-action" hidden>清空回收站</button>
             <button id="clear-selection-stash" type="button" class="outline-button" hidden>清空暂存</button>
-            <select id="kind-filter" aria-label="文件类型">
+            <button type="button" class="tool-button" id="a2-view" popovertarget="a2-display" aria-label="视图" aria-expanded="false"><span data-icon="adjust"></span>视图<span data-icon="chevronDown"></span></button>
+            <div id="a2-display" popover="auto" aria-label="视图与筛选">
+              <select id="kind-filter" aria-label="文件类型">
               <option value="all">所有类型</option>
               <option value="image">图片</option>
               <option value="video">视频</option>
@@ -213,7 +221,7 @@
               <option value="document">文件</option>
               <option value="link">链接</option>
             </select>
-            <select id="sort-select" aria-label="排序方式">
+            <div class="a2-row"><span>排序</span><select id="sort-select" aria-label="排序方式">
               <option value="recent">最近添加</option>
               <option value="name">按名称</option>
               <option value="format">按格式</option>
@@ -222,21 +230,23 @@
               <option value="size">按大小</option>
               <option value="date" hidden>按添加日期</option>
             </select>
-            <span id="advanced-filter-slot"></span>
+            </div><div class="a2-filter-tools"><span id="advanced-filter-slot"></span>
             <span id="visual-filter-slot"></span>
-            <span class="options-divider" aria-hidden="true"></span>
+            </div><div class="a2-row"><span>布局</span>
             <label class="layout-control"><span data-icon="layout" aria-hidden="true"></span>
               <select id="layout-select" aria-label="浏览布局">
                 <option value="masonry">瀑布流</option>
                 <option value="rows">等高</option>
                 <option value="list">列表</option>
+                <option value="default" id="gallery-use-default" hidden>恢复默认显示</option>
               </select>
             </label>
-            <label class="thumbnail-control" title="调节缩略图大小">
+            </div><div class="a2-row"><span>缩略图</span><label class="thumbnail-control" title="调节缩略图大小">
               <span data-icon="image" aria-hidden="true"></span>
               <input id="thumbnail-size" type="range" min="108" max="310" step="2" value="170" aria-label="缩略图大小">
             </label>
-            <button id="toggle-captions" type="button" class="icon-button" aria-label="显示素材名称" aria-pressed="true" title="显示素材名称" data-icon="captions"></button>
+            </div><button id="toggle-captions" type="button" class="icon-button" aria-label="显示素材名称" aria-pressed="true" title="显示素材名称" data-icon="captions"></button>
+            </div><span class="options-divider" aria-hidden="true"></span>
           </div>
         </header>
         <div class="gallery-scroll" id="gallery-scroll">
@@ -257,9 +267,9 @@
               aria-label="见藏菜单" aria-controls="app-menu" aria-expanded="false">
               <img src="./icon.png" alt="" width="27" height="27"><span>见藏</span><span class="brand-chevron" data-icon="chevronDown" aria-hidden="true"></span>
             </button>
-            <div class="viewer-heading">
+            <div class="viewer-heading"><button class="icon-button a2-show-left" type="button" data-icon="leftRail" title="显示素材库" aria-label="显示素材库"></button>
               <button id="viewer-close" type="button" class="icon-button" aria-label="返回素材列表" title="返回素材列表（空格或 Esc）" data-icon="back"></button>
-              <span id="viewer-position" role="status"></span>
+              <strong id="a2-viewer-name"></strong><span id="viewer-position" role="status"></span>
             </div>
             <div id="viewer-zoom-controls" class="viewer-zoom-controls">
               <button id="viewer-fit" type="button" class="viewer-text-button" aria-pressed="true">适应窗口</button>
@@ -268,13 +278,16 @@
               <span id="viewer-zoom-value" class="viewer-zoom-value"></span>
             </div>
             <div class="viewer-tools">
+              <button id="a2-film-toggle" type="button" class="icon-button" aria-label="胶片条" aria-controls="a2-film" aria-pressed="true" title="胶片条（T）" data-icon="film"></button>
+              <button id="a2-more" type="button" class="icon-button" aria-label="更多预览操作" popovertarget="a2-viewer-actions" title="更多预览操作" data-icon="more"></button>
+              <div id="a2-viewer-actions" popover="auto" aria-label="更多预览操作">
               <button id="viewer-export" type="button" class="icon-button" aria-label="导出原件" title="导出原件" data-icon="export"></button>
               <button id="viewer-image-tools" type="button" class="icon-button" aria-label="图片工具" title="图片工具" data-icon="edit" hidden></button>
               <button id="viewer-video-trim" type="button" class="icon-button" aria-label="裁剪视频" title="裁剪视频" data-icon="trim" hidden></button>
               <button id="viewer-quick-favorite" type="button" class="icon-button quick-favorite" aria-label="收藏" aria-pressed="false" title="加入收藏" data-icon="star" hidden></button>
               <button id="viewer-reveal" type="button" class="icon-button" aria-label="在资源管理器中定位" title="在资源管理器中定位" data-icon="external"></button>
               <button id="viewer-local-trash" type="button" class="icon-button" aria-label="移到回收站" title="移到回收站" data-icon="trash" hidden></button>
-              <button id="viewer-inspector" type="button" class="icon-button" aria-label="显示详情栏" aria-pressed="true" title="切换详情栏" data-icon="inspector"></button>
+              </div><button id="viewer-inspector" type="button" class="icon-button" aria-label="显示详情栏" aria-pressed="true" title="切换详情栏" data-icon="inspector"></button>
               <button id="viewer-focus" type="button" class="icon-button" aria-label="专注模式" aria-pressed="false" title="专注模式（F）" data-icon="expand"></button>
               <button id="viewer-theme" type="button" class="icon-button" aria-label="切换黑白主题" aria-pressed="false" data-icon="moon"></button>
               <button id="viewer-previous" type="button" class="icon-button" aria-label="上一项" title="上一项（←）" data-icon="chevronLeft"></button>
@@ -284,6 +297,7 @@
           <div id="viewer-viewport" class="viewer-viewport" aria-label="大图画布" tabindex="-1">
             <div id="viewer-media" class="viewer-media"></div>
           </div>
+          <nav id="a2-film" aria-label="胶片条"></nav>
         </section>
       </main>
 
@@ -292,9 +306,52 @@
 
       <footer class="status-bar">
         <span class="status-left"><span class="status-dot" aria-hidden="true"></span><span id="status-text" role="status"></span></span>
-        <div class="status-tools"><button id="sync-status-button" type="button" class="status-button" hidden></button><button type="button" id="warnings-button" class="status-button" hidden></button></div>
+        <div class="status-tools">
+          <button id="background-tasks-button" type="button" class="status-button background-tasks-entry" aria-haspopup="dialog" aria-controls="background-tasks-dialog">后台任务</button>
+          <button id="sync-status-button" type="button" class="status-button" hidden></button>
+          <button id="warnings-button" type="button" class="status-button" hidden></button>
+        </div>
       </footer>
     </div>
+
+    <dialog id="background-tasks-dialog" class="background-tasks-dialog" aria-labelledby="background-tasks-title">
+      <div class="dialog-head">
+        <h2 id="background-tasks-title">后台任务</h2>
+        <button id="background-tasks-close" type="button" class="icon-button" data-icon="close" aria-label="关闭后台任务" autofocus></button>
+      </div>
+      <div class="background-task-groups">
+        <section class="background-task-group" aria-labelledby="background-import-heading">
+          <div class="background-task-row">
+            <div>
+              <h3 id="background-import-heading">素材导入</h3>
+              <p id="background-import-status" class="background-task-status"></p>
+            </div>
+            <button id="background-open-import" type="button" class="outline-button" hidden>打开导入</button>
+          </div>
+          <ul id="background-import-libraries" class="background-import-libraries" hidden></ul>
+        </section>
+        <section class="background-task-group" aria-labelledby="background-ai-heading">
+          <div class="background-task-row">
+            <div>
+              <h3 id="background-ai-heading">AI 整理</h3>
+              <p id="background-ai-status" class="background-task-status"></p>
+            </div>
+            <button id="background-open-ai" type="button" class="outline-button" hidden>查看建议</button>
+          </div>
+        </section>
+        <section class="background-task-group" aria-labelledby="background-capture-heading">
+          <div class="background-task-row">
+            <div>
+              <h3 id="background-capture-heading">浏览器采集</h3>
+              <p id="background-capture-status" class="background-task-status"></p>
+            </div>
+            <button id="background-open-capture" type="button" class="outline-button">查看采集</button>
+          </div>
+          <p id="background-capture-retry" class="background-task-hint" hidden>在见藏采集扩展的「设置 → 采集任务」重试失败项。</p>
+        </section>
+        <p id="background-task-feedback" class="background-task-feedback" role="status" hidden></p>
+      </div>
+    </dialog>
 
     <dialog id="libraries-dialog" class="libraries-dialog" aria-labelledby="libraries-title">
       <div class="dialog-head">
@@ -495,6 +552,9 @@
         <button type="button" class="app-menu-command" data-app-command="local-import-button">
           <span data-icon="tray" aria-hidden="true"></span><span>导入与队列</span><kbd>Ctrl + I</kbd>
         </button>
+        <button type="button" class="app-menu-command" data-app-command="background-tasks-button" aria-haspopup="dialog">
+          <span data-icon="history" aria-hidden="true"></span><span>后台任务</span>
+        </button>
         <button id="open-browser-capture" type="button" class="app-menu-command" aria-haspopup="dialog">
           <span data-icon="link" aria-hidden="true"></span><span>浏览器采集</span>
         </button>
@@ -506,6 +566,9 @@
         </button>
       </div>
       <div class="app-menu-group" role="group" aria-label="显示">
+        <button type="button" class="app-menu-command" data-app-command="picking-shortlists-button"><span data-icon="multiselect"></span><span>选片清单</span></button>
+        <button type="button" class="app-menu-command" data-app-command="local-undo-button"><span data-icon="undo"></span><span>撤销整理</span></button>
+        <button type="button" class="app-menu-command" data-app-command="local-redo-button"><span data-icon="redo"></span><span>重做整理</span></button>
         <button type="button" class="app-menu-command" data-app-command="toggle-inspector" data-app-command-title>
           <span data-icon="inspector" aria-hidden="true"></span><span data-app-command-label>显示详情栏</span>
         </button>
@@ -548,6 +611,7 @@
       </header>
       <div class="windows-update-body">
         <p id="windows-update-status" role="status" hidden></p>
+        <p id="windows-update-last-install" class="muted" hidden></p>
         <p id="windows-update-package-size" hidden></p>
         <progress id="windows-update-progress" aria-label="更新下载进度" hidden></progress>
         <div id="windows-update-transfer" class="app-update-transfer" hidden>

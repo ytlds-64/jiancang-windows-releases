@@ -138,7 +138,7 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     get('local-create-name').focus();
   }
 
-  async function open({ assets, drop, libraryId } = {}) {
+  async function open({ assets, drop, libraryId, showFailures = false } = {}) {
     const libraries = assets ? getCopyLibraries(assets) : getLibraries();
     if (!libraries.length) {
       drop?.release?.();
@@ -154,8 +154,8 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     const preferred = libraryId || context?.id || lastTarget;
     if (libraries.some(item => item.id === preferred)) target.value = preferred;
     fillCollections(target.value, context?.id === target.value ? context.collection : null);
-    if (!importDialog.open) {
-      queueStatus.value = 'all';
+    if (!importDialog.open || showFailures) {
+      queueStatus.value = showFailures ? 'failed' : 'all';
       queueSearch.value = '';
     }
     resetQueue();

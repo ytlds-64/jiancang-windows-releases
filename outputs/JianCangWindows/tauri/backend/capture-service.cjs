@@ -66,6 +66,7 @@ class CaptureService {
   #prepareExtension;
   #pairing;
   #historyRevision = 0;
+  #locateRequest = null;
   #closed = false;
 
   constructor({ profile, library, bundledExtensionDirectory = path.resolve(__dirname, '../../browser-extension'),
@@ -92,6 +93,13 @@ class CaptureService {
       approveConnection: signal => this.#requestApproval(signal),
       importAsset: task => library.importCapture(task),
       onHistoryChanged: () => { this.#historyRevision++; },
+      locateAsset: ({ assetId, target }) => {
+        const entry = library.registry.entries.find(item => item.id === target.targetId && item.libraryId === target.libraryId);
+        const catalog = entry && library.catalogs.get(entry.id);
+        if (!catalog?.assets.has(assetId)) return false;
+        this.#locateRequest = { id: randomUUID(), libraryId: entry.id, assetId, collectionId: target.collectionId };
+        return true;
+      },
     });
   }
 
@@ -146,7 +154,8 @@ class CaptureService {
       case 'browser-capture:extension':
         return { ok: true, directory: await this.#revealExtension() };
       case 'browser-capture:worker-state':
-        return { pairing: this.#pairing ? { id: this.#pairing.id } : null, historyRevision: this.#historyRevision };
+        return { pairing: this.#pairing ? { id: this.#pairing.id } : null, historyRevision: this.#historyRevision,
+          locateRequest: this.#locateRequest, captureTasks: this.#capture.taskSummary() };
       case 'browser-capture:worker-resolve':
         return this.#resolveApproval(first, second);
       default:

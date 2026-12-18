@@ -46,7 +46,7 @@ function updateErrorMessage(error, networkMessage) {
   return error.message;
 }
 
-function createWindowsUpdater({ profile, version, publicKey, installed, defaultSource: configuredDefault, notify, launch, request,
+function createWindowsUpdater({ profile, version, publicKey, installed, defaultSource: configuredDefault, notify, launch, request, reportInstallerExit,
   releaseFormat, normalizeSource = normalizeUpdateSource, cacheName = 'windows-updates', activateDefaultSource = true }) {
   const root = path.join(profile, cacheName);
   const settings = path.join(root, 'channel.json');
@@ -219,14 +219,17 @@ function createWindowsUpdater({ profile, version, publicKey, installed, defaultS
       controller = undefined;
     }
     if (installerExit) {
-      const reopen = async () => {
-        await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
-        if (!closed && phase === 'launching') {
-          bytes = 0;
-          report('available', '安装程序已关闭，可以重试。');
-        }
+      const finishInstall = async code => {
+        if (closed || phase !== 'launching') return;
+        const outcome = await reportInstallerExit?.(code, release).catch(() => null);
+        if (outcome?.keepInstaller && location.partial) {
+          await fs.rename(archive, location.partial).catch(() => {});
+          bytes = await retainedBytes(location.partial, release.bytes);
+        } else bytes = 0;
+        if (!bytes) await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+        if (!closed) report(outcome?.phase ?? 'available', outcome?.message ?? '安装程序已关闭，可以重试。');
       };
-      void installerExit.then(reopen, reopen);
+      void installerExit.then(finishInstall, () => finishInstall(null));
     }
     return failure ? report(...failure) : status();
   }

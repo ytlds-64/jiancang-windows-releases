@@ -1,0 +1,20 @@
+.background-tasks-entry { color: var(--active-ink); white-space: nowrap; }
+.background-tasks-entry[data-failures="true"] { color: var(--warning-ink); font-weight: 650; }
+.background-tasks-dialog { width: min(600px, calc(100vw - 32px)); }
+.background-tasks-dialog[open] { display: flex; flex-direction: column; }
+.background-tasks-dialog > .dialog-head { flex: none; }
+.background-task-groups { overflow: auto; overscroll-behavior: contain; }
+.background-task-group { padding: 13px 16px; }
+.background-task-group + .background-task-group { border-top: 1px solid var(--line); }
+.background-task-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; }
+.background-task-row > div { min-width: 0; flex: 1 1 165px; }
+.background-task-row h3 { margin: 0; font-size: 14px; font-weight: 670; }
+.background-task-status, .background-task-hint { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.background-task-status[data-failures="true"], .background-task-hint { color: var(--warning-ink); }
+.background-import-libraries { list-style: none; margin: 10px 0 0; padding: 1px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.background-import-libraries > li { padding: 8px 0; }
+.background-import-libraries > li + li { border-top: 1px solid var(--line); }
+.background-task-library { display: block; overflow-wrap: anywhere; font-weight: 630; }
+.background-task-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.background-task-actions .outline-button, .background-task-row > .outline-button { min-height: 30px; padding: 3px 8px; font-size: 12px; }
+.background-task-feedback { margin: 0 16px 13px; padding: 8px 10px; border-radius: var(--radius); background: var(--accent-tint); color: var(--active-ink); font-size: 12px; }

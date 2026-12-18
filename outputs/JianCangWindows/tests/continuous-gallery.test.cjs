@@ -12,10 +12,20 @@ const asset = (id, height = 100, importing = false) => ({ id, width: 100, height
 function fixture(assets, { layout = 'masonry', viewportHeight = 120 } = {}) {
   const document = { activeElement: null };
   const window = {};
-  runInNewContext(script, { window, document, ResizeObserver: class { observe() {} }, matchMedia: () => ({ matches: true }) });
-  const scroller = { scrollTop: 0, clientTop: 0, clientHeight: viewportHeight, dataset: {}, addEventListener() {},
+  const frames = [];
+  const timeouts = new Map();
+  const events = new Map();
+  let timeoutId = 0;
+  runInNewContext(script, { window, document, ResizeObserver: class { observe() {} },
+    matchMedia: () => ({ matches: true }), requestAnimationFrame: fn => frames.push(fn),
+    setTimeout: fn => { timeouts.set(++timeoutId, fn); return timeoutId; },
+    clearTimeout: id => timeouts.delete(id),
+  });
+  const scroller = { scrollTop: 0, clientTop: 0, clientHeight: viewportHeight, dataset: {},
+    addEventListener: (name, listener) => events.set(name, listener),
     style: { setProperty() {} }, getBoundingClientRect: () => ({ top: 0 }) };
-  const gallery = { clientWidth: 324, style: {}, classList: { toggle() {} }, insertBefore() {},
+  // Three 100px cards with the two 7px gutters used by the desktop gallery.
+  const gallery = { clientWidth: 314, style: {}, classList: { toggle() {} }, insertBefore() {},
     getBoundingClientRect: () => ({ top: -scroller.scrollTop }) };
   const view = window.createContinuousGallery({ gallery, scroller, cardKey: item => item.id, updateCard() {},
     makeCard(item) {
@@ -23,7 +33,11 @@ function fixture(assets, { layout = 'masonry', viewportHeight = 120 } = {}) {
         focus() { document.activeElement = this; } };
     } });
   view.render(assets, { layout, tileSize: 100, captions: false });
-  return { view, scroller, document };
+  return { view, scroller, document, gallery, timeouts,
+    scroll(top) { scroller.scrollTop = top; events.get('scroll')(); },
+    frame() { frames.splice(0).forEach(fn => fn()); },
+    settle() { for (const fn of timeouts.values()) fn(); timeouts.clear(); },
+  };
 }
 
 test('masonry arrow keys move to visually aligned tiles in adjacent columns', () => {
@@ -39,7 +53,7 @@ test('masonry arrow keys move to visually aligned tiles in adjacent columns', ()
   assert.equal(view.neighbor('a', 'ArrowRight'), 'f');
   assert.equal(view.neighbor('e', 'ArrowRight'), null);
 
-  const tied = fixture([asset('a', 200), asset('b', 94), asset('c', 200), asset('d', 94)]).view;
+  const tied = fixture([asset('a', 195), asset('b', 94), asset('c', 195), asset('d', 94)]).view;
   assert.equal(tied.neighbor('a', 'ArrowRight'), 'b');
 });
 
@@ -67,4 +81,38 @@ test('masonry can navigate to a card outside the virtualized viewport', () => {
   assert.equal(focused?.dataset.assetId, 'f');
   assert.equal(document.activeElement, focused);
   assert.ok(scroller.scrollTop > 0);
+});
+
+test('toggling a panel preserves the visible row and reflows immediately with reduced motion', () => {
+  const { view, scroller, gallery } = fixture(Array.from({ length: 800 }, (_, i) => asset(String(i))));
+  scroller.scrollTop = 20 * 107 + 14;
+  const anchor = view.bookmark();
+  assert.equal(anchor.id, '60');
+  view.resizePanels(() => { gallery.clientWidth = 421; });
+  assert.equal(scroller.scrollTop, 15 * 107 + 14);
+  assert.equal(view.bookmark().id, anchor.id);
+  view.resizePanels(() => { gallery.clientWidth = 314; });
+  assert.equal(scroller.scrollTop, anchor.top);
+  assert.equal(view.bookmark().id, anchor.id);
+});
+
+test('800-item gallery coalesces discovered dimensions until scrolling settles and preserves its anchor', () => {
+  const input = Array.from({ length: 800 }, (_, i) => ({ id: String(i) }));
+  const harness = fixture(input);
+  const { view, gallery, timeouts } = harness;
+  const originalHeight = gallery.style.height;
+  for (let frame = 0; frame < 20; frame++) {
+    for (let item = 0; item < 4; item++) view.setRatio(String(frame * 4 + item), 1.7);
+    harness.scroll(frame * 70);
+    harness.frame();
+    assert.equal(gallery.style.height, originalHeight);
+    assert.equal(timeouts.size, 1);
+    assert.ok(view.renderedCards().length < 60);
+  }
+  const anchor = view.bookmark();
+  assert.ok(anchor.id);
+  harness.settle();
+  harness.frame();
+  assert.notEqual(gallery.style.height, originalHeight);
+  assert.equal(view.bookmark().id, anchor.id);
 });

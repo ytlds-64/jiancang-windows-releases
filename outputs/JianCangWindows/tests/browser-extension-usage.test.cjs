@@ -19,19 +19,22 @@ const target = (index, collectionId) => ({ targetId: libraries[index].targetId, 
 
 async function worker(storage, receiptFor, {
   pageURL = 'https://example.invalid/album', browserReadsImages = false,
-  executeScript = async () => [], fetchImage, hasPermission, targetOffline = false,
+  executeScript = async () => [], fetchImage, hasPermission, targetOffline = false, session = {},
 } = {}) {
   const script = await fs.readFile(extension, 'utf8');
   const event = { addListener() {} };
   const sender = { id: 'test-extension', url: pageURL, tab: { id: 5 }, frameId: 0 };
   let listener;
+  const area = store => ({
+    get: async key => ({ [key]: structuredClone(store[key]) }),
+    set: async values => Object.assign(store, structuredClone(values)),
+    remove: async key => { delete store[key]; },
+  });
   const chrome = {
     runtime: { id: sender.id, getURL: name => `chrome-extension://${sender.id}/${name}`,
       onInstalled: event, onStartup: event, onMessage: { addListener(fn) { listener = fn; } } },
-    storage: { local: {
-      get: async key => ({ [key]: structuredClone(storage[key]) }),
-      set: async values => Object.assign(storage, structuredClone(values)),
-    } },
+    storage: { local: area(storage), session: area(session) },
+    tabs: { onRemoved: event },
     permissions: { onAdded: event, onRemoved: event, contains: async rule => hasPermission?.(rule) ?? false },
     alarms: { onAlarm: event, get: async () => ({}) },
     action: { onClicked: event, setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} }, contextMenus: { onClicked: event },
@@ -51,7 +54,7 @@ async function worker(storage, receiptFor, {
       return receiptFor(operation, payload, response);
     } });
   return (action, params = {}) => new Promise(resolve => {
-    const options = action.startsWith('pending-capture');
+    const options = action.startsWith('pending-capture') || action.startsWith('capture-');
     const origin = options ? { ...sender, url: chrome.runtime.getURL('options.html') } : sender;
     assert.equal(listener({ type: 'jiancang:' + (options ? '' : 'collector-') + action, ...params }, origin, resolve), true);
   });
@@ -186,4 +189,87 @@ test('browser collector records only completed captures with exact confirmed des
   assert.deepEqual(collectionIDs(ranked.libraries[0]), ['favorite', 'parent', 'recent', 'untouched']);
   assert.deepEqual(storage.captureDestinationUsage.receipts, [waiting]);
   assert.equal(storage.captureDestinationUsage.destinations[0][1][0], 1);
+});
+
+
+test('retargeting an offline item checks its receipt before saving and adds it to recent captures', async () => {
+  const storage = { captureToken: 'a'.repeat(43) };
+  const id = randomUUID();
+  const first = await worker(storage, () => { throw new TypeError('offline'); });
+  assert.equal((await image(first, target(0, 'recent'), id)).waiting, true);
+  assert.equal((await first('capture-history')).records.length, 0);
+
+  const calls = [];
+  const next = await worker(storage, (operation, payload, reply) => {
+    calls.push({ operation, ...payload });
+    if (operation === 'capture-status') return reply({ ok: false }, 404);
+    if (operation === 'capture') return reply({ ok: true, assetId: payload.requestId,
+      target: payload.target, destination: '摄影 / 选片' });
+    return reply({ ok: true });
+  });
+  const moved = await next('pending-capture-retry', { id, target: target(1, 'favorite') });
+  assert.equal(moved.entries.length, 0);
+  assert.deepEqual(calls.map(({ operation, requestId }) => [operation, requestId]), [['capture-status', id], ['capture', id]]);
+  assert.deepEqual(calls[1].target, target(1, 'favorite'));
+  const { records: [record] } = await next('capture-history');
+  assert.equal(record.destination, '摄影 / 选片');
+  assert.equal(record.canLocate, true);
+  assert.equal((await next('capture-locate', { id })).ok, true);
+  assert.deepEqual(calls[2], { operation: 'locate', requestId: id });
+  storage.captureToken = 'b'.repeat(43);
+  assert.equal((await next('capture-history')).records[0].canLocate, false);
+  assert.equal((await next('capture-locate', { id })).ok, false);
+  assert.equal(calls.length, 3);
+});
+
+test('selected batch images can be restored on another page of the same site and keep their original source', async () => {
+  const storage = { captureToken: 'a'.repeat(43) };
+  const session = {};
+  const first = await worker(storage, () => assert.fail('drafts do not trigger captures'), { session });
+  const pageURL = 'https://example.invalid/album?photo=1';
+  const url = 'https://example.invalid/photo.jpg';
+  await first('batch-draft', { images: [{ url, pageURL, width: 2000, height: 1600 },
+    { url: 'blob:https://example.invalid/photo', width: 512, height: 512 }] });
+  const second = await worker(storage, (operation, payload, reply) => {
+    assert.equal(operation, 'capture');
+    assert.equal(payload.pageURL, pageURL);
+    return reply({ ok: true, assetId: payload.requestId, target: payload.target });
+  }, { session, pageURL: 'https://example.invalid/album?photo=2' });
+  const restored = await second('batch-draft');
+  assert.equal(restored.images.length, 1);
+  assert.equal(restored.images[0].pageURL, pageURL);
+  assert.equal((await second('image', { ...restored.images[0], target: target(0, null), batch: true })).ok, true);
+  const anotherSite = await worker(storage, () => assert.fail('drafts do not trigger captures'), { session, pageURL: 'https://example.com/' });
+  assert.equal((await anotherSite('batch-draft')).images.length, 0);
+});
+
+test('failed-only retry preserves waiting items and labels the work in flight', async () => {
+  const storage = { captureToken: 'a'.repeat(43) };
+  const waiting = randomUUID();
+  const failed = randomUUID();
+  const selected = target(0, 'recent');
+  const started = Promise.withResolvers();
+  const complete = Promise.withResolvers();
+  let recovering = false;
+  const handled = [];
+  const save = await worker(storage, async (operation, payload, reply) => {
+    if (!recovering && payload.requestId === waiting) throw new TypeError('offline');
+    if (!recovering || operation === 'capture-status') return reply({ ok: false, message: '读取失败' }, 422);
+    handled.push(payload.requestId);
+    started.resolve();
+    await complete.promise;
+    return reply({ ok: true, assetId: failed, target: selected });
+  });
+  assert.equal((await image(save, selected, waiting)).waiting, true);
+  assert.equal((await image(save, selected, failed)).ok, false);
+  const phases = result => Object.fromEntries(Array.from(result.entries, item => [item.id, item.state]));
+  assert.deepEqual(phases(await save('pending-captures')), { [waiting]: 'waiting', [failed]: 'failed' });
+
+  recovering = true;
+  const retry = save('pending-captures-retry-failed');
+  await started.promise;
+  assert.deepEqual(phases(await save('pending-captures')), { [waiting]: 'waiting', [failed]: 'saving' });
+  complete.resolve();
+  assert.deepEqual(phases(await retry), { [waiting]: 'waiting' });
+  assert.deepEqual(handled, [failed]);
 });

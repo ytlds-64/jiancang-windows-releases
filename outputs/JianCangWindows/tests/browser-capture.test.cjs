@@ -287,10 +287,12 @@ test('a long capture reports progress and actionable failure, retries the same i
   await bridge.configure({ targetId, collectionId: '摄影作品' });
   const request = client(port);
   const { token } = await (await request('connect', {})).json();
+  assert.deepEqual(bridge.taskSummary(), { running: 0, failed: 0 });
   assert.equal((await request('capture-status', { requestId }, token)).status, 404);
   const start = await request('capture', payload, token);
   assert.equal(start.status, 202);
   assert.deepEqual(await start.json(), { ok: true, pending: true, requestId });
+  assert.deepEqual(bridge.taskSummary(), { running: 1, failed: 0 });
   assert.equal((await request('capture-status', { requestId })).status, 401);
   assert.equal((await request('capture-status', { requestId }, token)).status, 202);
   assert.deepEqual(bridge.history().records, []);
@@ -301,8 +303,10 @@ test('a long capture reports progress and actionable failure, retries the same i
   const failed = await request('capture-status', { requestId }, token);
   assert.equal(failed.status, 409);
   assert.equal((await failed.json()).message, '磁盘空间不足，请释放空间后重试。');
+  assert.deepEqual(bridge.taskSummary(), { running: 0, failed: 1 });
   assert.deepEqual(bridge.history().records, []);
   assert.equal((await request('capture', payload, token)).status, 202);
+  assert.deepEqual(bridge.taskSummary(), { running: 1, failed: 0 });
   assert.equal(calls.length, 2);
   assert.equal(calls[0].id, calls[1].id);
   const resolvedImageURL = 'https://images.example.org/saved.png?size=4096';
@@ -315,6 +319,7 @@ test('a long capture reports progress and actionable failure, retries the same i
     await wait(10);
   }
   assert.equal(done.status, 200);
+  assert.deepEqual(bridge.taskSummary(), { running: 0, failed: 0 });
   const result = await done.json();
   assert.equal(result.assetId, fakeAsset);
   assert.equal(result.destination, '本地库 / 摄影作品');
@@ -331,8 +336,10 @@ test('replaying a request after desktop exit reuses the committed local asset an
   const { libraryId } = await createLocalLibrary(library, '拖入测试库');
   const port = await reservePort();
   const settingsFile = path.join(root, 'capture.json');
+  const locations = [];
   const config = { port, settingsFile, resolveTarget: selection => ({ ...selection, libraryId }),
     approveConnection: () => true,
+    locateAsset: item => locations.push(item),
     importAsset: task => importLocalAsset(library, { jobId: task.id, expectedLibraryId: libraryId,
       filename: task.source.name, sourceURL: task.source.sourceURL, bytes: task.source.bytes }),
   };
@@ -358,7 +365,14 @@ test('replaying a request after desktop exit reuses the committed local asset an
   t.after(() => reopened.close());
   await reopened.initialize();
   assert.deepEqual(reopened.history(), originalHistory);
-  assert.equal((await request('capture-status', { requestId }, token)).status, 404);
+  assert.deepEqual(await (await request('capture-status', { requestId }, token)).json(), first);
+  assert.equal((await request('locate', { requestId })).status, 401);
+  assert.equal((await request('locate', { requestId }, token, { Origin: 'https://example.org' })).status, 403);
+  const secondBrowser = await (await request('connect', {})).json();
+  assert.equal((await request('locate', { requestId }, secondBrowser.token)).status, 404);
+  assert.deepEqual(await (await request('locate', { requestId }, token)).json(), { ok: true });
+  assert.equal(locations.length, 1);
+  assert.equal(locations[0].assetId, first.assetId);
   const retried = await (await request('capture', body, token)).json();
   assert.deepEqual(retried, first);
   assert.deepEqual(reopened.history(), originalHistory);

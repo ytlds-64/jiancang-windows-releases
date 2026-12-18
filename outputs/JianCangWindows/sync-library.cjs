@@ -4,12 +4,14 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
+const { hashOriginalCandidate, localFileAvailability } = require('./original-file.cjs');
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hash = /^[0-9a-f]{64}$/;
 const operationFile = /^([1-9][0-9]*)-([0-9a-f-]{36})\.json$/i;
 const stagingFile = /^\.materialshelf-publish-([0-9a-f-]{36})$/i;
 const collectionDirectories = new Set(['集合', '未分类', '回收站', '历史原件']);
+const liveOriginalDirectories = new Set(['集合', '未分类']);
 const assetKinds = new Set(['image', 'video', 'pdf', 'audio', 'document', 'link']);
 const devicePlatforms = new Set(['windows', 'mac', 'iphone', 'ipad']);
 const deviceProfileBytes = 4096;
@@ -18,6 +20,8 @@ const maxOperations = 100_000;
 const maxBytes = 64 * 1024 * 1024;
 const maxConcurrentRecordReads = 4;
 const maxBlobBytes = 16 * 1024 ** 3;
+const localRecoveryBatchSize = 32;
+const localRecoveryByteBudget = 1024 ** 3;
 const appleEpoch = 978_307_200;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const compare = (left, right) => left < right ? -1 : left > right ? 1 : 0;
@@ -570,12 +574,48 @@ async function readMappedLocations(base, identities) {
   return { files, unreadable };
 }
 
-async function locateOriginals(root, format, identities) {
+async function recoverLocalOriginals(root, files, assets, found) {
+  const pending = new Map();
+  for (const { id, kind, byteCount, trashed } of assets) {
+    if (kind === 'link' || trashed || found.has(id) || byteCount <= 0 || byteCount > localRecoveryByteBudget) continue;
+    if (!pending.has(byteCount)) pending.set(byteCount, new Set());
+    pending.get(byteCount).add(id);
+  }
+  if (pending.size === 0) return;
+
+  const alreadyMapped = new Set([...found.values()].flatMap(paths => [...paths]));
+  let remainingBytes = localRecoveryByteBudget;
+  for (let offset = 0; offset < files.length && pending.size && remainingBytes > 0; offset += localRecoveryBatchSize) {
+    const batch = files.slice(offset, offset + localRecoveryBatchSize).filter(file => !alreadyMapped.has(file));
+    const candidates = (await Promise.all(batch.map(async file => {
+      const info = await fs.lstat(file).catch(() => null);
+      if (!info?.isFile() || info.isSymbolicLink() || !pending.has(info.size) || info.size > remainingBytes) return null;
+      return { file, size: info.size };
+    }))).filter(Boolean);
+    if (candidates.length === 0) continue;
+    // Never request downloads while looking for local originals. The explicit
+    // cloud download queue still reads the provider's recorded paths as before.
+    const local = await localFileAvailability(candidates.map(({ file }) => file)).catch(() => null);
+    if (!local) return;
+    for (const [index, { file, size }] of candidates.entries()) {
+      const wanted = pending.get(size);
+      if (!local[index] || !wanted || size > remainingBytes) continue;
+      remainingBytes -= size;
+      const id = await hashOriginalCandidate(root, file, size).catch(() => null);
+      if (!wanted.delete(id)) continue;
+      found.set(id, new Set([file]));
+      if (wanted.size === 0) pending.delete(size);
+    }
+  }
+}
+
+async function locateOriginals(root, format, identities, assets) {
   const foundByIdentity = new Map();
   const layoutFallbacks = new Map();
   const shortCodes = new Map();
   const ambiguous = new Set();
   const seenShortPaths = new Set();
+  const unindexedFiles = [];
   if (format >= 5) {
     for (const [identity, candidate] of identities) {
       const code = '@' + createHash('sha256').update(identity, 'utf8').digest('hex').slice(0, 16);
@@ -585,11 +625,11 @@ async function locateOriginals(root, format, identities) {
   }
   const base = path.join(root, 'blobs');
   const incomingDirectory = path.join(base, '.incoming');
-  const stack = [{ directory: base, depth: 0 }];
+  const stack = [{ directory: base, depth: 0, inLiveDirectory: false }];
   let count = 0;
   let unreadable = 0;
   while (stack.length) {
-    const { directory, depth } = stack.pop();
+    const { directory, depth, inLiveDirectory } = stack.pop();
     let entries;
     try {
       await inspect(directory, 'directory');
@@ -607,10 +647,13 @@ async function locateOriginals(root, format, identities) {
       if (entry.isDirectory()) {
         const incoming = format >= 6 && depth === 0 && entry.name === '.incoming';
         const visible = format >= 4 && directory !== incomingDirectory && (depth > 0 || collectionDirectories.has(entry.name));
-        if (incoming || visible) stack.push({ directory: filename, depth: depth + 1 });
+        if (incoming || visible) stack.push({ directory: filename, depth: depth + 1,
+          inLiveDirectory: depth === 0 ? liveOriginalDirectories.has(entry.name) : inLiveDirectory });
         continue;
       }
       const identity = blobIdentity(entry.name, format);
+      if (format >= 6 && !identity && inLiveDirectory && entry.isFile() && !entry.name.startsWith('.') &&
+          safeLocationComponent(entry.name)) unindexedFiles.push(filename);
       const isShort = identity?.startsWith('@') ?? false;
       const candidate = isShort ? shortCodes.get(identity) : identities.get(identity);
       if (!candidate) continue;
@@ -654,6 +697,7 @@ async function locateOriginals(root, format, identities) {
       const candidates = found.get(item.id);
       if (candidates.size < 32) candidates.add(item.filename);
     }
+    await recoverLocalOriginals(root, unindexedFiles, assets, found);
     const originalCandidates = new Map([...found].map(([id, paths]) => [id, [...paths]]));
     const originals = new Map([...originalCandidates].map(([id, paths]) => [id, paths[0]]));
     const hydrationCandidates = new Map([...hydrationPaths].map(([id, candidates]) => [id, [...candidates]]));
@@ -1001,7 +1045,7 @@ async function readLibrary(selectedDirectory, { rootIdentity } = {}) {
     if (conflict.field === 'life') deletionConflictSignatures.push(conflictSignature(conflict));
   }
   const { assets, identities, trash } = projectAssets(entities, collections, manifest.version);
-  const { originals, originalCandidates, hydrationCandidates, unreadable } = await locateOriginals(root, manifest.version, identities);
+  const { originals, originalCandidates, hydrationCandidates, unreadable } = await locateOriginals(root, manifest.version, identities, assets);
   const previews = manifest.version === 6 ? await listSyncPreviews(root, new Set(assets.map(asset => asset.id))) : new Map();
   for (const asset of assets) {
     asset.available = originals.has(asset.id);

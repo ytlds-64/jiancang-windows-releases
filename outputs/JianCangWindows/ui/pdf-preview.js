@@ -4,6 +4,9 @@
   const resources = 'jiancang://app/pdfjs/';
   const chunkSize = 64 * 1024;
   const maxBytes = 128 * 1024 ** 2;
+  const maxIndexBytes = 64 * 1024 ** 2;
+  const maxIndexPages = 300;
+  const maxIndexCharacters = 350_000;
   let modulePromise;
 
   function loadModule() {
@@ -24,6 +27,118 @@
     if (bytes.length !== end - begin) throw new Error('PDF 原件尚未完整到齐。');
     return bytes;
   }
+
+  function openDocument(url, size, onError, maxTransfer = Infinity) {
+    const controller = new AbortController();
+    let port;
+    let worker;
+    let loading;
+    let transferred = 0;
+    let disposed = false;
+    const fail = error => {
+      if (!controller.signal.aborted) onError(error);
+    };
+    const read = (begin, end) => {
+      if (!Number.isSafeInteger(begin) || !Number.isSafeInteger(end) || begin < 0 || end > size || end <= begin) {
+        return Promise.reject(new Error('PDF 请求区间无效。'));
+      }
+      transferred += end - begin;
+      if (transferred > maxTransfer) return Promise.reject(new Error('PDF 索引超出读取限制。'));
+      return readRange(url, begin, end, size, controller.signal);
+    };
+    const promise = (async () => {
+      const [library, header] = await Promise.all([loadModule(), read(0, Math.min(size, chunkSize))]);
+      controller.signal.throwIfAborted();
+      port = new Worker(`${resources}build/pdf.worker.min.mjs`, { type: 'module' });
+      port.addEventListener('error', fail, { once: true });
+      port.addEventListener('messageerror', fail, { once: true });
+      worker = library.PDFWorker.create({ port });
+      const range = new library.PDFDataRangeTransport(size, header, true);
+      range.requestDataRange = (begin, end) => {
+        void read(begin, end).then(bytes => {
+          if (!controller.signal.aborted) range.onDataRange(begin, bytes);
+        }).catch(fail);
+      };
+      range.abort = () => controller.abort();
+      loading = library.getDocument({
+        range, worker, rangeChunkSize: chunkSize, disableStream: true, disableAutoFetch: true,
+        disableWorkerRendering: true, enableXfa: false, useWorkerFetch: true,
+        cMapUrl: `${resources}cmaps/`, standardFontDataUrl: `${resources}standard_fonts/`,
+        wasmUrl: `${resources}wasm/`, iccUrl: `${resources}iccs/`,
+        maxImageSize: 32 * 1024 ** 2, canvasMaxAreaInBytes: 64 * 1024 ** 2,
+      });
+      return loading.promise;
+    })();
+    return {
+      promise,
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        controller.abort();
+        const finish = () => { worker?.destroy(); port?.terminate(); };
+        if (!loading) finish();
+        else {
+          const deadline = setTimeout(finish, 800);
+          void loading.destroy().catch(() => {}).finally(() => { clearTimeout(deadline); finish(); });
+        }
+      },
+    };
+  }
+
+  window.canIndexJianCangPdf = asset => asset.kind === 'pdf' && asset.available &&
+    Number.isSafeInteger(asset.byteCount) && asset.byteCount > 0 && asset.byteCount <= maxIndexBytes;
+
+  window.readJianCangPdfText = async (url, asset, signal) => {
+    if (!window.canIndexJianCangPdf(asset)) return { pages: [], partial: true };
+    signal.throwIfAborted();
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+    let rejectRead;
+    const failed = new Promise((_, reject) => { rejectRead = reject; });
+    const abort = () => rejectRead(deadline.reason);
+    deadline.addEventListener('abort', abort, { once: true });
+    const session = openDocument(url, asset.byteCount, rejectRead, 96 * 1024 ** 2);
+    let activeReader;
+    const guarded = value => Promise.race([value, failed]);
+    const pages = [];
+    let characters = 0;
+    let normalizedCharacters = 0;
+    try {
+      const document = await guarded(session.promise);
+      const last = Math.min(document.numPages, maxIndexPages);
+      let partial = last < document.numPages;
+      for (let number = 1; number <= last && characters < maxIndexCharacters && normalizedCharacters < maxIndexCharacters; number++) {
+        const page = await guarded(document.getPage(number));
+        activeReader = page.streamTextContent().getReader();
+        const parts = [];
+        while (characters < maxIndexCharacters) {
+          const { done, value } = await guarded(activeReader.read());
+          if (done) break;
+          for (const item of value.items) {
+            if (typeof item.str !== 'string') continue;
+            let text = item.str;
+            if (item.hasEOL) text += '\n';
+            text = text.slice(0, maxIndexCharacters - characters);
+            characters += text.length;
+            if (text) parts.push(text);
+            if (characters >= maxIndexCharacters) { partial = true; break; }
+          }
+        }
+        await guarded(activeReader.cancel());
+        activeReader = null;
+        page.cleanup();
+        const normalized = parts.join('').normalize('NFKC').toLocaleLowerCase('zh-CN').trim().replace(/\s+/gu, ' ');
+        const text = normalized.slice(0, maxIndexCharacters - normalizedCharacters);
+        normalizedCharacters += text.length;
+        if (text.length < normalized.length || (normalizedCharacters === maxIndexCharacters && number < last)) partial = true;
+        if (text) pages.push({ number, text });
+      }
+      return { pages, partial };
+    } finally {
+      void activeReader?.cancel().catch(() => {});
+      deadline.removeEventListener('abort', abort);
+      session.dispose();
+    }
+  };
 
   function makeElement(tag, className, text) {
     const element = document.createElement(tag);
@@ -58,11 +173,8 @@
     frame.append(paper, navigation);
     host.replaceChildren(frame);
 
-    const controller = new AbortController();
     let pdf;
-    let loading;
-    let port;
-    let worker;
+    let session;
     let rendering;
     let page = 1;
     let paint;
@@ -87,22 +199,10 @@
       if (disposed) return;
       disposed = true;
       clearTimeout(timer);
-      controller.abort();
       observer.disconnect();
       cancelAnimationFrame(paint);
       rendering?.cancel();
-      const finish = () => {
-        worker?.destroy();
-        port?.terminate();
-      };
-      if (!loading) finish();
-      else {
-        const deadline = setTimeout(finish, 800);
-        void loading.destroy().catch(() => {}).finally(() => {
-          clearTimeout(deadline);
-          finish();
-        });
-      }
+      session?.dispose();
     }
 
     function fail(error) {
@@ -121,29 +221,8 @@
         onError(size > maxBytes ? '此 PDF 超过 128 MB，可导出原件后打开。' : 'PDF 原件为空或尚未同步完成。');
         return;
       }
-      const [library, header] = await Promise.all([
-        loadModule(), readRange(url, 0, Math.min(size, chunkSize), size, controller.signal),
-      ]);
-      controller.signal.throwIfAborted();
-      port = new Worker(`${resources}build/pdf.worker.min.mjs`, { type: 'module' });
-      port.addEventListener('error', fail, { once: true });
-      port.addEventListener('messageerror', fail, { once: true });
-      worker = library.PDFWorker.create({ port });
-      const range = new library.PDFDataRangeTransport(size, header, true);
-      range.requestDataRange = (begin, end) => {
-        void readRange(url, begin, end, size, controller.signal).then(bytes => {
-          if (!disposed) range.onDataRange(begin, bytes);
-        }).catch(fail);
-      };
-      range.abort = () => controller.abort();
-      loading = library.getDocument({
-        range, worker, rangeChunkSize: chunkSize, disableStream: true, disableAutoFetch: true,
-        disableWorkerRendering: true, enableXfa: false, useWorkerFetch: true,
-        cMapUrl: `${resources}cmaps/`, standardFontDataUrl: `${resources}standard_fonts/`,
-        wasmUrl: `${resources}wasm/`, iccUrl: `${resources}iccs/`,
-        maxImageSize: 32 * 1024 ** 2, canvasMaxAreaInBytes: 64 * 1024 ** 2,
-      });
-      pdf = await loading.promise;
+      session = openDocument(url, size, fail);
+      pdf = await session.promise;
       if (disposed) return;
       setPage(initialPage, false);
       navigation.hidden = false;
@@ -224,6 +303,6 @@
       }
     }
 
-    return { dispose, move };
+    return { dispose, move, goTo: setPage };
   };
 })();

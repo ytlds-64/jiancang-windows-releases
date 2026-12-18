@@ -1,0 +1,276 @@
+'use strict';
+
+// Keep the production renderer's asset identities, media hosts, editors and shortcuts.
+function createA2Workspace() {
+  const leftButtons = document.querySelectorAll('.a2-show-left');
+  let mediaMotion;
+  function changeLayout(panel, apply) {
+    // Dragging a divider bypasses this path. A click commits its final geometry
+    // immediately so hit testing, media playback and scroll anchors stay live.
+    if (!viewer) {
+      continuous.resizePanels(apply);
+    } else {
+      const image = !reduceMotion.matches && !viewerMotion && viewer.mode === 'fit' && zoomableImage();
+      const before = image && image.getBoundingClientRect();
+      mediaMotion?.cancel();
+      apply();
+      updateViewerGeometry();
+      if (before?.width && image.isConnected) {
+        const after = image.getBoundingClientRect();
+        const x = before.left + before.width / 2 - after.left - after.width / 2;
+        const y = before.top + before.height / 2 - after.top - after.height / 2;
+        if (after.width && Math.abs(x) + Math.abs(y) + Math.abs(before.width - after.width) > .5) {
+          mediaMotion = motion(viewerMedia, [
+            { transform: 'translate(' + x + 'px,' + y + 'px) scale(' + before.width / after.width + ')' },
+            { transform: 'none' },
+          ], 215);
+        }
+      }
+    }
+    if (!panel.hidden && !panel.inert) {
+      const offset = panel === librarySidebar ? 'translateX(-16px)' : panel === preview ? 'translateX(16px)' : 'translateY(10px)';
+      motion(panel, [{ opacity: 0, transform: offset }, { opacity: 1, transform: 'none' }], 185);
+    }
+  }
+  const syncLeft = () => {
+    workspace.classList.toggle('a2-left-hidden', preferences.railHidden);
+    librarySidebar.inert = preferences.railHidden;
+    syncPanelWidths();
+  };
+  function toggleLeft() {
+    preferences.railHidden = !preferences.railHidden;
+    changeLayout(librarySidebar, syncLeft);
+    savePreferences();
+    (preferences.railHidden ? leftButtons[viewer ? 1 : 0] : byId('a2-hide-left')).focus();
+  }
+  byId('a2-hide-left').addEventListener('click', toggleLeft);
+  leftButtons.forEach(button => button.addEventListener('click', toggleLeft));
+  syncLeft();
+
+  // Advanced commands stay available without filling the title bar or gallery.
+  const sidebar = librarySidebar.querySelector('.sidebar-scroll');
+  const other = node('details', 'a2-organize');
+  const otherSummary = node('summary', '', '更多与整理');
+  otherSummary.prepend(glyph('chevronRight'));
+  other.append(otherSummary);
+  const smartHeading = byId('smart-collection-heading');
+  other.append(sidebar.querySelector('.review-tools'), smartHeading, smartHeading.nextElementSibling);
+  sidebar.append(other);
+  const extra = node('nav', 'a2-extra');
+  otherSummary.after(extra);
+  // Keep library switching visible for multi-library workspaces.
+  const saved = byId('saved-libraries');
+  const libraryChooser = node('details', 'a2-libraries');
+  const chooserTitle = node('summary');
+  saved.before(libraryChooser);
+  libraryChooser.append(chooserTitle, saved);
+  function updateChooser() {
+    const current = saved.querySelector('.is-current .library-entry-name');
+    chooserTitle.replaceChildren(glyph('folder'), node('span', '', current?.textContent || '切换素材库'), glyph('chevronDown'));
+    chooserTitle.title = '切换素材库';
+    libraryChooser.hidden = state.libraries.length <= 1;
+  }
+  new MutationObserver(updateChooser).observe(saved, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+  saved.addEventListener('click', () => { libraryChooser.open = false; });
+  updateChooser();
+
+  const options = document.querySelector('.gallery-options');
+  const viewMenu = byId('a2-display');
+  options.append(byId('toggle-inspector'));
+  byId('toggle-captions').append(node('span', '', '显示素材名称'));
+  const history = document.querySelector('.gallery-history');
+  for (const control of history.querySelectorAll('button')) {
+    control.append(node('span', '', control.id === 'browse-back' ? '后退' : '前进'));
+    control.addEventListener('click', () => viewMenu.hidePopover());
+  }
+  viewMenu.append(history);
+  byId('search-input').placeholder = '搜索名称、标签或备注';
+  const insertButton = byId('local-import-button');
+  insertButton.replaceChildren(glyph('plus'), node('span', '', '导入'));
+  const tools = byId('a2-viewer-actions');
+  const zoom = byId('viewer-zoom-controls');
+  tools.prepend(zoom);
+  for (const tool of ['viewer-focus', 'viewer-theme']) tools.append(byId(tool));
+  for (const control of tools.querySelectorAll(':scope > button')) {
+    control.append(node('span', '', control.getAttribute('aria-label')));
+    control.addEventListener('click', () => tools.hidePopover());
+  }
+  viewerViewport.append(byId('viewer-previous'), byId('viewer-next'));
+  for (const [panel, button] of [[viewMenu, byId('a2-view')], [tools, byId('a2-more')]]) {
+    function place() {
+      if (!panel.matches(':popover-open')) return;
+      const anchor = button.getBoundingClientRect();
+      panel.style.left = Math.max(8, Math.min(innerWidth - panel.offsetWidth - 8, anchor.right - panel.offsetWidth)) + 'px';
+      panel.style.top = Math.max(8, Math.min(innerHeight - panel.offsetHeight - 8, anchor.bottom + 6)) + 'px';
+    }
+    panel.addEventListener('toggle', () => {
+      button.setAttribute('aria-expanded', String(panel.matches(':popover-open')));
+      place();
+      if (panel.matches(':popover-open')) motion(panel, [
+        { opacity: 0, transform: 'translateY(-4px) scale(.985)' },
+        { opacity: 1, transform: 'none' },
+      ], 135);
+    });
+    new ResizeObserver(place).observe(panel);
+    window.addEventListener('resize', place);
+  }
+  const film = byId('a2-film');
+  const filmToggle = byId('a2-film-toggle');
+  const pitch = 68;
+  const track = node('div', 'a2-track');
+  film.append(track);
+  filmToggle.setAttribute('aria-pressed', String(preferences.filmstrip));
+  // Only mount the visible slice. A 10,000-item library never starts 10,000 image requests.
+  let frame, activeIndex = -1, first = -1, last = -1, items = null;
+  function renderSlice() {
+    frame = undefined;
+    if (!viewer || film.hidden || !film.clientWidth) return;
+    const start = Math.max(0, Math.floor(film.scrollLeft / pitch) - 3);
+    const end = Math.min(previewableAssets.length, Math.ceil((film.scrollLeft + film.clientWidth) / pitch) + 3);
+    if (start === first && end === last && items === previewableAssets) return;
+    if (items !== previewableAssets) track.replaceChildren();
+    first = start; last = end; items = previewableAssets;
+    // Keep overlapping thumbnails mounted when scrolling, including the
+    // keyboard-focused frame. Only the two ends of the window change.
+    while (track.firstChild && Number(track.firstChild.dataset.index) < start) track.firstChild.remove();
+    while (track.lastChild && Number(track.lastChild.dataset.index) >= end) track.lastChild.remove();
+    let next = track.firstChild;
+    for (let i = start; i < end; i++) {
+      if (next && Number(next.dataset.index) === i) {
+        next = next.nextElementSibling;
+        continue;
+      }
+      const item = items[i];
+      const button = makeButton('', null, 'a2-frame', () => {
+        if (!viewer || viewer.closing) return;
+        const target = previewIndices.get(item.id);
+        if (target !== undefined && target !== activeIndex) showViewerAsset(previewableAssets[target], target - activeIndex);
+      });
+      button.title = item.name;
+      button.setAttribute('aria-label', item.name);
+      button.setAttribute('aria-pressed', String(i === activeIndex));
+      button.style.left = i * pitch + 'px';
+      button.dataset.index = String(i);
+      const fallback = () => button.replaceChildren(glyph(item.kind), node('small', '', (item.extension || item.kind).toUpperCase()));
+      if (item.thumbnailAvailable) {
+        const image = node('img');
+        image.alt = '';
+        image.draggable = false;
+        image.addEventListener('error', fallback, { once: true });
+        image.src = assetURL('thumbnail', item);
+        button.append(image);
+      } else fallback();
+      track.insertBefore(button, next);
+    }
+  }
+  function scheduleFilm() {
+    if (frame == null) frame = requestAnimationFrame(renderSlice);
+  }
+  function centerFilm(animate) {
+    const left = (activeIndex + 0.5) * pitch - film.clientWidth / 2;
+    const nearby = Math.abs(film.scrollLeft - left) < film.clientWidth * .8;
+    film.scrollTo({ left, behavior: animate && nearby && !reduceMotion.matches ? 'smooth' : 'instant' });
+  }
+  function updateFilm(asset, index) {
+    byId('a2-viewer-name').textContent = asset.name;
+    film.hidden = !preferences.filmstrip;
+    const changed = index !== activeIndex || items !== previewableAssets;
+    const animate = activeIndex >= 0 && index !== activeIndex;
+    activeIndex = index;
+    if (film.hidden) return;
+    track.style.width = previewableAssets.length * pitch + 'px';
+    if (changed) {
+      centerFilm(animate);
+      for (const button of track.children) button.setAttribute('aria-pressed', String(Number(button.dataset.index) === index));
+    }
+    scheduleFilm();
+  }
+  function clearFilm() {
+    mediaMotion?.cancel();
+    cancelAnimationFrame(frame);
+    frame = undefined;
+    first = last = activeIndex = -1;
+    items = null;
+    track.replaceChildren();
+  }
+  filmToggle.addEventListener('click', () => {
+    if (!viewer) return;
+    preferences.filmstrip = !preferences.filmstrip;
+    filmToggle.setAttribute('aria-pressed', String(preferences.filmstrip));
+    savePreferences();
+    changeLayout(film, () => {
+      clearFilm();
+      updateFilm(currentViewerAsset(), previewIndices.get(viewer.assetId));
+    });
+    viewerViewport.focus({ preventScroll: true });
+  });
+  film.addEventListener('scroll', scheduleFilm, { passive: true });
+  new ResizeObserver(() => {
+    if (!viewer || film.hidden || activeIndex < 0) return;
+    centerFilm(false);
+    scheduleFilm();
+  }).observe(film);
+  film.addEventListener('wheel', event => {
+    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
+    event.preventDefault();
+    film.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+  }, { passive: false });
+
+  function formatInspector(body, params, header) {
+    const form = body.querySelector('.inspector-editor');
+    const name = form.querySelector('.inspector-field-name');
+    const collections = form.querySelector('.inspector-collections');
+    const note = form.querySelector('.inspector-field-note');
+    const palette = body.querySelector('.inspector-palette');
+    const data = new Map([...params.querySelectorAll('dt')].map(dt => [dt.textContent, dt]));
+    const metrics = node('div', 'a2-metrics');
+    function metric(key, label) {
+      const term = data.get(key);
+      if (!term) return;
+      const value = term.nextElementSibling;
+      const cell = node('dl');
+      term.textContent = label;
+      if (key === '类型') value.textContent = value.textContent.toUpperCase();
+      cell.append(term, value);
+      metrics.append(cell);
+    }
+    if (data.has('尺寸')) metric('尺寸', '分辨率');
+    else if (data.has('时长')) metric('时长', '时长');
+    else metric('添加', '添加日期');
+    metric('大小', '文件大小');
+    metric('类型', '格式');
+    if (data.has('尺寸')) metric('时长', '时长');
+    metric('帧率', '帧率');
+    metric('码率', '码率');
+    name.after(metrics, collections);
+    form.querySelector('.inspector-collection-label').prepend(glyph('folder'));
+    note.after(palette);
+    if (form.dataset.readonly === 'false') {
+      const pencil = makeButton('', 'edit', 'icon-button a2-edit-note', () => {
+        const input = note.querySelector('textarea');
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      });
+      pencil.setAttribute('aria-label', '编辑备注');
+      note.before(pencil);
+    }
+    const rating = data.get('评分');
+    const favorite = header.querySelector('#inspector-quick-favorite');
+    if (rating || favorite) {
+      const line = node('div', 'a2-rate');
+      line.append(node('span', '', '收藏与评分'));
+      if (favorite) {
+        favorite.replaceChildren(glyph('heart'));
+        line.append(favorite);
+      }
+      if (rating) {
+        line.append(rating.nextElementSibling);
+        rating.remove();
+      }
+      palette.after(line);
+    }
+    const info = body.querySelector('.info');
+    if (info) info.querySelector('h3').textContent = '更多信息';
+  }
+  return { updateFilm, clearFilm, formatInspector, changeLayout };
+}

@@ -3,7 +3,7 @@
 (() => {
   const bridge = window.jiancang;
   if (typeof bridge?.windowsUpdateStatus !== 'function') return;
-  const fields = Object.fromEntries(['dialog', 'dismiss', 'done', 'retry', 'version', 'status', 'progress', 'package-size',
+  const fields = Object.fromEntries(['dialog', 'dismiss', 'done', 'retry', 'version', 'status', 'last-install', 'progress', 'package-size',
     'transfer', 'percentage', 'bytes', 'speed', 'settings', 'source', 'form', 'url', 'folder', 'clear', 'restore',
     'automatic', 'install', 'cancel', 'open-release'].map(name =>
     [name, document.getElementById(`windows-update-${name}`)]));
@@ -79,7 +79,7 @@
     const labels = {
       checking: '正在检查更新…', current: '已是最新版本。', available: `见藏 ${next.updateVersion} 可以更新。`,
       downloading: next.totalBytes && next.bytes >= next.totalBytes ? '正在校验更新包…' : `正在${transfer} ${next.updateVersion}…`,
-      launching: next.updateVersion && next.releasePage?.endsWith('/tauri-windows-x64')
+      launching: next.autoReopen
         ? '正在安装更新，安装成功后将重新打开见藏。'
         : '正在安装更新，请按安装程序的提示操作。',
     };
@@ -89,13 +89,17 @@
         (next.source ? '' : next.localOnly ? '请选择含见藏 Tauri 签名更新包的文件夹。' : '请输入 GitHub 发布仓库，或选择更新目录。')
       : '当前使用便携版。安装见藏后即可在这里更新。';
     showStatus(status);
+    fields['last-install'].hidden = !next.lastInstall || next.lastInstall.message === status;
+    fields['last-install'].textContent = next.lastInstall ? `上次更新 ${next.lastInstall.version} · ${next.lastInstall.message}` : '';
     fields.settings.hidden = !next.installed;
     for (const control of urlControls) control.hidden = next.localOnly === true;
     fields.source.textContent = next.source?.folder || next.source?.url || '尚未设置更新通道';
     fields.clear.hidden = !next.source;
     fields.restore.hidden = !next.defaultSource || next.source?.url === next.defaultSource.url;
-    fields.install.hidden = !next.updateVersion || ['downloading', 'launching'].includes(next.phase);
-    fields.install.textContent = next.bytes > 0 ? `继续${transfer}` : next.phase === 'error' ? `重试${transfer}` : `${transfer}并安装`;
+    fields.install.hidden = !next.updateVersion || !['available', 'error'].includes(next.phase);
+    const cachedInstaller = next.totalBytes && next.bytes >= next.totalBytes;
+    fields.install.textContent = cachedInstaller ? '重试安装' : next.bytes > 0 ? `继续${transfer}`
+      : next.phase === 'error' ? `重试${transfer}` : `${transfer}并安装`;
     fields.cancel.hidden = next.phase !== 'downloading';
     fields.cancel.textContent = `取消${transfer}`;
     fields['open-release'].hidden = !next.releasePage || next.phase !== 'error';

@@ -3,7 +3,7 @@
 (() => {
   const fields = new Map([
     ['all', '全部字段'], ['name', '名称'], ['tags', '标签'], ['note', '备注'], ['source', '来源网址'],
-    ['site', '来源网站'], ['ocr', '图片文字'],
+    ['site', '来源网站'], ['ocr', '图片文字'], ['pdf', 'PDF 正文'],
   ]);
   const storageKey = 'jiancang.asset-search.v1';
   const maxRecent = 12;
@@ -51,6 +51,7 @@
       case 'note': return asset.note;
       case 'source': return asset.sourceURL;
       case 'ocr': return recognizedText(asset);
+      case 'pdf': return '';
       default: return [asset.name, asset.note, ...asset.tags, asset.extension, asset.sourceName,
         asset.sourceURL, recognizedText(asset)].join('\0');
     }
@@ -58,7 +59,7 @@
 
   window.jiancangSearchField = validField;
   window.jiancangSourceSite = sourceSite;
-  window.createJianCangAssetSearch = ({ input, shell, onChange, recognizedText }) => {
+  window.createJianCangAssetSearch = ({ input, shell, onChange, recognizedText, pdfMatch }) => {
     const trigger = shell.querySelector('#search-options-button');
     const triggerLabel = shell.querySelector('#search-field-label');
     const panel = shell.querySelector('#search-options');
@@ -95,7 +96,7 @@
       trigger.setAttribute('aria-label', `搜索范围：${label}，查看最近搜索`);
       trigger.title = '搜索范围和最近搜索';
       trigger.dataset.scoped = String(field !== 'all');
-      input.placeholder = field === 'all' ? '搜索名称、标签、备注、来源或图片文字' : `搜索${label}`;
+      input.placeholder = field === 'all' ? '搜索名称、标签、来源、图片文字或 PDF 正文' : `搜索${label}`;
       for (const button of scopes) button.setAttribute('aria-pressed', String(button.dataset.searchField === field));
       clear.hidden = input.value.length === 0;
       key.hidden = !clear.hidden;
@@ -209,6 +210,7 @@
       fieldLabel: value => fields.get(validField(value)),
       restore,
       close,
+      pdfTerms() { return field === 'all' || field === 'pdf' ? searchTerms(input.value) : null; },
       matcher() {
         if (field === 'site') {
           if (!cleanQuery(input.value)) return null;
@@ -219,13 +221,15 @@
         if (!terms.length) return null;
         const scope = field;
         return asset => {
+          const pdf = scope === 'pdf' || scope === 'all' ? pdfMatch?.(asset) : undefined;
+          if (scope === 'pdf' && !pdf?.hasText) return false;
           const source = searchableText(asset, scope, recognizedText);
           let cached = normalizedAssets.get(asset);
           if (cached?.scope !== scope || cached.source !== source) {
             cached = { scope, source, text: canonicalQuery(source) };
             normalizedAssets.set(asset, cached);
           }
-          return terms.every(term => cached.text.includes(term.text) !== term.excluded);
+          return terms.every(term => (cached.text.includes(term.text) || pdf?.hits.has(term.text) === true) !== term.excluded);
         };
       },
     };

@@ -122,7 +122,7 @@ contextBridge.exposeInMainWorld('jiancang', {
   cancelImport: (id, task) => ipcRenderer.invoke('local-import:cancel', id, task),
   cancelPendingImports: id => ipcRenderer.invoke('local-import:cancel-pending', id),
   onImportChange: listener => {
-    const forward = (_event, ids) => listener(ids);
+    const forward = (_event, ids, summary) => listener(ids, summary);
     ipcRenderer.on('local-import:changed', forward);
     return () => ipcRenderer.removeListener('local-import:changed', forward);
   },
@@ -150,6 +150,8 @@ contextBridge.exposeInMainWorld('jiancang', {
   browserCaptureHistory: () => ipcRenderer.invoke('browser-capture:history'),
   copyBrowserCaptureAddress: (id, field) => ipcRenderer.invoke('browser-capture:copy-history-address', id, field),
   onBrowserCaptureHistoryChange: listener => onChange('browser-capture:history-changed', listener),
+  onBrowserCaptureTasksChange: listener => onChange('browser-capture:tasks-changed', listener),
+  onBrowserCaptureLocate: listener => onChange('browser-capture:locate', listener),
   configureBrowserCapture: selection => ipcRenderer.invoke('browser-capture:configure', selection),
   saveBrowserCaptureRule: selection => ipcRenderer.invoke('browser-capture:rule-save', selection),
   changeBrowserCaptureRule: (id, action) => ipcRenderer.invoke('browser-capture:rule-change', id, action),

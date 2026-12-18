@@ -125,6 +125,8 @@ APP_FILES = (
     "ui/project-boards.css",
     "ui/asset-suggestions.js",
     "ui/asset-suggestions.css",
+    "ui/background-tasks.js",
+    "ui/background-tasks.css",
     "ui/natural-image-search.js",
     "ui/browser-capture.js",
     "ui/browser-capture.css",

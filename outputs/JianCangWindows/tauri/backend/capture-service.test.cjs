@@ -113,6 +113,7 @@ test('candidate capture waits for port release, pairs through the main window, a
         originalURL, imageURL, 1, 1,
       ]);
       assert.equal((await capture.command('browser-capture:worker-state')).historyRevision, 1);
+      assert.deepEqual((await capture.command('browser-capture:worker-state')).captureTasks, { running: 0, failed: 0 });
       assert.deepEqual(await capture.command('browser-capture:copy-history-address', [records[0].id, 'imageURL']),
         { ok: true, url: imageURL });
 
@@ -122,6 +123,11 @@ test('candidate capture waits for port release, pairs through the main window, a
       const existing = await requestBrowser(blocker.port, 'capture', payload, token);
       assert.equal((await existing.json()).assetId, saved.assetId);
       assert.equal((await capture.command('browser-capture:history')).records.length, 1);
+      assert.equal((await requestBrowser(blocker.port, 'locate', { requestId: payload.requestId }, token)).status, 200);
+      const { locateRequest } = await capture.command('browser-capture:worker-state');
+      assert.equal(locateRequest.libraryId, saved.target.targetId);
+      assert.equal(locateRequest.collectionId, collection.id);
+      assert.equal(locateRequest.assetId, saved.assetId);
       assert.equal((await capture.command('browser-capture:disconnect', [false])).paired, 0);
       assert.equal((await requestBrowser(blocker.port, 'targets', {}, token)).status, 401);
 

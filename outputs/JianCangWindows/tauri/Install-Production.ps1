@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
     [Parameter(Mandatory = $true)]
-    [scriptblock]$CloseApplications
+    [scriptblock]$CloseApplications,
+    [switch]$OnlineUpdate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -79,17 +80,31 @@ function Read-InstalledPayload([string]$Root) {
     return $record
 }
 
+function Move-ProgramDirectory([string]$From, [string]$To) {
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [IO.Directory]::Move($From, $To)
+            return
+        } catch {
+            $errorCode = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($attempt -ge 11 -or $errorCode -notin @(5, 32, 33) -or
+                ![IO.Directory]::Exists($From) -or [IO.Directory]::Exists($To)) { throw }
+            [Threading.Thread]::Sleep(250)
+        }
+    }
+}
+
 function Commit-ProgramDirectory([string]$Stage, [string]$Target, [string]$Rollback) {
     $previousMoved = $false
     try {
         if ([IO.Directory]::Exists($Target)) {
-            [IO.Directory]::Move($Target, $Rollback)
+            Move-ProgramDirectory $Target $Rollback
             $previousMoved = $true
         }
-        [IO.Directory]::Move($Stage, $Target)
+        Move-ProgramDirectory $Stage $Target
     } catch {
         if ($previousMoved) {
-            try { [IO.Directory]::Move($Rollback, $Target) }
+            try { Move-ProgramDirectory $Rollback $Target }
             catch { throw "旧版程序已保存在 $Rollback。请关闭正在运行的见藏后再恢复。" }
         }
         throw
@@ -182,7 +197,11 @@ try {
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($outputFile))
         [IO.File]::Copy($inputFile, $outputFile, $false)
     }
-    & $CloseApplications $Version 'install' -Production
+    try { & $CloseApplications $Version 'install' -Production -OnlineUpdate:$OnlineUpdate }
+    catch {
+        Write-Output $_.Exception.Message
+        exit 8
+    }
 
     $createdLinks = [Collections.Generic.List[string]]::new()
     $retiredLinks = [Collections.Generic.List[string]]::new()
@@ -239,6 +258,13 @@ try {
             try {
                 if (Test-LauncherShortcut $shell $link) { [IO.File]::Delete($link) }
             } catch { Write-Output '无法恢复部分快捷方式。' }
+        }
+        if ($OnlineUpdate -and $previous) {
+            $restored = try { Read-InstalledPayload $target } catch { $null }
+            if ($restored -and $restored.version -ceq $previous.version -and [IO.File]::Exists($launcher)) {
+                Write-Output $failure.Exception.Message
+                exit 9
+            }
         }
         throw $failure
     }

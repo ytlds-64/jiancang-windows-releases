@@ -5,6 +5,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { Writable } = require('node:stream');
 const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const { CloudService } = require('./cloud-service.cjs');
@@ -42,17 +43,17 @@ async function fixture(t, options) {
   return { directory, library, cloud };
 }
 
-async function writeSync(root, bytes = png) {
+async function writeSync(root, bytes = png, { version = 1, location = [hash] } = {}) {
   const libraryID = randomUUID();
   const deviceID = randomUUID();
   const operationID = randomUUID();
   const changes = path.join(root, 'changes', deviceID);
-  const blob = path.join(root, 'blobs', hash);
+  const blob = path.join(root, 'blobs', ...location);
   await fs.mkdir(changes, { recursive: true });
-  await fs.mkdir(path.dirname(blob));
+  await fs.mkdir(path.dirname(blob), { recursive: true });
   await Promise.all([
     fs.writeFile(path.join(root, 'library.json'), JSON.stringify({
-      libraryID, version: 1, format: 'com.materialshelf.directory-sync', createdAt: 721692800,
+      libraryID, version, format: 'com.materialshelf.directory-sync', createdAt: 721692800,
     })),
     fs.writeFile(path.join(changes, `1-${operationID}.json`), JSON.stringify({
       libraryID, deviceID, clock: { [deviceID]: 1 }, id: operationID, version: 1, counter: 1, entityKind: 'asset', entityID: hash,
@@ -103,6 +104,43 @@ test('verifies iCloud originals in the stock Node worker and retains resumable q
   assert.equal(reopened.command('cloud-originals:history-clear', [id]).count, 1);
   assert.equal(reopened.command('cloud-originals:status', [id]).total, 0);
   assert.deepEqual(await fs.readFile(blob), png);
+});
+
+test('a format 6 original with no location record is retrievable and opens in the normal preview and export', async t => {
+  const { directory, library, cloud } = await fixture(t);
+  const root = path.join(directory, '原件索引未到齐');
+  const original = await writeSync(root, Buffer.alloc(png.length, 5), {
+    version: 6, location: ['集合', '新集合', '取回测试图 (2).png'],
+  });
+  const state = await library.command('library:choose', ['jiancang', root]);
+  const id = state.activeLibraryId;
+  assert.ok(id, state.message);
+  const service = await cloud();
+  const request = (name, options) => service.command(`cloud-originals:${name}`, [id, options]);
+  await request('start', { ids: [hash] });
+  await waitFor(() => request('status').failed === 1);
+  assert.equal(request('status').tasks[0].code, 'MISSING');
+
+  await fs.writeFile(original, png);
+  assert.deepEqual(await request('retry', { id: hash }), { ok: true, count: 1 });
+  await waitFor(() => request('status').done === 1);
+  assert.equal(request('status').downloadedBytes, png.length);
+  assert.equal(await library.command('asset:reveal-path', [hash, id]), original);
+
+  let previewStatus, previewHeaders;
+  const chunks = [];
+  const response = new Writable({ write(chunk, _, callback) { chunks.push(chunk); callback(); } });
+  response.writeHead = (status, headers) => { previewStatus = status; previewHeaders = headers; };
+  await mediaHandler(library)({ method: 'GET', headers: {} }, response, 'original', id, hash, library.shutdown.signal);
+  assert.equal(previewStatus, 200);
+  assert.equal(previewHeaders['Content-Type'], 'image/png');
+  assert.deepEqual(Buffer.concat(chunks), png);
+
+  const exported = path.join(directory, '导出的原件.png');
+  assert.deepEqual(await library.command('asset:export', [hash, id, exported]), { ok: true });
+  assert.deepEqual(await fs.readFile(exported), png);
+  await assert.rejects(fs.stat(path.join(root, 'blobs', '.locations')), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readFile(original), png);
 });
 
 test('pausing and removing a running cloud task aborts the worker without deleting its source', async t => {

@@ -261,9 +261,9 @@ class BrowserCapture {
   #rulesError = '';
 
   constructor({ settingsFile, resolveTarget, defaultTarget, listLibraries, createCollection, approveConnection, importAsset,
-    onHistoryChanged, port = capturePort, now = Date.now, captureWait = 1500 }) {
+    onHistoryChanged, locateAsset, port = capturePort, now = Date.now, captureWait = 1500 }) {
     Object.assign(this, { settingsFile, resolveTarget, defaultTarget, listLibraries, createCollection, approveConnection, importAsset,
-      onHistoryChanged, port, now, captureWait });
+      onHistoryChanged, locateAsset, port, now, captureWait });
     this.historyFile = settingsFile.replace(/(?:\.json)?$/, '-history.json');
     this.rulesFile = settingsFile.replace(/(?:\.json)?$/, '-rules.json');
   }
@@ -296,6 +296,13 @@ class BrowserCapture {
     return { ok: true, enabled: Boolean(this.#target && this.#server), target: this.#target,
       awaitingDefault: this.#awaitingDefault, paired: this.#tokens.length, message: this.#error,
       rules: structuredClone(this.#rules), rulesMessage: this.#rulesError, maximumRules };
+  }
+
+  taskSummary() {
+    this.#pruneCaptures();
+    let failed = 0;
+    for (const entry of this.#captures.values()) if (entry.result?.ok === false) failed++;
+    return { running: this.#activeCaptures, failed };
   }
 
   history() {
@@ -597,8 +604,24 @@ class BrowserCapture {
     const key = this.#captureKey(requestId, authorization);
     this.#pruneCaptures();
     const entry = this.#captures.get(key);
-    if (!entry) throw new CaptureRequestError(404, '未找到这次采集，可以安全重试。');
-    return this.#captureResult(entry);
+    if (entry) return this.#captureResult(entry);
+    const stored = this.#savedReceipt(key);
+    if (stored) return savedCapture(stored);
+    throw new CaptureRequestError(404, '未找到这次采集，可以安全重试。');
+  }
+
+  #savedReceipt(key) {
+    if (!key) return null;
+    return [...this.#history.values()].find(record => record.receiptKey === key);
+  }
+
+  async #locateCapture(requestId, authorization) {
+    this.#checkConnection(authorization);
+    const receipt = this.#savedReceipt(this.#captureKey(requestId, authorization));
+    if (!receipt || !(await this.locateAsset?.(receipt))) {
+      throw new CaptureRequestError(404, '此采集记录中的素材暂不可定位。');
+    }
+    return { ok: true };
   }
 
   #captureResult(entry) {
@@ -609,11 +632,11 @@ class BrowserCapture {
 
   #startCapture(key, requestId, { target, destination, ruleName, tags }, source, provenance) {
     const previous = key && this.#captures.get(key);
-    if (previous) {
+    if (previous && (!previous.result || previous.result.ok)) {
       if (!sameTarget(previous.target, target)) {
         throw new CaptureRequestError(409, '本次采集的位置已变化。请重新拖入到新的位置。');
       }
-      if (!previous.result || previous.result.ok) return previous;
+      return previous;
     }
     if (this.#activeCaptures >= maxConcurrentCaptures) {
       throw new CaptureRequestError(429, '见藏正在保存其他图片，请稍后重试。');
@@ -659,7 +682,7 @@ class BrowserCapture {
       this.#pruneCaptures();
       const previous = key && this.#captures.get(key);
       const automatic = payload.target === undefined;
-      const receipt = key && !previous && [...this.#history.values()].find(record => record.receiptKey === key);
+      const receipt = !previous && this.#savedReceipt(key);
       try {
         if (receipt) {
           if (!automatic && !sameTarget(receipt.target, targetShape(payload.target))) {
@@ -703,10 +726,11 @@ class BrowserCapture {
     const connect = request.url === '/v1/connect';
     const capture = request.url === '/v1/capture';
     const captureStatus = request.url === '/v1/capture-status';
+    const locate = request.url === '/v1/locate';
     const targets = request.url === '/v1/targets';
     const route = request.url === '/v1/route';
     const collection = request.url === '/v1/collection';
-    if (!connect && !capture && !captureStatus && !targets && !route && !collection) {
+    if (!connect && !capture && !captureStatus && !locate && !targets && !route && !collection) {
       return respond(404, { ok: false, message: '未找到此采集操作。' });
     }
     if (request.method === 'OPTIONS') {
@@ -732,6 +756,7 @@ class BrowserCapture {
       else if (route) result = await this.#previewRoute(body, authorization);
       else if (collection) result = await this.#createCollection(body, authorization);
       else if (captureStatus) result = this.#captureStatus(body?.requestId, authorization);
+      else if (locate) result = await this.#locateCapture(body?.requestId, authorization);
       else {
         request.setTimeout(60_000);
         result = await this.#capture(body, authorization);

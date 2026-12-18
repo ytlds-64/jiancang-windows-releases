@@ -1,10 +1,10 @@
 'use strict';
 
 (() => {
-  const gap = 12;
+  const gap = 7;
   const captionHeight = 43;
   const listRowHeight = 54;
-  const motionDuration = 190;
+  const motionDuration = 215;
 
   const bound = (value, min, max) => Math.min(max, Math.max(min, value));
   const validRatio = value => Number.isFinite(value) && value > 0;
@@ -127,6 +127,8 @@
     let dirtyLayout = false;
     let pendingLayout = false;
     let pendingAnimation = false;
+    let pendingViewportPreservation = false;
+    let mediaLayoutTimer;
     const ratios = new Map();
     const cards = new Map();
     const departing = new Set();
@@ -270,16 +272,11 @@
             transform: `translate(${dx}px, ${dy}px) scale(${previous.width / box.width}, ${previous.height / box.height})`,
           },
           { transformOrigin: 'top left', transform: 'none' },
-        ], { duration: motionDuration, easing: 'cubic-bezier(.2,.75,.3,1)' });
+        ], { duration: motionDuration, easing: 'cubic-bezier(.22,.78,.26,1)' });
       }
     }
 
-    function recalculate({ animate = false, replacing = false, preserveViewport = false } = {}) {
-      const nextWidth = gallery.clientWidth;
-      if (nextWidth < 1) {
-        dirtyLayout = true;
-        return;
-      }
+    function recalculate({ animate = false, replacing = false, preserveViewport = false, resizePanels } = {}) {
       const previous = viewport();
       const useMotion = animate && !reducedMotion.matches && scroller.clientHeight > 0 &&
         getComputedStyle(scroller).visibility === 'visible';
@@ -291,6 +288,14 @@
             if (box.width > 0 && box.height > 0) boxes.set(id, box);
           }
         }
+      }
+      // Capture the old screen coordinates before the left edge or the available
+      // width changes. Commit the grid once and interpolate only visible cards.
+      resizePanels?.();
+      const nextWidth = gallery.clientWidth;
+      if (nextWidth < 1) {
+        dirtyLayout = true;
+        return;
       }
       const canAnchor = (!replacing || preserveViewport) && scroller.scrollTop > 16;
       const anchors = canAnchor ? inRange(layout.lanes, previous.top, preserveViewport ? previous.bottom : previous.top + 4)
@@ -304,6 +309,8 @@
         departing.clear();
       }
 
+      if (mediaLayoutTimer !== undefined) clearTimeout(mediaLayoutTimer);
+      mediaLayoutTimer = undefined;
       width = nextWidth;
       dirtyLayout = false;
       const switchingMode = layout.isList !== (options.layout === 'list');
@@ -321,24 +328,37 @@
         scroller.scrollTop += target.y + safeOffset - viewport().top;
         break;
       }
-      updateViewport(boxes, replacing, switchingMode);
+      updateViewport(boxes, replacing || Boolean(resizePanels), switchingMode);
     }
 
-    function schedule(needsLayout = false, animate = false) {
+    function schedule(needsLayout = false, animate = false, preserveViewport = false) {
       pendingLayout ||= needsLayout;
       pendingAnimation ||= animate;
+      pendingViewportPreservation ||= preserveViewport;
       if (frame) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
         const doLayout = pendingLayout;
         const doAnimate = pendingAnimation;
-        pendingLayout = pendingAnimation = false;
-        if (doLayout) recalculate({ animate: doAnimate });
+        const preserveViewport = pendingViewportPreservation;
+        pendingLayout = pendingAnimation = pendingViewportPreservation = false;
+        if (doLayout) recalculate({ animate: doAnimate, preserveViewport });
         else updateViewport();
       });
     }
 
-    scroller.addEventListener('scroll', () => schedule(), { passive: true });
+    function scheduleMediaLayout() {
+      clearTimeout(mediaLayoutTimer);
+      mediaLayoutTimer = setTimeout(() => {
+        mediaLayoutTimer = undefined;
+        if (!layout.isList) schedule(true, false, true);
+      }, 140);
+    }
+
+    scroller.addEventListener('scroll', () => {
+      if (mediaLayoutTimer !== undefined) scheduleMediaLayout();
+      schedule();
+    }, { passive: true });
     if (setCardVisible) document.addEventListener('visibilitychange', () => refreshVisibility());
     new ResizeObserver(() => {
       const nextWidth = gallery.clientWidth;
@@ -356,7 +376,9 @@
           const candidate = lane[index];
           if (candidate.asset.importing) continue;
           const distance = Math.max(0, candidate.y - center, center - candidate.bottom);
-          if (distance < best) { chosen = candidate; best = distance; }
+          // Aspect-ratio division can round an exact gutter midpoint either
+          // way. Keep the first candidate when the difference is subpixel.
+          if (distance < best - 0.001) { chosen = candidate; best = distance; }
         }
         if (chosen) return chosen.asset.id;
       }
@@ -588,7 +610,15 @@
         if (!validRatio(ratio) || !layout.tiles.has(id) || ratios.get(id) === ratio) return;
         if (ratios.size >= 4096) ratios.delete(ratios.keys().next().value);
         ratios.set(id, ratio);
-        if (!layout.isList) schedule(true, true);
+        // Keep card positions stable while scrolling and settle dimensions
+        // together once the user pauses. Explicit layout switches still run immediately.
+        if (!layout.isList) scheduleMediaLayout();
+      },
+      resizePanels(apply) {
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        pendingLayout = pendingAnimation = pendingViewportPreservation = false;
+        recalculate({ resizePanels: apply, animate: true, preserveViewport: true });
       },
       relayout(nextOptions = {}) {
         const { animate = false, ...rest } = nextOptions;

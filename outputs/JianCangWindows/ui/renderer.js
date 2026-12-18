@@ -6,6 +6,10 @@ const labels = Object.freeze({ image: '图片', video: '视频', audio: '音频'
 const directlyPreviewableVideo = new Set(['mp4', 'm4v', 'mov', 'webm', 'ogv']);
 const originalImageFormats = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'ico']);
 const icons = Object.freeze({
+  leftRail: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16',
+  heart: 'M12 21 3.6 12.4C-1 7 6 0 12 6.5 18 0 25 7 20.4 12.4Z',
+  adjust: 'M3 6h9m5 0h4M3 12h4m5 0h9M3 18h9m5 0h4M12 6a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M7 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M12 18a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
+  film: 'M3 5h18v14H3zM9 5v14m6-14v14M3 9h6m6 0h6M3 15h6m6 0h6',
   all: 'M4 6h16v13H4zM8 3h8M7 15l3-3 3 3 2-2 2 2',
   star: 'm12 3 2.8 5.6 6.2.9-4.5 4.4 1.1 6.1-5.6-2.9-5.6 2.9 1.1-6.1-4.5-4.4 6.2-.9z',
   tray: 'M4 8h16l2 8v3H2v-3zM2 16h6l2 2h4l2-2h6',
@@ -58,7 +62,7 @@ const icons = Object.freeze({
 
 const sections = [
   { id: 'all', title: '全部素材', icon: 'all' },
-  { id: 'favorites', title: '收藏', icon: 'star' },
+  { id: 'favorites', title: '收藏', icon: 'heart' },
   { id: 'stash', title: '暂存选片', icon: 'multiselect' },
   { id: 'unfiled', title: '未分类', icon: 'tray' },
   { id: 'untagged', title: '未标注', icon: 'untagged' },
@@ -83,7 +87,7 @@ const viewerElement = byId('viewer');
 const viewerToolbar = viewerElement.querySelector('.viewer-toolbar');
 const windowsCaption = window.jiancang.windowsCaption === true;
 document.body.toggleAttribute('data-windows-caption', windowsCaption);
-if (windowsCaption) workspace.before(viewerToolbar);
+// A2 keeps the preview toolbar inside the center pane.
 const viewerViewport = byId('viewer-viewport');
 const viewerMedia = byId('viewer-media');
 const librariesDialog = byId('libraries-dialog');
@@ -119,6 +123,7 @@ let busy = false;
 let toastTimer;
 let visibleAssets = [];
 let visibleImports = [];
+let importPreviewFrame = 0;
 let previewableAssets = [];
 const previewIndices = new Map();
 let viewer = null;
@@ -214,7 +219,16 @@ const pickingShortlists = window.createJianCangPickingShortlists({
     return result?.ok === true && !(result.pending > 0);
   },
 });
-const suggestionTools = window.createJianCangAssetSuggestions({ bridge, notify: showToast,
+const backgroundTasks = window.createJianCangBackgroundTasks({ bridge,
+  getLibraries: () => state.libraries.filter(entry => entry.kind === 'local' || entry.kind === 'jiancang').map(entry => ({
+    id: entry.id, name: libraryName(entry), writable: entry.status === 'available' && isWritable(entry),
+  })),
+  openImport: options => void intake.open(options),
+  openSuggestions: options => void suggestionTools.open(undefined, options),
+  openCapture: () => void browserCaptureTools.open({ showHistory: true }),
+  manageLibraries: openLibraryManager,
+});
+const suggestionTools = window.createJianCangAssetSuggestions({ bridge, notify: showToast, onTaskSummary: backgroundTasks.updateSuggestions,
   openEagleWrite: id => configureEagleWrite(id, true),
   openSyncStatus(id) {
     openSyncPanel(id);
@@ -269,8 +283,13 @@ const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: 
     if (settings?.open) await new Promise(resolve => settings.addEventListener('close', resolve, { once: true }));
   },
 });
+const pdfTextIndex = window.createJianCangPdfTextIndex({
+  revisionFor: assetContentRevision,
+  urlFor: asset => assetURL('pdf-original', asset),
+  onChange: () => renderGallery({ animate: false, preserveViewport: true }),
+});
 const assetSearch = window.createJianCangAssetSearch({ input: searchInput, shell: byId('search-shell'),
-  onChange: resetGallery, recognizedText: asset => visual.record(asset)?.text });
+  onChange: resetGallery, recognizedText: asset => visual.record(asset)?.text, pdfMatch: asset => pdfTextIndex.match(asset) });
 const smart = window.createJianCangSmartCollections({ list: byId('smart-collection-list'),
   capture: captureView, apply: applySmartCollection, describe: describeSmartCollection,
   onChange: () => { renderNavigation(); renderGallery({ animate: false }); },
@@ -316,6 +335,10 @@ const browserCaptureTools = window.createJianCangBrowserCapture({ bridge, getCol
   getDefaultTarget: localTarget, notify: showToast,
   getLibraries: () => state.libraries.filter(entry => entry.status === 'available' && isWritable(entry) && !entry.syncLogIncomplete),
 });
+bridge.onBrowserCaptureLocate?.(({ libraryId, assetId, collectionId }) => {
+  const result = locateReadingAsset(libraryId, assetId, collectionId);
+  if (!result.ok) showToast(result.message);
+});
 const offlineReader = window.createJianCangOfflineWeb({ bridge, notify: showToast });
 const exportTools = window.createJianCangStructuredExport({ bridge, notify: showToast });
 const imageConversion = window.createJianCangImageConversion({ bridge });
@@ -340,7 +363,7 @@ const storageTools = window.createJianCangStorageManagement({ bridge, notify: sh
 const syncConflicts = window.createJianCangSyncConflicts({ bridge, notify: showToast });
 const intake = window.createJianCangLocalIntake({ bridge, getLibraries: writableLibraries, getCopyLibraries: copyDestinations, getCollections: localCollections,
   getTarget: localTarget, getDropTarget: currentLibraryTarget, getPreviewScope: importPreviewScope,
-  hasImportedAsset: hasImportPreviewResult, onPreviewChange: () => renderGalleryGrid({ importsOnly: true, preserveViewport: true }),
+  hasImportedAsset: hasImportPreviewResult, onPreviewChange: scheduleImportPreviews,
   collectionDragType, onCreated(next, id) {
     if (librariesDialog.open) librariesDialog.close();
     state = next;
@@ -357,6 +380,7 @@ const preferences = loadPreferences();
 const selectionStashKey = 'jiancang.selection-stash.v1';
 const selectionStash = readSelectionStash();
 const savedWorkspaces = window.createJianCangBrowseWorkspace(localStorage);
+const collectionLayouts = window.createJianCangCollectionLayouts(localStorage);
 let scopeId = preferences.scopeId;
 let workspaceRestorePending = true;
 let workspaceSaveTimer;
@@ -372,12 +396,14 @@ function loadPreferences() {
     typeof entry[0] === 'string' && Number.isFinite(entry[1])).slice(-200) : [];
   return {
     layout: ['rows', 'list'].includes(saved.layout) ? saved.layout : 'masonry',
-    tileSize: clamp(Number(saved.tileSize) || 170, 108, 310),
-    captions: saved.captions !== false,
+    tileSize: clamp(Number(saved.tileSize) || 162, 108, 310),
+    captions: saved.captions === true,
+    filmstrip: saved.filmstrip !== false,
+    railHidden: saved.railHidden === true,
     inspector: saved.inspector !== false,
-    inspectorWidth: clamp(Number(saved.inspectorWidth) || 310, 228, 520),
+    inspectorWidth: clamp(Number(saved.inspectorWidth) || 344, 228, 520),
     sidebarWidth: Number.isFinite(saved.sidebarWidth) ? clamp(saved.sidebarWidth, 152, 420) : null,
-    theme: saved.theme === 'light' ? 'light' : 'dark',
+    theme: saved.theme === 'dark' ? 'dark' : 'light',
     autoAdvanceRating: saved.autoAdvanceRating === true,
     scopeId: typeof saved.scopeId === 'string' ? saved.scopeId : null,
     recent,
@@ -387,6 +413,40 @@ function loadPreferences() {
 function savePreferences() {
   try { localStorage.setItem(preferencesKey, JSON.stringify(preferences)); }
   catch { /* A read-only profile can still use the current settings. */ }
+}
+
+function collectionLayoutKey() {
+  if (section !== 'collection') return null;
+  const collection = directories.get(collectionId);
+  // Real collection IDs are prefixed by their registered library ID. The
+  // synthetic library-root rows share the default gallery appearance.
+  return collection && !collection.sourceLibraryId ? collection.id : null;
+}
+
+function galleryLayout() {
+  return collectionLayouts.read(collectionLayoutKey(), preferences);
+}
+
+function syncGalleryLayout(layout = galleryLayout()) {
+  const key = collectionLayoutKey();
+  layoutSelect.value = layout.layout;
+  preferredSize.value = layout.tileSize;
+  byId('toggle-captions').setAttribute('aria-pressed', String(layout.captions));
+  byId('gallery-use-default').hidden = !collectionLayouts.has(key);
+  layoutSelect.title = key ? '当前集合的显示设置' : '默认图库显示设置';
+}
+
+function applyGalleryLayout(patch, persist = true) {
+  const key = collectionLayoutKey();
+  if (key) collectionLayouts.update(key, patch);
+  else Object.assign(preferences, patch);
+  const layout = galleryLayout();
+  syncGalleryLayout(layout);
+  continuous.relayout({ ...layout, animate: true });
+  if (persist) {
+    if (key) collectionLayouts.save();
+    else savePreferences();
+  }
 }
 
 function readSelectionStash() {
@@ -608,7 +668,7 @@ function currentLibraryTarget() {
 }
 
 function localTarget() {
-  const context = currentLibraryTarget();
+  const context = currentLibraryTarget() ?? (state.libraries.length === 1 ? { id: state.libraries[0].id, collection: null } : null);
   return context && isWritable(state.libraries.find(entry => entry.id === context.id)) ? context : null;
 }
 
@@ -1258,7 +1318,10 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   startupPage.hidden = true;
   byId('connection-page').hidden = connected;
   for (const id of ['search-shell', 'refresh-button', 'toggle-inspector', 'project-boards-button', 'picking-shortlists-button']) byId(id).hidden = !connected;
-  if (!connected) assetSearch.close();
+  if (!connected) {
+    assetSearch.close();
+    pdfTextIndex.update([], null);
+  }
   byId('recover-libraries-button').hidden = !connected;
   byId('cloud-originals-button').hidden = cloudLibraries().length === 0;
   renderLibraries();
@@ -1302,6 +1365,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   renderNavigationHistory();
   renderLocalControls();
   void intake.updateQueue();
+  backgroundTasks.updateLibraries();
   tags.refresh();
   if (byId('sync-write-dialog').open) renderSyncPanel();
   void suggestionTools.refreshAccess();
@@ -2128,7 +2192,7 @@ function openFoundCollection(item) {
   byId('collection-tree').querySelector('.is-current')?.scrollIntoView({ block: 'nearest' });
 }
 
-function locateReadingAsset(libraryId, sourceId) {
+function locateReadingAsset(libraryId, sourceId, destinationId) {
   const catalog = catalogEntries().find(entry => entry.libraryId === libraryId);
   const asset = catalog?.library.assets.find(item => item.id === sourceId);
   if (!asset) return { ok: false, message: '这个素材暂不可定位，请重新读取素材库。' };
@@ -2139,7 +2203,11 @@ function locateReadingAsset(libraryId, sourceId) {
   assetSearch.restore('');
   assetFilters.reset({ notify: false });
   visual.restore({}, false);
-  selectView(asset.trashed ? 'trash' : 'all', null, { record: false });
+  const destination = !asset.trashed && asset.collectionIds?.includes(destinationId)
+    ? catalog.library.collections.find(item => item.id === destinationId)
+    : undefined;
+  if (destination) revealCollectionAncestors(destination.id);
+  selectView(asset.trashed ? 'trash' : destination ? 'collection' : 'all', destination?.id ?? null, { record: false });
   const id = collectionKey(libraryId, sourceId);
   const card = continuous.focus(id);
   if (!card) return { ok: false, message: '这个素材暂不可定位，请重新读取素材库。' };
@@ -2332,6 +2400,11 @@ function renderNavigation() {
     }
     return row;
   }));
+  const other = librarySidebar.querySelector('.a2-extra');
+  if (other) {
+    other.replaceChildren(...views.querySelectorAll('[data-section="stash"],[data-section="untagged"],[data-section="recent"]'));
+    if (other.querySelector('.is-current')) other.parentElement.open = true;
+  }
   const tree = byId('collection-tree');
   const writable = new Set(writableLibraries().map(entry => entry.id));
   const fragment = document.createDocumentFragment();
@@ -2455,15 +2528,17 @@ function browseAssets() {
   const matchesSearch = assetSearch.matcher();
   const matchesSmart = smart.matcher();
   const comparison = visual.comparison;
-  const matching = browseCatalog.assets.filter(asset => {
+  const candidates = browseCatalog.assets.filter(asset => {
     if (!insideView(asset, section, collectionId, directories) || !visual.matches(asset)) return false;
     if (matchesSmart && !matchesSmart(asset)) return false;
     if (comparison) return true;
     const kind = asset.extension === 'livp' ? 'image' : asset.kind;
     if (type !== 'all' && kind !== type) return false;
     if (!assetFilters.matches(asset)) return false;
-    return !matchesSearch || matchesSearch(asset);
+    return true;
   });
+  pdfTextIndex.update(candidates, comparison ? null : assetSearch.pdfTerms());
+  const matching = comparison || !matchesSearch ? candidates : candidates.filter(matchesSearch);
   const sort = sortSelect.value;
   if (comparison) return matching.sort((a, b) => comparison.ranks.get(a.id) - comparison.ranks.get(b.id));
   const byDate = (a, b) => (b.importedAt || '').localeCompare(a.importedAt || '');
@@ -2546,9 +2621,9 @@ function loadThumbnail(image, asset, canUseOriginal, handlers) {
 }
 
 function scheduleCardPosters() {
-  if (cardPosterPumpScheduled) return;
+  if (cardPosterPumpScheduled || !queuedCardPosters.size || activeCardPosters >= maximumActiveCardPosters) return;
   cardPosterPumpScheduled = true;
-  queueMicrotask(() => {
+  requestAnimationFrame(() => {
     // A same-frame scroll or layout change may have moved a queued card.
     continuous.refreshVisibility();
     while (activeCardPosters < maximumActiveCardPosters && queuedCardPosters.size) {
@@ -2656,7 +2731,7 @@ function mountCardThumbnail(picture, asset, button) {
   }
   thumbnail.alt = '';
   thumbnail.loading = 'lazy';
-  thumbnail.decoding = asset.importing ? 'async' : 'sync';
+  thumbnail.decoding = 'async';
   thumbnail.draggable = false;
   const loaded = () => {
     if (waveform) picture.classList.add('audio-waveform-ready');
@@ -2666,7 +2741,6 @@ function mountCardThumbnail(picture, asset, button) {
   };
   if (asset.kind === 'video' && window.jiancangTauriPlatform?.fetchThumbnail) {
     thumbnail.loading = 'eager';
-    thumbnail.decoding = 'async';
     mountVideoCardPoster(thumbnail, asset, button, visible, loaded);
   } else {
     loadThumbnail(thumbnail, asset, asset.available && (asset.kind === 'image' || asset.extension === 'livp'),
@@ -2858,6 +2932,7 @@ function galleryTitle() {
   breadcrumbs.textContent = parentNames.reverse().join(' / ');
   title.textContent = visual.comparison ? '相似图片'
     : smart.active?.name || folder?.name || sections.find(view => view.id === section)?.title || '全部素材';
+  title.title = [breadcrumbs.textContent, title.textContent].filter(Boolean).join(' / ');
 }
 
 function renderGallery({ animate = true, preserveViewport = false } = {}) {
@@ -2903,15 +2978,28 @@ function renderGallery({ animate = true, preserveViewport = false } = {}) {
   }
 }
 
+function scheduleImportPreviews() {
+  if (importPreviewFrame) return;
+  importPreviewFrame = requestAnimationFrame(() => {
+    importPreviewFrame = 0;
+    renderGalleryGrid({ importsOnly: true, preserveViewport: true });
+  });
+}
+
 function renderGalleryGrid({ animate = false, preserveViewport = false, importsOnly = false } = {}) {
+  if (importPreviewFrame) {
+    cancelAnimationFrame(importPreviewFrame);
+    importPreviewFrame = 0;
+  }
   if (!browseCatalog) return;
   const importing = intake.previewItems();
   if (importsOnly && importing.length === visibleImports.length &&
       importing.every((asset, index) => asset === visibleImports[index])) return;
   visibleImports = importing;
   const presented = importing.length ? [...importing, ...visibleAssets] : visibleAssets;
-  continuous.render(presented, { layout: preferences.layout, tileSize: preferences.tileSize,
-    captions: preferences.captions, selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport });
+  const layout = galleryLayout();
+  syncGalleryLayout(layout);
+  continuous.render(presented, { ...layout, selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport });
   const inStash = section === 'stash';
   const unavailable = inStash ? [...selectionStash].filter(id => {
     const asset = assetById.get(id);
@@ -2920,7 +3008,10 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
   const unavailableText = unavailable ? ` · ${counts.format(unavailable)} 项暂不可用` : '';
   const retentionText = section === 'trash' && state.libraries.some(entry =>
     entry.kind === 'local' && (scopeId === null || scopeId === entry.id)) ? ' · 本地库保留 30 天' : '';
-  byId('gallery-count').textContent = `${counts.format(presented.length)} 份${unavailableText}${retentionText}`;
+  const { completed, total, skipped } = pdfTextIndex.progress();
+  const pdfStatus = total > completed ? ` · 搜索 PDF 正文 ${counts.format(completed)}/${counts.format(total)}`
+    : skipped ? ` · ${counts.format(skipped)} 份 PDF 未完整读取正文` : '';
+  byId('gallery-count').textContent = `${counts.format(presented.length)} 份${unavailableText}${retentionText}${pdfStatus}`;
   renderEmptyResults(presented.length === 0);
 }
 
@@ -2929,11 +3020,13 @@ function renderEmptyResults(empty) {
   element.hidden = !empty;
   if (!empty) return;
   const filtered = searchInput.value.trim().length > 0 || assetFilters.activeCount > 0 || visual.active;
-  const title = filtered ? '没有匹配的素材' :
+  const progress = pdfTextIndex.progress();
+  const searchingPdf = progress.total > progress.completed;
+  const title = searchingPdf ? '正在搜索 PDF 正文…' : filtered ? '没有匹配的素材' :
     section === 'stash' ? selectionStash.size ? '暂存素材暂不可用' : '暂存选片为空' :
       section === 'recent' ? '还没有查看记录' : section === 'untagged' ? '没有未标注素材' : '这里还没有素材';
   element.replaceChildren(glyph(filtered ? 'search' : 'tray'), node('h2', '', title));
-  if (filtered) element.append(node('p', '', '试试其他关键词，或清除文件类型筛选。'), makeButton('清除筛选', null, 'outline-button', () => {
+  if (filtered && !searchingPdf) element.append(node('p', '', '试试其他关键词，或清除文件类型筛选。'), makeButton('清除筛选', null, 'outline-button', () => {
     assetSearch.restore('');
     assetFilters.reset({ notify: false });
     visual.restore({}, false);
@@ -3647,7 +3740,8 @@ function mountMedia(element, asset, onMediaChange) {
   }
   if (asset.kind === 'pdf') {
     pdfPreviews.set(element, window.mountJianCangPdfPreview(element, {
-      url: assetURL('pdf-original', asset), asset, makeButton, initialPage: pdfPages.get(asset.id) ?? 1,
+      url: assetURL('pdf-original', asset), asset, makeButton,
+      initialPage: pdfTextIndex.match(asset)?.page ?? pdfPages.get(asset.id) ?? 1,
       onPage: page => {
         pdfPages.delete(asset.id);
         pdfPages.set(asset.id, page);
@@ -3894,6 +3988,7 @@ function finishCloseViewer(closing, restore, from) {
   viewerViewport.classList.remove('is-panning');
   browser.classList.remove('is-viewing');
   document.body.classList.remove('in-viewer');
+  a2.clearFilm();
   workspace.classList.remove('viewer-focus');
   scrollingGallery.inert = false;
   document.querySelector('.gallery-toolbar').inert = false;
@@ -3960,6 +4055,7 @@ function updateViewer() {
     if (still) still.alt = asset.name;
   }
   viewer.mediaName = asset.name;
+  a2.updateFilm(asset, index);
   renderInspector();
   updateViewerGeometry();
 }
@@ -4432,7 +4528,7 @@ function inspectorPalette(asset, indexed) {
     menu.setAttribute('popover', 'auto');
     menu.setAttribute('role', 'group');
     menu.setAttribute('aria-label', '复制色板格式');
-    const copy = makeButton('复制色板', 'copy', 'inspector-palette-copy', () => {
+    const copy = makeButton('取色盘', 'copy', 'inspector-palette-copy', () => {
       if (menu.matches(':popover-open')) {
         menu.hidePopover();
         return;
@@ -4444,6 +4540,7 @@ function inspectorPalette(asset, indexed) {
       menu.style.top = `${clamp(box.bottom + 4, 8, innerHeight - menu.offsetHeight - 8)}px`;
       menu.firstElementChild.focus({ preventScroll: true });
     });
+    copy.title = '复制色板';
     copy.setAttribute('aria-expanded', 'false');
     menu.addEventListener('toggle', event => copy.setAttribute('aria-expanded', String(event.newState === 'open')));
     menu.addEventListener('keydown', event => {
@@ -4476,6 +4573,7 @@ function inspectorPalette(asset, indexed) {
     const key = assetURL('palette-image', asset);
     if (!inspectorPalettes.has(key)) {
       const sample = makePhoto('');
+      sample.crossOrigin = 'anonymous';
       const colors = new Promise(resolve => {
         sample.addEventListener('load', () => {
           try { resolve(sampleInspectorColors(sample)); }
@@ -4994,7 +5092,7 @@ function makeBatchInspector() {
   menu.setAttribute('aria-label', '所选素材操作');
   menu.setAttribute('aria-haspopup', 'menu');
   actions.append(menu, close);
-  header.append(node('h2', '', '详情'), actions);
+  header.append(node('h2', '', '素材详情'), actions);
 
   const selection = node('div', 'inspector-body inspector-selection');
   const stack = node('div', 'inspector-selection-stack');
@@ -5428,7 +5526,8 @@ function renderInspector() {
   const { sourceRevision, ...metadata } = asset;
   const stageHidden = asset.kind === 'audio' && !!viewer;
   const stageKey = JSON.stringify([previewKey(asset), stageHidden]);
-  const key = JSON.stringify([metadata, memberships, collections, stageKey, scopeId === null, gate?.text, gate?.label]);
+  const matchedPdfPage = pdfTextIndex.match(asset)?.page;
+  const key = JSON.stringify([metadata, memberships, collections, stageKey, matchedPdfPage, scopeId === null, gate?.text, gate?.label]);
   if (key === selectionKey) {
     updateInspectorVideoMetadata();
     return;
@@ -5455,7 +5554,7 @@ function renderInspector() {
   preview.dataset.inspectedAsset = asset.id;
 
   const header = node('div', 'preview-head');
-  const title = node('h2', '', '详情');
+  const title = node('h2', '', '素材详情');
   if (gate) title.append(node('span', 'inspector-access-badge', '只读'));
   const close = makeButton('', 'close', 'icon-button', toggleInspector);
   close.id = 'close-preview-button';
@@ -5470,7 +5569,7 @@ function renderInspector() {
     headerActions.append(favorite);
   }
   const openMore = event => void showAssetMenu(asset, null, null, event);
-  const more = makeButton('', 'more', 'icon-button', openMore);
+  const more = makeButton('', 'adjust', 'icon-button', openMore);
   more.addEventListener('keydown', event => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     event.preventDefault();
@@ -5527,6 +5626,16 @@ function renderInspector() {
   const addParam = (label, value) => { if (value) params.append(node('dt', '', label), node('dd', '', value)); };
   addParam('类型', asset.extension === 'livp' ? '实况照片' : (asset.extension || labels[asset.kind]));
   addParam('大小', formatBytes(asset.byteCount));
+  if (matchedPdfPage) {
+    const jump = makeButton(`第 ${matchedPdfPage} 页`, null, 'outline-button', () => {
+      const control = pdfPreviews.get(viewer?.assetId === asset.id ? viewerMedia : stage);
+      if (!control?.goTo(matchedPdfPage) && !viewer) openViewer(asset);
+    });
+    jump.setAttribute('aria-label', `跳到 PDF 正文命中的第 ${matchedPdfPage} 页`);
+    const pageCell = node('dd');
+    pageCell.append(jump);
+    params.append(node('dt', '', '正文命中'), pageCell);
+  }
   const original = stage.querySelector('img[data-preview-original]') ||
     (viewer?.assetId === asset.id ? viewerMedia.querySelector('img[data-preview-original]') : null);
   const dimensions = inspectorDimensions(asset, original);
@@ -5566,9 +5675,15 @@ function renderInspector() {
     info.append(details);
   }
   body.append(info);
+  a2.formatInspector(body, params, header);
   if (reuseStage) preview.firstElementChild.replaceWith(header);
   else preview.replaceChildren(header, body);
   updateInspectorVideoMetadata();
+  if (!sameAsset && !preview.hidden) {
+    motion(body.querySelector('.inspector-editor'), [
+      { opacity: .7, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' },
+    ], 145);
+  }
   preview.scrollTop = scrollTop;
   if (focused) {
     const button = [...preview.querySelectorAll('[data-quick-action]')].find(control => control.dataset.quickAction === focused);
@@ -5599,15 +5714,16 @@ function updateInspectorVisibility() {
 
 function toggleInspector() {
   const fromInspector = preview.contains(document.activeElement);
-  if (viewer?.focus) {
-    preferences.inspector = true;
-    toggleViewerFocus();
-  } else {
-    preferences.inspector = !preferences.inspector;
-    updateInspectorVisibility();
-  }
+  a2.changeLayout(preview, () => {
+    if (viewer?.focus) {
+      preferences.inspector = true;
+      toggleViewerFocus();
+    } else {
+      preferences.inspector = !preferences.inspector;
+      updateInspectorVisibility();
+    }
+  });
   savePreferences();
-  if (!preview.hidden) motion(preview, [{ opacity: 0, transform: 'translateX(9px)' }, { opacity: 1 }]);
   if (fromInspector) byId(viewer ? 'viewer-inspector' : 'toggle-inspector').focus();
 }
 
@@ -5756,6 +5872,7 @@ document.addEventListener('keydown', event => {
   if (event.isComposing || document.querySelector('dialog[open]')) return;
   const shortcut = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
+  if (document.querySelector('#a2-display:popover-open, #a2-viewer-actions:popover-open')) return;
   if (appMenu.matches(':popover-open')) {
     if (event.key === 'Escape') return;
     if (appMenu.contains(event.target)) {
@@ -5811,6 +5928,9 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     void intake.open();
     return;
+  }
+  if (viewer && !formFocused && !shortcut && !event.altKey && !event.repeat && key === 't') {
+    event.preventDefault(); byId('a2-film-toggle').click(); return;
   }
   if (viewer && event.key === 'Escape') {
     event.preventDefault();
@@ -6251,17 +6371,15 @@ byId('viewer-zoom').addEventListener('input', event => {
   const { minimum, maximum } = geometry;
   setViewerScale(minimum * Math.pow(maximum / minimum, event.currentTarget.valueAsNumber / 100));
 });
-preferredSize.value = preferences.tileSize;
-preferredSize.addEventListener('input', () => {
-  preferences.tileSize = preferredSize.valueAsNumber;
-  continuous.relayout({ tileSize: preferences.tileSize, animate: true });
-});
-preferredSize.addEventListener('change', savePreferences);
-layoutSelect.value = preferences.layout;
+preferredSize.addEventListener('input', () => applyGalleryLayout({ tileSize: preferredSize.valueAsNumber }, false));
+preferredSize.addEventListener('change', () => { collectionLayouts.save(); savePreferences(); });
 layoutSelect.addEventListener('change', () => {
-  preferences.layout = layoutSelect.value;
-  savePreferences();
-  continuous.relayout({ layout: preferences.layout, animate: true });
+  if (layoutSelect.value === 'default') {
+    collectionLayouts.clear(collectionLayoutKey());
+    const layout = galleryLayout();
+    syncGalleryLayout(layout);
+    continuous.relayout({ ...layout, animate: true });
+  } else applyGalleryLayout({ layout: layoutSelect.value });
 });
 listHeader.addEventListener('click', event => {
   const column = event.target.closest('button[data-list-sort]');
@@ -6273,13 +6391,8 @@ listHeader.addEventListener('click', event => {
   renderGallery({ animate: false });
 });
 const captionsButton = byId('toggle-captions');
-captionsButton.setAttribute('aria-pressed', String(preferences.captions));
-captionsButton.addEventListener('click', () => {
-  preferences.captions = !preferences.captions;
-  captionsButton.setAttribute('aria-pressed', String(preferences.captions));
-  savePreferences();
-  continuous.relayout({ captions: preferences.captions, animate: true });
-});
+syncGalleryLayout();
+captionsButton.addEventListener('click', () => applyGalleryLayout({ captions: !galleryLayout().captions }));
 sortSelect.addEventListener('change', () => {
   reverseSort = false;
   resetGallery();
@@ -6293,6 +6406,7 @@ visual.element.prepend(glyph('search'));
 byId('visual-filter-slot').append(visual.element);
 byId('visual-filter-slot').append(naturalSearch);
 document.querySelector('.gallery-options').append(visual.chips);
+const a2 = createA2Workspace();
 smart.render();
 bridge.onDragUnavailable?.(token => {
   for (const [id, ready] of preparedDragCopies) if (ready.token === token) preparedDragCopies.delete(id);

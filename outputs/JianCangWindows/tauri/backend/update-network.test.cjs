@@ -198,7 +198,7 @@ test('keeps stable setup and signed channel independent of the earlier preview f
   const stable = new UpdateService(profile, { ...options, production: true });
   t.after(() => stable.close());
   await stable.initialize();
-  assert.equal(stable.status().source, null);
+  assert.deepEqual(stable.status().source, { url: stableChannel });
   assert.deepEqual(stable.status().defaultSource, { url: stableChannel });
   await stable.command('windows-update:restore-channel', [false]);
   assert.equal((await stable.command('windows-update:open-release')).releasePage, `${repository}/releases/tag/tauri-windows-x64`);

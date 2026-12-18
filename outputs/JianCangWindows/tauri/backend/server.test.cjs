@@ -76,13 +76,16 @@ test('Tauri reads one catalog at startup and polls only for a different state', 
     const { activeLibraryId } = await command('local:create', '状态测试', temp);
     let stateReads = 0;
     const polls = [];
+    const visibility = [];
+    const document = { visibilityState: 'hidden', addEventListener() {} };
     const window = { __TAURI__: { core: { invoke(operation, { name, args }) {
       assert.equal(operation, 'library_command');
       if (name === 'library:state') stateReads++;
+      if (name === 'desktop:status') visibility.push(args[0]);
       return command(name, ...args);
     } } } };
     const bridge = await fs.readFile(path.join(__dirname, '../frontend/tauri-platform.js'), 'utf8');
-    runInNewContext(bridge, { window, location: { hostname: 'tauri.localhost' }, document: { addEventListener() {} },
+    runInNewContext(bridge, { window, location: { hostname: 'tauri.localhost' }, document,
       setTimeout(callback, delay) { if (delay === 1200) polls.push(callback); } });
     const ipc = window.jiancangTauriPlatform.ipcRenderer;
     const states = [];
@@ -105,10 +108,13 @@ test('Tauri reads one catalog at startup and polls only for a different state', 
     await poll();
     assert.equal(stateReads, 1);
     assert.equal(states.length, 1);
+    assert.deepEqual(visibility, [false]);
 
     await command('local:mutate', activeLibraryId, { action: 'createCollection', name: '新集合' });
+    document.visibilityState = 'visible';
     await poll();
     assert.equal(stateReads, 2);
+    assert.deepEqual(visibility, [false, true]);
     assert.equal(states.length, 2);
     assert.notEqual(states[1].libraryRevision, initial.libraryRevision);
     assert.equal(states[1].library.collections[0].name, '新集合');

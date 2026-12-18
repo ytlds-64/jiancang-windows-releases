@@ -18,7 +18,6 @@
 .ai-help { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .ai-recipient { margin-top: 3px; }
 .ai-progress { width: min(180px, 70%); height: 8px; accent-color: var(--accent); }
-.ai-background-task { color: var(--active-ink); white-space: nowrap; }
 .ai-checkpoint-warning { color: var(--active-ink); margin-top: 4px; }
 .ai-review-body { overflow: auto; min-width: 0; overscroll-behavior: contain; }
 .ai-review-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 11px; padding: 6px 18px; border-top: 1px solid var(--line); }

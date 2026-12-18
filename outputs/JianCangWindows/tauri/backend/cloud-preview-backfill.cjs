@@ -3,10 +3,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { execFile } = require('node:child_process');
-const { promisify } = require('node:util');
+const { localFileAvailability } = require('../../original-file.cjs');
 
-const run = promisify(execFile);
 const maximumOriginalBytes = 512 * 1024 ** 2;
 const assetIdPattern = /^[a-f0-9]{64}$/;
 const batchSize = 8;
@@ -17,19 +15,7 @@ async function localOriginal(file, byteCount, signal) {
   const info = await fs.lstat(file);
   if (!info.isFile() || info.isSymbolicLink() || info.size !== byteCount) return false;
   if (process.platform !== 'win32') return info.blocks * 512 >= byteCount;
-  // The provider may report full logical length even before it has the bytes.
-  // File.GetAttributes checks the metadata without opening a data handle.
-  const windows = process.env.SystemRoot;
-  if (!windows || !path.isAbsolute(windows)) return false;
-  const executable = path.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const filename = Buffer.from(file, 'utf8').toString('base64');
-  const command = `$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${filename}')); ` +
-    'try { [int][IO.File]::GetAttributes($p) } catch { exit 1 }';
-  const encoded = Buffer.from(command, 'utf16le').toString('base64');
-  const { stdout } = await run(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-    { signal, timeout: 3000, windowsHide: true, maxBuffer: 2048 });
-  const raw = stdout.trim();
-  return /^\d+$/.test(raw) && !(Number(raw) & 0x441000);
+  return (await localFileAvailability([file], signal))[0];
 }
 
 function createCloudPreviewBackfill(service, { previewEligible, publish }) {

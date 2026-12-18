@@ -184,6 +184,49 @@ test('format 6 opens plain filenames and keeps verified fallback candidates acro
   await assert.rejects(readLibrary(root), { code: 'UNSAFE_PATH' });
 });
 
+test('format 6 finds a local original with an absent location record by checking its content', async t => {
+  const root = await workspace(t, 6);
+  await publish(root, { counter: 1, number: 20, changes: assetFields() });
+  const original = await writeBlob(root, ['集合', '另一集合', '移动后改名 (2).png']);
+  const wrongContents = Buffer.alloc(image.length, 9);
+  const wrongFile = await writeBlob(root, ['未分类', '样片.png'], wrongContents);
+
+  const catalog = await readLibrary(root);
+  assert.equal(catalog.assets[0].available, true);
+  assert.equal(catalog.originals.get(sha256), original);
+  assert.deepEqual(catalog.originalCandidates.get(sha256), [original]);
+  assert.deepEqual(await fs.readFile(original), image);
+  assert.deepEqual(await fs.readFile(wrongFile), wrongContents);
+  await assert.rejects(fs.stat(path.join(root, 'blobs', '.locations')), { code: 'ENOENT' });
+
+  const canonical = await writeBlob(root, ['.incoming', `${sha256}.${id(20)}.png`]);
+  assert.equal((await readLibrary(root)).originals.get(sha256), canonical);
+});
+
+test('format 6 recovers a moved original while preserving the stale location record', async t => {
+  const root = await workspace(t, 6);
+  await publish(root, { counter: 1, number: 20, changes: assetFields() });
+  const oldPath = ['集合', '旧集合', '样片.png'];
+  const locationRecord = JSON.stringify({ version: 1, paths: [oldPath] });
+  const record = await writeBlob(root, ['.locations', `${sha256}.${id(20)}.json`], locationRecord);
+  const moved = await writeBlob(root, ['集合', '新集合', '样片 (2).png']);
+
+  const catalog = await readLibrary(root);
+  assert.equal(catalog.assets[0].available, true);
+  assert.equal(catalog.originals.get(sha256), moved);
+  assert.deepEqual(await fs.readFile(moved), image);
+  assert.equal(await fs.readFile(record, 'utf8'), locationRecord);
+
+  await fs.unlink(moved);
+  await writeBlob(root, ['未分类', '样片.png'], Buffer.alloc(image.length, 1));
+  await writeBlob(root, ['未分类', '.样片.png.icloud']);
+  await writeBlob(root, ['其它目录', '样片.png']);
+  const unmatched = await readLibrary(root);
+  assert.equal(unmatched.assets[0].available, false);
+  assert.equal(unmatched.originals.has(sha256), false);
+  assert.deepEqual(unmatched.hydrationCandidates.get(sha256), [path.join(root, 'blobs', ...oldPath)]);
+});
+
 test('waits for missing causal ancestors before showing an independently arrived update', async t => {
   const root = await workspace(t);
   await publish(root, { counter: 1, number: 10, changes: assetFields() });

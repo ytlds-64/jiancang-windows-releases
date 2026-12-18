@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 const { candidateReleaseFormat, stableReleaseFormat, normalizeUpdateSource, updateFileName } = require('../../windows-update.cjs');
 const { createWindowsUpdater } = require('../../windows-updater.cjs');
@@ -9,10 +10,51 @@ const { createWindowsUpdateRequest } = require('./update-network.cjs');
 
 const releaseRepository = 'https://github.com/ytlds-64/jiancang-windows-releases';
 const windowsRequest = process.platform === 'win32' ? createWindowsUpdateRequest() : null;
+const installStages = new Map([
+  ['installing', '安装尚未确认完成。可检查安装窗口，或重新发起更新。'],
+  ['installed', '更新已安装，尚未确认新版自动打开。'],
+  ['reopened', '更新已安装，新版已自动打开。'],
+  ['webview-missing', '缺少 Microsoft Edge WebView2 Runtime。安装运行时后可重试。'],
+  ['install-failed', '安装失败。请查看安装程序详情，关闭正在运行的见藏后重试。'],
+  ['newer-installed', '系统中已有更高版本。请检查当前打开的是哪份见藏。'],
+  ['cancelled', '已取消安装，可以重试。'],
+  ['restart-failed', '更新已安装，自动打开失败。请从开始菜单启动见藏。'],
+  ['busy', '另一个见藏安装或卸载正在运行。请稍后重试。'],
+  ['interrupted', '安装程序意外退出，未能确认安装结果。可以重试。'],
+  ['close-failed', '旧版见藏未能退出。请关闭见藏及通知区域中的见藏后重试。'],
+  ['previous-restored', '更新未完成，已恢复旧版并请求打开。可以重新安装更新。'],
+  ['restart-unconfirmed', '更新已安装，暂时无法确认新版已经打开。可从开始菜单启动。'],
+]);
+const installerExitStages = new Map([[0, 'installed'], [1, 'install-failed'], [2, 'webview-missing'],
+  [4, 'newer-installed'], [5, 'busy'], [6, 'cancelled'], [7, 'restart-failed'], [8, 'close-failed'],
+  [9, 'previous-restored'], [10, 'restart-unconfirmed']]);
 
-async function launchInstaller(file) {
+function normalizeAttempt(value) {
+  return typeof value === 'string' && /^[a-f0-9]{32}$/.test(value) ? value : '';
+}
+
+function installOutcome(version, stage) {
+  return { version, stage, message: installStages.get(stage) };
+}
+
+async function readInstallReceipt(file) {
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128) return null;
+    const input = await fs.open(file);
+    try {
+      const { buffer, bytesRead } = await input.read(Buffer.alloc(129));
+      if (bytesRead > 128) return null;
+      const match = /^(\d{1,5}\.\d{1,5}\.\d{1,5})\|([a-z-]+)(?:\|([a-f0-9]{32}))?$/.exec(buffer.toString('ascii', 0, bytesRead).trim());
+      return match && installStages.has(match[2]) ? { ...installOutcome(match[1], match[2]), attempt: match[3] ?? '' } : null;
+    } finally { await input.close(); }
+  } catch { return null; }
+}
+
+async function launchInstaller(file, _release, attempt) {
   if (process.platform !== 'win32') throw new Error('请在 Windows 上运行见藏安装程序。');
-  const child = spawn(file, [], { cwd: path.dirname(file), detached: true, stdio: 'ignore' });
+  const args = attempt ? [`/ONLINEUPDATE=${attempt}`] : [];
+  const child = spawn(file, args, { cwd: path.dirname(file), detached: true, stdio: 'ignore' });
   const completion = new Promise(resolve => child.once('exit', resolve));
   await new Promise((resolve, reject) => {
     child.once('spawn', resolve);
@@ -29,23 +71,39 @@ class UpdateService {
   #cacheName;
   #releaseTag;
   #officialSource;
+  #installReceipt;
+  #lastInstall = null;
+  #confirmUntil = 0;
+  #confirming = false;
+  #reopenAttempt = '';
+  #activeAttempt = '';
   #ready = false;
 
-  constructor(profile, { version, installed, production = false, onChange, publicKey, request = windowsRequest, launch = launchInstaller }) {
+  constructor(profile, { version, installed, production = false, reopenRequested = false, reopenAttempt,
+    onChange, publicKey, request = windowsRequest, launch = launchInstaller }) {
     const releaseFormat = production ? stableReleaseFormat : candidateReleaseFormat;
     updateFileName(version, releaseFormat);
     this.#profile = profile;
     this.#localOnly = typeof request !== 'function';
     this.#cacheName = production ? 'windows-webview2-updates' : 'windows-tauri-updates';
+    if (production && installed) this.#installReceipt = path.join(profile, this.#cacheName, 'install-receipt.txt');
+    if (this.#installReceipt && reopenRequested) {
+      this.#reopenAttempt = normalizeAttempt(reopenAttempt);
+      this.#confirmUntil = Date.now() + 60_000;
+    }
     this.#releaseTag = production ? 'tauri-windows-x64' : 'tauri-windows-x64-preview';
     this.#officialSource = Object.freeze({ url: `${releaseRepository}/releases/download/${this.#releaseTag}/` });
     this.#updater = createWindowsUpdater({
       cacheName: this.#cacheName, profile, version, installed: installed === true,
       publicKey: publicKey ?? require('../../update-trust.json').publicKey,
-      releaseFormat, request, launch,
+      releaseFormat, request, launch: this.#installReceipt ? (file, release) => {
+        this.#activeAttempt = randomUUID().replaceAll('-', '');
+        return launch(file, release, this.#activeAttempt);
+      } : launch,
+      reportInstallerExit: production ? (code, release) => this.#finishInstall(code, release.version) : undefined,
       defaultSource: this.#localOnly ? null : this.#officialSource,
-      // Select the isolated GitHub tag explicitly until a signed release is available there.
-      activateDefaultSource: false,
+      // The stable tag already carries signed releases. Keep preview opt-in.
+      activateDefaultSource: production,
       normalizeSource: source => {
         const normalized = normalizeUpdateSource(source);
         if (this.#localOnly && normalized.url) throw new Error('请先选择包含已签名更新文件的文件夹。');
@@ -60,7 +118,8 @@ class UpdateService {
 
   #publicStatus(status) {
     const releasePage = status.source?.url === this.#officialSource.url ? `${releaseRepository}/releases/tag/${this.#releaseTag}` : undefined;
-    return { ...status, releasePage, localOnly: this.#localOnly };
+    return { ...status, releasePage, localOnly: this.#localOnly, lastInstall: this.#lastInstall,
+      autoReopen: Boolean(this.#installReceipt) };
   }
 
   async initialize() {
@@ -68,6 +127,10 @@ class UpdateService {
     const root = path.join(this.#profile, this.#cacheName);
     await fs.mkdir(root, { recursive: true, mode: 0o700 });
     if (!(await fs.lstat(root)).isDirectory()) throw new Error('更新缓存目录不可用。');
+    if (this.#installReceipt) {
+      const receipt = await readInstallReceipt(this.#installReceipt);
+      if (receipt) this.#lastInstall = installOutcome(receipt.version, receipt.stage);
+    }
     await this.#updater.initialize();
     this.#ready = true;
   }
@@ -75,6 +138,46 @@ class UpdateService {
   close() { this.#updater.close(); }
 
   status() { return this.#publicStatus(this.#updater.status()); }
+
+  async #finishInstall(code, version) {
+    const receipt = await readInstallReceipt(this.#installReceipt);
+    const matchingReceipt = receipt?.version === version && receipt.attempt === this.#activeAttempt;
+    let stage = installerExitStages.get(code) ?? 'interrupted';
+    if (code === 0 || code === 10) {
+      if (matchingReceipt && receipt.stage === 'reopened') stage = 'reopened';
+      else if (matchingReceipt && receipt.stage === 'installed') stage = 'restart-unconfirmed';
+      else stage = 'interrupted';
+    }
+    this.#lastInstall = installOutcome(version, stage);
+    const keepInstaller = ['interrupted', 'install-failed', 'close-failed', 'busy', 'previous-restored'].includes(stage);
+    return { phase: stage === 'reopened' ? 'current' : stage === 'cancelled' ? 'available' : 'error',
+      message: this.#lastInstall.message, keepInstaller };
+  }
+
+  async confirmReopened() {
+    if (!this.#ready || this.#confirming || Date.now() >= this.#confirmUntil) return;
+    this.#confirming = true;
+    let temp;
+    try {
+      const receipt = await readInstallReceipt(this.#installReceipt);
+      if (!receipt) return;
+      if (receipt.version !== this.#updater.status().version || receipt.stage !== 'installed' ||
+          receipt.attempt !== this.#reopenAttempt) {
+        this.#confirmUntil = 0;
+        return;
+      }
+      temp = path.join(path.dirname(this.#installReceipt), `install-receipt-${randomUUID()}.tmp`);
+      const attempt = receipt.attempt ? `|${receipt.attempt}` : '';
+      await fs.writeFile(temp, `${receipt.version}|reopened${attempt}`, { flag: 'wx' });
+      await fs.rename(temp, this.#installReceipt);
+      this.#lastInstall = installOutcome(receipt.version, 'reopened');
+      this.#confirmUntil = 0;
+    } catch { /* Retry from the visible window's next poll if Windows held the receipt open. */ }
+    finally {
+      if (temp) await fs.rm(temp, { force: true }).catch(() => {});
+      this.#confirming = false;
+    }
+  }
 
   async command(name, args = []) {
     const [first, second] = args;

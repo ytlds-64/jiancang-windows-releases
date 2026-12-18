@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('install', 'uninstall', 'remove-shortcuts')]
     [string]$Operation,
-    [switch]$Production
+    [switch]$Production,
+    [switch]$OnlineUpdate
 )
 
 $ErrorActionPreference = 'Stop'
@@ -185,8 +186,13 @@ function Test-RunningCandidates([string]$Name, $Paths, [bool]$CloseWindow) {
                 if ($Name -eq 'jiancang-tauri' -and $runningVersion -ge [version]'0.36.38') {
                     # A tray-hidden app has no accessible MainWindowHandle.
                     # The matching executable forwards this explicit installer request to its live instance.
-                    Start-Process -FilePath $module.FileName -ArgumentList '--jiancang-installation-exit'
                     [void]$requested.Add($start)
+                    $relay = Start-Process -FilePath $module.FileName -ArgumentList '--jiancang-installation-exit' -PassThru
+                    try {
+                        # The relay uses the same executable. If the main window is busy,
+                        # the next process scan must not spawn another relay for this one.
+                        [void]$requested.Add("$($relay.Id):$($relay.StartTime.ToUniversalTime().Ticks)")
+                    } finally { $relay.Dispose() }
                 } elseif ($candidate.CloseMainWindow()) {
                     [void]$requested.Add($start)
                 }
@@ -207,7 +213,7 @@ if ($Operation -eq 'remove-shortcuts') {
 }
 if ($Production -and $Operation -eq 'uninstall') { Assert-ProductionUninstaller }
 Add-Candidate $target
-if ($Operation -eq 'install') {
+if ($Operation -eq 'install' -and !$OnlineUpdate) {
     Add-InstalledCandidates
     if ($Production) { Add-InstalledLegacyApplications }
 }

@@ -705,11 +705,20 @@ fn start_capture_approvals(app: tauri::AppHandle) {
         let Ok(backend) = &state.0 else {
             return;
         };
+        let mut last_location = String::new();
         while let Some(window) = app.get_webview_window("main") {
             let status = tauri::async_runtime::block_on(
                 backend.call("browser-capture:worker-state", vec![]),
             );
             if let Ok(status) = status {
+                if let Some(id) = status["locateRequest"]["id"].as_str() {
+                    if last_location != id {
+                        last_location = id.to_owned();
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
                 if let Some(id) = status["pairing"]["id"].as_str() {
                     let button = "允许连接";
                     let result = window.dialog()

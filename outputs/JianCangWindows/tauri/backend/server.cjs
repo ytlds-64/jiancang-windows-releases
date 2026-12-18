@@ -79,7 +79,7 @@ async function commandBody(request) {
   return data;
 }
 
-async function start(profile, version, installed, downloads) {
+async function start(profile, version, installed, downloads, reopenRequested, reopenAttempt) {
   const marker = await fs.readFile(path.join(__dirname, '../../release-mode.json'), 'utf8').catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return '{}';
@@ -115,7 +115,9 @@ async function start(profile, version, installed, downloads) {
   let cloudRevision = 0;
   const cloud = new CloudService(service, { thumbnailCache: serveMedia,
     onChange: id => cloudRevisions.set(id, ++cloudRevision) });
-  const updates = new UpdateService(service.profile, { version, installed, production });
+  // Keep the Windows shell profile spelling used by NSIS, even when the
+  // library service resolves a redirected parent to its physical directory.
+  const updates = new UpdateService(profile, { version, installed, production, reopenRequested, reopenAttempt });
   let suggestionsRevision = 0;
   let searchRevision = 0;
   const ai = new AIService(service, visual, { onChange: channel => {
@@ -140,8 +142,9 @@ async function start(profile, version, installed, downloads) {
       return presetMigration ??= readLegacyPresets().finally(() => { presetMigration = undefined; });
     }
     if (name === 'desktop:status') {
-      const { historyRevision } = await capture.command('browser-capture:worker-state');
-      return { libraryRevision: libraryStateRevision(service.state()), historyRevision, suggestionsRevision, searchRevision,
+      if (args[0] === true) await updates.confirmReopened();
+      const { historyRevision, locateRequest, captureTasks } = await capture.command('browser-capture:worker-state');
+      return { libraryRevision: libraryStateRevision(service.state()), historyRevision, locateRequest, captureTasks, suggestionsRevision, searchRevision,
         inboxRevision: organizer.inboxRevision, duplicates: organizer.duplicateProgress(),
         cloudRevisions: Object.fromEntries(cloudRevisions), update: updates.status() };
     }
@@ -274,7 +277,8 @@ async function start(profile, version, installed, downloads) {
   process.once('SIGINT', () => void close());
 }
 
-start(process.argv[2], process.argv[3] || '0.0.0', process.argv[4] === 'installed', process.argv[5]).catch(error => {
+start(process.argv[2], process.argv[3] || '0.0.0', process.argv[4] === 'installed', process.argv[5],
+  process.argv[6] === '--online-update-reopen', process.argv[7]).catch(error => {
   process.stderr.write(`无法启动见藏素材库服务：${error?.message || '未知错误'}\n`);
   process.exit(1);
 });

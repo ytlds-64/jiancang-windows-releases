@@ -69,6 +69,13 @@ impl Backend {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        let mut startup = std::env::args_os().skip(1);
+        if installed && startup.next().is_some_and(|arg| arg == "--online-update-reopen") {
+            command.arg("--online-update-reopen");
+            if let Some(attempt) = startup.next() {
+                command.arg(attempt);
+            }
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

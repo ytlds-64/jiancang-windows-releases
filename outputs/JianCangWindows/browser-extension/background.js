@@ -15,6 +15,10 @@ const pendingTargetKey = 'captureTargetsV1';
 const pendingCaptureLimit = 60;
 const pendingCaptureBytes = 6 * 1024 ** 2;
 const pendingCaptureLifetime = 7 * 24 * 60 * 60 * 1000;
+const recentCaptureKey = 'recentCapturesV1';
+const recentCaptureLimit = 80;
+const batchDraftLimit = 80;
+const batchDraftLifetime = 30 * 60 * 1000;
 let activeCaptures = 0;
 let checkingBundledUpdate = false;
 let badgeTimer;
@@ -26,7 +30,10 @@ let captureSounds = Promise.resolve();
 let captureUsageWrites = Promise.resolve();
 let pendingCaptureWrites = Promise.resolve();
 let pendingCaptureFlush;
+let recentCaptureWrites = Promise.resolve();
+let batchDraftWrites = Promise.resolve();
 const activeCaptureIds = new Set();
+const retryableCaptureFailures = new Set([404, 409, 410, 415, 422, 500]);
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
@@ -418,9 +425,52 @@ async function waitForCapture(result, payload) {
   return result;
 }
 
-async function finishCapture(result, requestId, quiet) {
-  await rememberCaptureDestination(result, requestId);
-  if (!quiet) await announceCapture(result, requestId);
+function captureLabel(payload) {
+  const source = httpURL(payload.pageURL) || httpURL(payload.url);
+  return typeof payload.title === 'string' && payload.title.trim()
+    ? payload.title.trim().slice(0, 300) : source ? new URL(source).hostname : '网页采集';
+}
+
+function rememberCapture(result, payload, connection) {
+  if (!connection) return Promise.resolve();
+  recentCaptureWrites = recentCaptureWrites.then(async () => {
+    const { [recentCaptureKey]: stored } = await chrome.storage.local.get(recentCaptureKey);
+    const records = Array.isArray(stored) ? stored : [];
+    if (records.some(entry => entry.id === payload.requestId && entry.connection === connection)) return;
+    const source = httpURL(payload.pageURL) || httpURL(payload.url);
+    const title = typeof result.title === 'string' && result.title.trim() ? result.title.trim().slice(0, 300) : captureLabel(payload);
+    const record = { id: payload.requestId, connection, title, source, target: result.target,
+      kind: payload.kind, destination: typeof result.destination === 'string' ? result.destination.slice(0, 800) : '',
+      capturedAt: Date.now() };
+    await chrome.storage.local.set({ [recentCaptureKey]: [record, ...records].slice(0, recentCaptureLimit) });
+  }).catch(() => {});
+  return recentCaptureWrites;
+}
+
+async function savedCaptures() {
+  await recentCaptureWrites;
+  const connection = await currentCaptureConnection();
+  const { [recentCaptureKey]: stored } = await chrome.storage.local.get(recentCaptureKey);
+  return (Array.isArray(stored) ? stored : []).slice(0, recentCaptureLimit)
+    .map(({ connection: paired, ...entry }) => ({ ...entry, canLocate: Boolean(connection && paired === connection) }));
+}
+
+async function locateSavedCapture(id) {
+  if (!(await savedCaptures()).some(entry => entry.id === id && entry.canLocate)) {
+    throw new Error('此记录的原浏览器连接不可用。');
+  }
+  try { return await post('locate', { requestId: id }, { timeout: 5000 }); }
+  catch (error) {
+    if (error.status === 404 && error.message === '未找到此采集操作。') {
+      throw new Error('当前见藏版本还不支持从浏览器定位，请更新桌面版。');
+    }
+    throw error;
+  }
+}
+
+async function finishCapture(result, payload, connection, quiet) {
+  await Promise.all([rememberCaptureDestination(result, payload.requestId), rememberCapture(result, payload, connection)]);
+  if (!quiet) await announceCapture(result, payload.requestId);
   return result;
 }
 
@@ -466,15 +516,24 @@ function isDeferredCapture(error) {
   return error.transportUnavailable || error.processing || error.status === 429 || error.status === 503;
 }
 
-function flushPendingCaptures(retryBlocked = false) {
-  if (pendingCaptureFlush) return pendingCaptureFlush;
+function reportCaptureActivity() {
+  void chrome.runtime.sendMessage?.({ type: 'jiancang:capture-activity' }).catch(() => {});
+}
+
+function flushPendingCaptures(mode = 'waiting') {
+  if (pendingCaptureFlush) {
+    return mode === 'failed' ? pendingCaptureFlush.then(() => flushPendingCaptures(mode)) : pendingCaptureFlush;
+  }
+  const retryBlocked = mode !== 'waiting';
   pendingCaptureFlush = (async () => {
     const connection = await currentCaptureConnection();
     if (!connection) return;
     const entries = await updatePendingCaptures(entries => entries);
     let saved = 0;
-    for (const entry of entries.filter(item => item.connection === connection && (retryBlocked || !item.error) &&
-      !activeCaptureIds.has(item.payload.requestId)).slice(0, 4)) {
+    const eligible = entries.filter(item => item.connection === connection &&
+      (mode === 'failed' ? Boolean(item.error) : retryBlocked || !item.error) &&
+      !activeCaptureIds.has(item.payload.requestId));
+    for (const entry of mode === 'failed' ? eligible : eligible.slice(0, 4)) {
       if (await currentCaptureConnection() !== connection) break;
       const { payload } = entry;
       const remaining = await updatePendingCaptures(items => items);
@@ -482,16 +541,23 @@ function flushPendingCaptures(retryBlocked = false) {
       if (activeCaptureIds.has(payload.requestId)) continue;
       activeCaptureIds.add(payload.requestId);
       activeCaptures++;
+      reportCaptureActivity();
       try {
         const prior = await post('capture-status', { requestId: payload.requestId }, { timeout: 8000 }).catch(error => {
-          if (error.status !== 404 && !(retryBlocked && error.status === 409)) throw error;
+          if (error.status !== 404 && !(retryBlocked && retryableCaptureFailures.has(error.status))) throw error;
           return null;
         });
         const result = prior ?? await post('capture', payload, { timeout: 8000 });
-        if (result.pending) continue;
+        if (result.pending) {
+          if (entry.error) {
+            await updatePendingCaptures(items => items.map(item => item.payload.requestId === payload.requestId
+              ? { ...item, error: undefined } : item));
+          }
+          continue;
+        }
         if (!result.assetId || !result.target) throw new Error('见藏尚未确认保存结果。');
         await removePendingCapture(payload.requestId);
-        await finishCapture(result, payload.requestId, true);
+        await finishCapture(result, payload, connection, true);
         saved++;
       } catch (error) {
         if (isDeferredCapture(error) || error.status === 401) break;
@@ -500,6 +566,7 @@ function flushPendingCaptures(retryBlocked = false) {
       } finally {
         activeCaptureIds.delete(payload.requestId);
         activeCaptures--;
+        reportCaptureActivity();
       }
     }
     if (saved) await announce(true, `已补存 ${saved} 项采集。`);
@@ -510,12 +577,80 @@ function flushPendingCaptures(retryBlocked = false) {
 async function pendingCaptureStatus() {
   const connection = await currentCaptureConnection();
   const entries = await updatePendingCaptures(entries => entries);
-  return { ok: true, entries: entries.map(({ payload, connection: paired, error }) => ({
-    id: payload.requestId,
-    title: payload.title || new URL(httpURL(payload.pageURL) || httpURL(payload.url) || 'https://localhost').hostname,
-    kind: payload.kind,
-    error: paired === connection ? error : '原连接已失效。',
-  })) };
+  return { ok: true, entries: entries.map(({ payload, connection: paired, error }) => {
+    const canRetry = Boolean(connection && paired === connection);
+    return {
+      id: payload.requestId,
+      title: captureLabel(payload),
+      kind: payload.kind,
+      target: payload.target,
+      state: canRetry && activeCaptureIds.has(payload.requestId) ? 'saving' : !canRetry || error ? 'failed' : 'waiting',
+      canRetry,
+      error: canRetry ? error : '原连接已失效。',
+    };
+  }) };
+}
+
+async function retryPendingCapture(id, proposedTarget) {
+  if (typeof id !== 'string' || activeCaptureIds.has(id)) throw new Error('此项正在保存或已更改。');
+  const connection = await currentCaptureConnection();
+  const entry = (await updatePendingCaptures(entries => entries)).find(item => item.payload.requestId === id);
+  if (!entry || activeCaptureIds.has(id)) throw new Error('此项正在保存或已更改。');
+  if (!connection || entry.connection !== connection) throw new Error('原连接已失效，请在来源页面重新采集。');
+  activeCaptureIds.add(id);
+  activeCaptures++;
+  reportCaptureActivity();
+  let payload = entry.payload;
+  try {
+    // Read back the original receipt before changing its request identifier. A
+    // lost response may conceal an already saved or in-progress import.
+    const prior = await post('capture-status', { requestId: id }, { timeout: 8000 }).catch(error => {
+      if (!retryableCaptureFailures.has(error.status)) throw error;
+      return null;
+    });
+    if (prior?.pending) return { ...await pendingCaptureStatus(), message: '见藏仍在处理此项，稍后可查看结果。' };
+    if (prior?.assetId && prior.target) {
+      await removePendingCapture(id);
+      await finishCapture(prior, payload, connection, true);
+      return { ...await pendingCaptureStatus(), message: prior.message || '这项素材已保存。' };
+    }
+    if (proposedTarget !== undefined) {
+      const catalog = await post('targets', {}, { timeout: 5000 });
+      const library = catalog.libraries.find(row => row.targetId === proposedTarget?.targetId &&
+        row.libraryId === proposedTarget?.libraryId);
+      const collectionId = proposedTarget?.collectionId;
+      if (!library || (collectionId !== null && !library.collections.some(row => row.id === collectionId))) {
+        throw new Error('所选位置已经不可用，请重新选择。');
+      }
+      const target = { targetId: library.targetId, libraryId: library.libraryId, collectionId };
+      if (!payload.target || destinationKey(payload.target) !== destinationKey(target)) {
+        payload = { ...payload, target };
+        await updatePendingCaptures(items => items.map(item => item.payload.requestId === id
+          ? { ...item, payload, error: undefined } : item));
+      }
+    }
+    if (connection !== await currentCaptureConnection()) throw new Error('浏览器连接已变化，请重新连接。');
+    const result = await post('capture', payload, { timeout: 8000 });
+    if (result.pending) {
+      await updatePendingCaptures(items => items.map(item => item.payload.requestId === payload.requestId
+        ? { ...item, error: undefined } : item));
+      return { ...await pendingCaptureStatus(), message: '已提交重试，见藏正在保存。' };
+    }
+    if (!result.assetId || !result.target) throw new Error('见藏尚未确认保存结果。');
+    await removePendingCapture(payload.requestId);
+    await finishCapture(result, payload, connection, true);
+    return { ...await pendingCaptureStatus(), message: result.message || '这项素材已保存。' };
+  } catch (error) {
+    if (!isDeferredCapture(error)) {
+      await updatePendingCaptures(items => items.map(item => item.payload.requestId === payload.requestId
+        ? { ...item, error: error.message || '无法保存。' } : item));
+    }
+    throw error;
+  } finally {
+    activeCaptureIds.delete(id);
+    activeCaptures--;
+    reportCaptureActivity();
+  }
 }
 
 async function capture(payload, clicked, { quick = true, retry = false, quiet = false } = {}) {
@@ -526,6 +661,7 @@ async function capture(payload, clicked, { quick = true, retry = false, quiet = 
   if (activeCaptureIds.has(payload.requestId)) return { ok: true, waiting: true, message: '正在保存，请稍候。' };
   activeCaptureIds.add(payload.requestId);
   activeCaptures++;
+  reportCaptureActivity();
   let durable = false;
   let connection;
   try {
@@ -536,15 +672,19 @@ async function capture(payload, clicked, { quick = true, retry = false, quiet = 
       return cachedTargets?.result;
     });
     if (retry) {
+      const queued = (await updatePendingCaptures(entries => entries))
+        .find(entry => entry.connection === connection && entry.payload.requestId === payload.requestId);
+      if (queued) payload = { ...queued.payload };
       const result = await post('capture-status', { requestId: payload.requestId }, { timeout: 12_000 }).catch(error => {
         if (![404, 409].includes(error.status) && !isDeferredCapture(error)) throw error;
       });
-      if (result?.assetId && result.target && !result.pending) {
+      if (result?.pending) return { ok: true, waiting: true, message: '见藏仍在处理，可以稍后查看结果。' };
+      if (result?.assetId && result.target) {
         await removePendingCapture(payload.requestId).catch(() => {});
-        return await finishCapture(result, payload.requestId, quiet);
+        return await finishCapture(result, payload, connection, quiet);
       }
     }
-    if (payload.kind === 'image' && clicked) {
+    if (payload.kind === 'image' && clicked && !payload.imageData) {
       if (typeof payload.url !== 'string' || !/^(?:https?:|blob:|data:image\/)/i.test(payload.url)) {
         throw new Error('无法读取这张图片，请尝试使用右键采集。');
       }
@@ -559,13 +699,13 @@ async function capture(payload, clicked, { quick = true, retry = false, quiet = 
       if (!payload.imageData && (requireBrowserImage || !targets && xhsCDN) && fallbackImageURL) {
         throw new Error('浏览器无法读取此图片，请先另存图片或检查扩展对此网站的访问权限。');
       }
-    } else if (!httpURL(payload.url)) {
+    } else if (!(payload.kind === 'image' && payload.imageData) && !httpURL(payload.url)) {
       throw new Error('当前内容无法采集，请打开网页后重试。');
     }
     durable = await keepPendingCapture(payload, connection).catch(() => false);
     const result = await waitForCapture(await post('capture', payload), payload);
     if (durable) await removePendingCapture(payload.requestId).catch(() => {});
-    return await finishCapture(result, payload.requestId, quiet);
+    return await finishCapture(result, payload, connection, quiet);
   } catch (error) {
     if (durable && isDeferredCapture(error)) {
       const message = '已加入待保存。见藏重新连接后继续。';
@@ -576,12 +716,16 @@ async function capture(payload, clicked, { quick = true, retry = false, quiet = 
       }
       return { ok: true, waiting: true, message };
     }
-    if (durable) await removePendingCapture(payload.requestId).catch(() => {});
+    if (durable && retryableCaptureFailures.has(error.status)) {
+      await updatePendingCaptures(items => items.map(item => item.payload.requestId === payload.requestId
+        ? { ...item, error: error.message || '无法保存。' } : item)).catch(() => {});
+    } else if (durable) await removePendingCapture(payload.requestId).catch(() => {});
     if (quick) await announce(false, error.message || '采集未完成，请重试。');
     return { ok: false, message: error.message || '采集未完成，请重试。', status: error.status };
   } finally {
     activeCaptureIds.delete(payload.requestId);
     activeCaptures--;
+    reportCaptureActivity();
   }
 }
 
@@ -599,6 +743,42 @@ async function toggleCollector(tab) {
   }
 }
 
+function sameOriginPage(value, fallback) {
+  const url = httpURL(value);
+  return url && new URL(url).origin === new URL(fallback).origin ? url : fallback;
+}
+
+async function batchDraft(sender, pageURL, update) {
+  const key = 'jiancangBatchDraft:' + sender.tab.id;
+  const origin = new URL(pageURL).origin;
+  const session = chrome.storage.session;
+  if (update === undefined) {
+    await batchDraftWrites;
+    const { [key]: previous } = await session.get(key);
+    return { ok: true, images: previous?.origin === origin && Date.now() - previous.touchedAt < batchDraftLifetime
+      ? previous.images : [] };
+  }
+  if (!Array.isArray(update) || update.length > batchDraftLimit) return { ok: false };
+  const images = update.flatMap(entry => {
+    const url = httpURL(entry?.url);
+    if (!url || ![entry.width, entry.height].every(size => Number.isSafeInteger(size) && size >= 1 && size <= 100000)) {
+      return [];
+    }
+    return [{ url, pageURL: sameOriginPage(entry.pageURL, pageURL), sourceLink: httpURL(entry.sourceLink),
+      name: typeof entry.name === 'string' ? entry.name.slice(0, 140) : '', width: entry.width, height: entry.height }];
+  });
+  const write = batchDraftWrites.then(() => images.length
+    ? session.set({ [key]: { origin, touchedAt: Date.now(), images } })
+    : session.remove(key));
+  batchDraftWrites = write.catch(() => {});
+  await write;
+  return { ok: true };
+}
+
+chrome.tabs.onRemoved.addListener(tabId => {
+  void chrome.storage.session.remove('jiancangBatchDraft:' + tabId).catch(() => {});
+});
+
 function browserMessage(message, sender) {
   if (sender.id !== chrome.runtime.id) return;
   if (sender.url === optionsPage) {
@@ -607,7 +787,15 @@ function browserMessage(message, sender) {
       return result;
     });
     if (message?.type === 'jiancang:pending-captures') return pendingCaptureStatus();
-    if (message?.type === 'jiancang:pending-captures-resume') return flushPendingCaptures(true).then(pendingCaptureStatus);
+    if (message?.type === 'jiancang:pending-captures-resume') return flushPendingCaptures('all').then(pendingCaptureStatus);
+    if (message?.type === 'jiancang:pending-captures-retry-failed') return flushPendingCaptures('failed').then(pendingCaptureStatus);
+    if (message?.type === 'jiancang:pending-captures-continue') return flushPendingCaptures().then(pendingCaptureStatus);
+    if (message?.type === 'jiancang:pending-capture-retry') return retryPendingCapture(message.id, message.target);
+    if (message?.type === 'jiancang:capture-destinations') return rankedCollectorTargets(false, false);
+    if (message?.type === 'jiancang:capture-connection-check') return post('targets', {}, { timeout: 5000 })
+      .then(result => ({ ok: true, count: result.libraries?.length ?? 0 }));
+    if (message?.type === 'jiancang:capture-history') return savedCaptures().then(records => ({ ok: true, records }));
+    if (message?.type === 'jiancang:capture-locate') return locateSavedCapture(message.id);
     if (message?.type === 'jiancang:pending-capture-remove') {
       if (typeof message.id !== 'string') return Promise.resolve({ ok: false, message: '采集请求无效。' });
       if (activeCaptureIds.has(message.id)) return Promise.resolve({ ok: false, message: '此项正在保存。' });
@@ -623,6 +811,8 @@ function browserMessage(message, sender) {
   switch (message?.type) {
     case 'jiancang:auto-drag-status':
       return automaticDragEnabled().then(async enabled => ({ ok: true, enabled: enabled && await hasSiteAccess(pageURL) }));
+    case 'jiancang:collector-batch-draft':
+      return batchDraft(sender, pageURL, message.images);
     case 'jiancang:collector-options':
       return chrome.runtime.openOptionsPage().then(() => ({ ok: true }));
     case 'jiancang:collector-targets':
@@ -643,7 +833,9 @@ function browserMessage(message, sender) {
         return result;
       });
     case 'jiancang:collector-image':
-      return capture({ kind: 'image', url: message.url, pageURL, sourceLink: httpURL(message.sourceLink),
+      return capture({ kind: 'image', url: message.url,
+        pageURL: message.batch ? sameOriginPage(message.pageURL, pageURL) : pageURL, sourceLink: httpURL(message.sourceLink),
+        title: typeof message.name === 'string' ? message.name.slice(0, 140) : undefined,
         target: message.target, requestId: message.requestId },
         { tabId: sender.tab.id, frameId: sender.frameId, documentId: sender.documentId },
         { quick: false, retry: message.retry === true, quiet: message.batch === true });

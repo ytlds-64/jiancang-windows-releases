@@ -268,7 +268,7 @@
     return { show };
   }
 
-  window.createJianCangAssetSuggestions = function ({ bridge, openSyncStatus, openEagleWrite, copyAsset, notify = () => {} }) {
+  window.createJianCangAssetSuggestions = function ({ bridge, openSyncStatus, openEagleWrite, copyAsset, onTaskSummary, notify = () => {} }) {
     const dialog = node('dialog', 'ai-dialog ai-review');
     dialog.id = 'asset-suggestions';
     const { head, close } = heading('AI 整理建议', dialog, closeReview);
@@ -327,12 +327,6 @@
     footer.append(bulkControls, buttons);
     dialog.append(head, intro, body, pager, issues, footer);
     document.body.append(dialog);
-    const backgroundTask = button('AI 整理', 'status-button ai-background-task');
-    backgroundTask.id = 'ai-background-task';
-    backgroundTask.hidden = true;
-    backgroundTask.setAttribute('aria-controls', dialog.id);
-    backgroundTask.setAttribute('aria-haspopup', 'dialog');
-    document.querySelector('.status-tools')?.prepend(backgroundTask);
 
     let config;
     let staged = [];
@@ -363,19 +357,22 @@
     function setBatch(next) {
       if (next?.id !== batch?.id) { page = 0; choices = savedChoices(next); }
       batch = next;
-      if (next) renderBackgroundTask(next);
+      if (next) reportBackgroundTasks(next);
       if (dialog.open) render();
     }
 
-    function renderBackgroundTask(next) {
-      const tasks = next?.tasks ?? [];
+    function reportBackgroundTasks(next) {
+      if (!next) { onTaskSummary?.(null); return; }
       const nextChoices = next?.id === batch?.id ? choices : savedChoices(next);
-      backgroundTask.hidden = !incomplete(next, nextChoices);
-      if (backgroundTask.hidden) return;
-      const count = `${tasks.filter(task => !pending(task)).length}/${tasks.length}`;
-      const state = next.paused ? '已暂停' : isRunning(next) ? '处理中' : '待查看';
-      backgroundTask.textContent = `AI 整理 · ${state} ${count}`;
-      backgroundTask.title = next.checkpointFailed ? 'AI 整理进度尚未保存' : '打开 AI 整理建议';
+      const summary = { waiting: 0, running: 0, failed: 0, applyFailed: 0, review: 0, cancelled: 0,
+        paused: next.paused, stopped: next.stopped, applying: next.applying, checkpointFailed: next.checkpointFailed };
+      for (const task of next.tasks) {
+        if (task.state === 'waiting' || task.state === 'running' || task.state === 'failed' || task.state === 'cancelled') {
+          summary[task.state]++;
+        } else if (task.applyError) summary.applyFailed++;
+        else if (remainingFields(task).some(key => !skipped(nextChoices, task, key))) summary.review++;
+      }
+      onTaskSummary?.(summary);
     }
 
     function saveChoices() {
@@ -384,7 +381,7 @@
         const rows = [...choices.overrides].map(([id, fields]) => [id, [...fields]]);
         localStorage.setItem(selectionKey, JSON.stringify({ id: batch.id, mode: choices.mode, rows }));
       } catch { /* Selections remain in memory if the profile is unavailable. */ }
-      renderBackgroundTask(batch);
+      reportBackgroundTasks(batch);
     }
 
     async function refreshAccess() {
@@ -419,7 +416,7 @@
           const id = batch.id;
           response(await bridge.discardSuggestions(id));
           discardedBatchId = id;
-          renderBackgroundTask(null);
+          reportBackgroundTasks(null);
           try { localStorage.removeItem(selectionKey); } catch { /* This batch cannot be reopened. */ }
         }
         ++opening;
@@ -438,7 +435,7 @@
       return second.every(item => scoped.has(`${item.registrationId}:${item.id}`));
     };
 
-    async function open(assets) {
+    async function open(assets, { showFailures = false } = {}) {
       const token = ++opening;
       if (assets) page = 0;
       loading = true;
@@ -450,7 +447,6 @@
         if (token !== opening || !dialog.open) return;
         config = response(settingsValue);
         const activeBatch = response(active);
-        if (!activeBatch || activeBatch.id !== discardedBatchId) renderBackgroundTask(activeBatch);
         staged = (assets ?? []).filter(asset => !asset.trashed && (asset.kind === 'image' || asset.extension === 'livp'))
           .map(asset => ({ id: asset.sourceAssetId, registrationId: asset.sourceLibraryId, name: asset.name }));
         if (activeBatch?.id && activeBatch.id !== discardedBatchId &&
@@ -458,14 +454,25 @@
           if (!sameAssets(staged, activeBatch.tasks)) staged = activeBatch.tasks.map(({ id, registrationId, name }) => ({ id, registrationId, name }));
           batchId = activeBatch.id;
           setBatch(activeBatch);
+          if (showFailures) {
+            const firstFailure = activeBatch.tasks.findIndex(task => task.state === 'failed' || task.applyError);
+            if (firstFailure >= 0) page = Math.floor(firstFailure / itemsPerPage);
+          }
         } else {
+          if (!activeBatch || activeBatch.id !== discardedBatchId) reportBackgroundTasks(activeBatch);
           batchId = null;
           setBatch(null);
         }
       } catch (error) {
         if (token === opening) errorAt(issues, error?.message || '无法读取 AI 整理状态。');
       } finally {
-        if (token === opening) { loading = false; if (dialog.open) render(); }
+        if (token === opening) {
+          loading = false;
+          if (dialog.open) {
+            render();
+            if (showFailures && !retryFailed.hidden && !retryFailed.disabled) retryFailed.focus({ preventScroll: true });
+          }
+        }
       }
     }
 
@@ -727,7 +734,6 @@
     dismiss.addEventListener('click', () => void dismissReview());
     collapse.addEventListener('click', closeReview);
     dialog.addEventListener('cancel', event => { event.preventDefault(); closeReview(); });
-    backgroundTask.addEventListener('click', () => void open());
     save.addEventListener('click', async () => {
       if (busy() || save.disabled) return;
       const selection = batch?.tasks.flatMap(task => {
@@ -762,12 +768,12 @@
       backgroundRevision++;
       if (next?.id && next.id === discardedBatchId) return;
       if (next?.ok === false) return;
-      renderBackgroundTask(next);
       if (awaitingStart && next?.id && sameAssets(staged, next.tasks)) batchId = next.id;
       if (next?.id && next.id === batchId) setBatch(next);
+      else reportBackgroundTasks(next);
     });
     void Promise.resolve(bridge.getSuggestions?.()).then(next => {
-      if (!backgroundRevision && next?.ok !== false) renderBackgroundTask(next);
+      if (!backgroundRevision && next?.ok !== false) reportBackgroundTasks(next);
     }).catch(() => {});
     return { open, settings: openSettings, refreshAccess };
   };

@@ -94,8 +94,8 @@
     return { ...batch, tasks };
   }
 
-  function publish(channel, value) {
-    for (const listener of listeners.get(channel) ?? []) listener(null, value);
+  function publish(channel, value, detail) {
+    for (const listener of listeners.get(channel) ?? []) listener(null, value, detail);
   }
 
   function remember(next, order) {
@@ -144,7 +144,7 @@
         if (!connectedImports.has(id)) return;
         const queue = await call('local-import:list', [id, false]);
         if (!queue?.ok) return;
-        publish('local-import:changed', [id]);
+        publish('local-import:changed', [id], { summary: queue.summary, paused: queue.paused });
         pending = queue.refreshPending || queue.summary?.running > 0 || (!queue.paused && queue.summary?.pending > 0);
         const displayedRevision = snapshot?.catalogs.find(item => item.libraryId === id)?.revision;
         if (queue.catalogRevision != null && queue.catalogRevision !== displayedRevision) {
@@ -186,11 +186,18 @@
   async function pollDesktop() {
     try {
       if (snapshot) {
-        const current = await call('desktop:status');
+        const current = await call('desktop:status', [document.visibilityState === 'visible']);
         const previous = desktopStatus;
         const displayedRevision = snapshot.libraryRevision ?? previous?.libraryRevision;
         if (current.libraryRevision !== displayedRevision) await readSnapshot();
         if (current.historyRevision !== previous?.historyRevision) publish('browser-capture:history-changed');
+        if (current.captureTasks?.running !== previous?.captureTasks?.running ||
+            current.captureTasks?.failed !== previous?.captureTasks?.failed) {
+          publish('browser-capture:tasks-changed', current.captureTasks);
+        }
+        if (current.locateRequest && current.locateRequest.id !== previous?.locateRequest?.id) {
+          publish('browser-capture:locate', current.locateRequest);
+        }
         if (current.inboxRevision !== previous?.inboxRevision) publish('inbox:changed', true);
         if (JSON.stringify(current.duplicates) !== JSON.stringify(previous?.duplicates)) publish('duplicates:changed', current.duplicates);
         if (current.suggestionsRevision !== previous?.suggestionsRevision) {

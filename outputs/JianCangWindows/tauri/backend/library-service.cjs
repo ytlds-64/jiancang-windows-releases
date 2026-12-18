@@ -1003,7 +1003,7 @@ class LibraryService {
           refreshPending: Boolean(refresh?.dirty) };
       }
       case 'local-import:retry': return this.serial(async () => ({ ok: true, ...(await this.queue.retry(this.writable(args[0]).id, args[1])) }));
-      case 'local-import:retry-failed': return this.serial(async () => ({ ok: true, ...(await this.queue.retryFailed(this.writable(args[0]).id)) }));
+      case 'local-import:retry-failed': return this.serial(() => ({ ok: true, retried: this.queue.retryFailed(this.writable(args[0]).id) }));
       case 'local-import:cancel': return this.serial(async () => ({ ok: true, ...(await this.queue.cancel(this.importEntry(args[0]).id, args[1])) }));
       case 'local-import:cancel-pending': return this.serial(async () => {
         const { id } = this.importEntry(args[0]);
