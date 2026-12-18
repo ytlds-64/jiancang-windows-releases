@@ -108,7 +108,7 @@
     return { label, select };
   }
 
-  window.createJianCangVisualTools = ({ bridge, getAssets, getAllAssets, refFor, notify, onChange }) => {
+  window.createJianCangVisualTools = ({ bridge, glyph, getAssets, getAllAssets, refFor, notify, onChange }) => {
     let records = new Map();
     let failedRecords = new Map();
     let recordsReady = Promise.resolve();
@@ -130,9 +130,12 @@
 
     const trigger = button('智能查找', 'tool-button visual-trigger');
     trigger.id = 'visual-search-button';
-    const dialog = element('dialog', { class: 'local-intake-dialog visual-tools-dialog', 'aria-labelledby': 'visual-dialog-title' });
+    const dialog = element('dialog', { class: 'local-intake-dialog visual-tools-dialog visual-lookup', 'aria-labelledby': 'visual-dialog-title' });
     const header = element('div', { class: 'dialog-head' });
-    const heading = element('h2', { id: 'visual-dialog-title' }, '智能查找');
+    const heading = element('h2', { id: 'visual-dialog-title' });
+    const title = document.createTextNode('智能查找');
+    const total = element('span', { class: 'visual-total' });
+    heading.append(glyph('search'), title);
     const dismiss = button('×', 'icon-button visual-close');
     dismiss.setAttribute('aria-label', '关闭智能查找');
     const body = element('div', { class: 'local-intake-body visual-body' });
@@ -140,10 +143,10 @@
     const status = element('p', { class: 'visual-job-label', role: 'status' });
     const progress = element('progress', { class: 'visual-progress', max: '1', 'aria-label': '识别与分析进度', hidden: '' });
     const issue = element('p', { class: 'local-intake-error', role: 'status', hidden: '' });
-    const primary = element('fieldset', { class: 'visual-palette' });
+    const primary = element('div', { class: 'visual-palette', role: 'group', 'aria-label': '颜色（可多选）' });
     const palette = element('div', { class: 'visual-swatches' });
     const colorMatch = choice('颜色匹配', colorModes, 'visual-color-match');
-    const referenceColor = element('fieldset', { class: 'visual-palette' });
+    const referenceColor = element('div', { class: 'visual-hex-field' });
     const referenceFields = element('div', { class: 'visual-reference-fields' });
     const hexRow = element('div', { class: 'visual-hex-row' });
     const sampleDot = element('span', { class: 'visual-hex-dot', 'aria-hidden': 'true' });
@@ -152,9 +155,9 @@
     const copyColor = button('复制色值', 'tool-button visual-copy-color');
     const tolerance = choice('接近程度', tolerances, 'visual-color-tolerance');
     const ocrFields = element('div', { class: 'visual-text-fields' });
-    const ocrMode = choice('图中文字', textModes, 'visual-ocr-mode');
+    const ocrMode = choice('匹配方式', textModes, 'visual-ocr-mode');
     const ocrLabel = element('label', { class: 'intake-field' }, '要查找的文字');
-    const ocr = element('input', { type: 'search', autocomplete: 'off', maxlength: '256', placeholder: '输入 OCR 识别出的文字' });
+    const ocr = element('input', { type: 'search', autocomplete: 'off', maxlength: '256', placeholder: '输入图片中出现的文字' });
     const actions = element('div', { class: 'local-intake-actions visual-actions' });
     const scan = button('分析图片');
     const scanText = button('识别图中文字');
@@ -164,16 +167,32 @@
     const retryComparison = button('重新查找', 'primary-button');
     const chips = element('div', { class: 'visual-filter-chips', hidden: '' });
 
-    primary.append(element('legend', {}, '颜色（可多选）'), palette, colorMatch.label);
+    function section(icon, label, hint, action) {
+      const container = element('section', { class: 'visual-section' });
+      const row = element('div', { class: 'visual-section-head' });
+      const name = element('h3');
+      name.append(glyph(icon), label);
+      if (hint) name.append(element('small', {}, hint));
+      const count = element('span');
+      row.append(name, count, action);
+      container.append(row);
+      return { container, count };
+    }
+    const colors = section('palette', '颜色', '可多选', scan);
+    const text = section('textScan', '图中文字', '', scanText);
+    primary.append(palette);
     hexRow.append(sampleDot, hex, copyColor);
-    referenceFields.append(hexRow, tolerance.label);
-    referenceColor.append(element('legend', {}, '参考色 HEX'), referenceFields);
+    hex.id = 'visual-hex-value';
+    referenceColor.append(element('label', { for: hex.id }, '参考色 HEX'), hexRow);
+    referenceFields.append(referenceColor, colorMatch.label, tolerance.label);
     ocrLabel.append(ocr);
     ocrFields.append(ocrMode.label, ocrLabel);
-    header.append(heading, dismiss);
-    actions.append(clear, scan, scanText, stop, apply, retryComparison);
-    body.append(scope, status, progress, primary, referenceColor, ocrFields, issue, actions);
-    dialog.append(header, body);
+    colors.container.append(primary, referenceFields);
+    text.container.append(ocrFields);
+    header.append(heading, total, dismiss);
+    actions.append(clear, stop, apply, retryComparison);
+    body.append(scope, status, progress, colors.container, text.container, issue);
+    dialog.append(header, body, actions);
     document.body.append(dialog);
     trigger.addEventListener('click', () => void open());
     dismiss.addEventListener('click', () => dialog.close());
@@ -211,9 +230,12 @@
       const available = assets.filter(canAnalyze).length;
       const indexed = assets.filter(asset => hasResult(asset, false)).length;
       const recognized = assets.filter(asset => hasResult(asset, true)).length;
-      scope.textContent = seed ? `参考图片「${seed.name}」。当前范围有 ${assets.length} 张图片。`
-        : `当前范围 ${assets.length} 张图片，已分析 ${indexed} 张，已识别文字 ${recognized} 张。`;
-      heading.textContent = seed ? '查找相似图片' : '智能查找';
+      title.textContent = seed ? '查找相似图片' : '智能查找';
+      total.textContent = `当前范围 ${assets.length} 张图片`;
+      scope.hidden = !seed;
+      scope.textContent = seed ? `参考图片「${seed.name}」` : '';
+      colors.count.textContent = `已分析 ${indexed} / ${assets.length}`;
+      text.count.textContent = `已识别 ${recognized} / ${assets.length}`;
       const indexing = job?.status === 'running' || untilStarted;
       const running = indexing || comparing || comparisonQueued;
       progress.hidden = !running;
@@ -238,7 +260,7 @@
       sampleDot.style.backgroundColor = sample;
       stop.textContent = seed ? '取消查找' : '停止分析';
       stop.hidden = !running || (!seed && untilStarted);
-      scan.hidden = scanText.hidden = clear.hidden = apply.hidden = primary.hidden = referenceColor.hidden = ocrFields.hidden = !!seed;
+      clear.hidden = apply.hidden = colors.container.hidden = text.container.hidden = !!seed;
       retryComparison.hidden = !seed || running;
     }
 
@@ -253,11 +275,9 @@
     const swatches = [['', '不限', ''], ...shades].map(([key, label, previewColor]) => {
       const chip = button(label, 'visual-swatch');
       chip.dataset.color = key;
-      if (previewColor) {
-        const dot = element('span', { 'aria-hidden': 'true' });
-        dot.style.backgroundColor = previewColor;
-        chip.prepend(dot);
-      }
+      const dot = element('span', { 'aria-hidden': 'true' });
+      if (previewColor) dot.style.backgroundColor = previewColor;
+      chip.prepend(dot);
       chip.addEventListener('click', () => {
         hex.value = '';
         const selected = new Set(key ? selectedShades : []);

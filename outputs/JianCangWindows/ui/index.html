@@ -74,6 +74,7 @@
     <script src="./asset-search.js" defer></script>
     <script src="./windows-update.js" defer></script>
     <link rel="stylesheet" href="./a2.css">
+    <link rel="stylesheet" href="./dialogs.css">
     <script src="./a2.js" defer></script>
     <script src="./asset-context-menu.js" defer></script>
     <script src="./renderer.js" defer></script>
@@ -316,7 +317,7 @@
 
     <dialog id="background-tasks-dialog" class="background-tasks-dialog" aria-labelledby="background-tasks-title">
       <div class="dialog-head">
-        <h2 id="background-tasks-title">后台任务</h2>
+        <h2 id="background-tasks-title"><span data-icon="history" aria-hidden="true"></span>后台任务</h2>
         <button id="background-tasks-close" type="button" class="icon-button" data-icon="close" aria-label="关闭后台任务" autofocus></button>
       </div>
       <div class="background-task-groups">
@@ -355,7 +356,7 @@
 
     <dialog id="libraries-dialog" class="libraries-dialog" aria-labelledby="libraries-title">
       <div class="dialog-head">
-        <h2 id="libraries-title">管理素材库</h2>
+        <h2 id="libraries-title"><span data-icon="libraries" aria-hidden="true"></span>管理素材库</h2>
         <button id="close-libraries-button" type="button" class="icon-button" aria-label="关闭素材库管理" data-icon="close"></button>
       </div>
       <div id="library-management-list" class="library-management-list"></div>
@@ -364,20 +365,22 @@
         <button type="button" class="outline-button" data-library-open-action="cancel" hidden>取消读取</button>
         <button type="button" class="outline-button" data-library-open-action="reveal" hidden>在资源管理器中打开文件夹</button>
       </div>
-      <div class="library-dialog-actions">
-        <button id="cloud-originals-button" type="button" class="outline-button" hidden><span data-icon="cloudDownload" aria-hidden="true"></span>批量取回原件</button>
-        <button id="suggestions-settings-button" type="button" class="outline-button"><span data-icon="edit" aria-hidden="true"></span>AI 接口设置</button>
+      <div class="library-dialog-actions" role="group" aria-label="打开或新建素材库">
         <button id="create-local-library" type="button" class="primary-button"><span data-icon="plus" aria-hidden="true"></span>新建本地库</button>
         <button id="open-local-library" type="button" class="outline-button"><span data-icon="folderOpen" aria-hidden="true"></span>打开本地库</button>
-        <button id="local-backup-button" type="button" class="outline-button">备份与恢复</button>
-        <button id="storage-management-button" type="button" class="outline-button">存储管理</button>
         <button id="add-sync-library" type="button" class="outline-button"><span data-icon="cloud" aria-hidden="true"></span>添加见藏同步库</button>
         <button id="add-eagle-library" type="button" class="outline-button"><span data-icon="eagle" aria-hidden="true"></span>添加 Eagle 库</button>
+      </div>
+      <div class="library-maintenance" role="group" aria-label="管理与维护">
+        <button id="storage-management-button" type="button" class="outline-button"><span data-icon="tray" aria-hidden="true"></span>存储管理</button>
+        <button id="local-backup-button" type="button" class="outline-button"><span data-icon="history" aria-hidden="true"></span>备份与恢复</button>
+        <button id="cloud-originals-button" type="button" class="outline-button" hidden><span data-icon="cloudDownload" aria-hidden="true"></span>批量取回原件</button>
+        <button id="suggestions-settings-button" type="button" class="outline-button"><span data-icon="adjust" aria-hidden="true"></span>AI 接口设置</button>
       </div>
     </dialog>
     <dialog id="browser-capture-dialog" class="browser-capture-dialog" aria-labelledby="browser-capture-heading">
       <header class="dialog-head">
-        <h2 id="browser-capture-heading">浏览器采集</h2>
+        <h2 id="browser-capture-heading"><span data-icon="link" aria-hidden="true"></span>浏览器采集</h2>
         <button id="browser-capture-close" type="button" class="icon-button" data-icon="close" aria-label="关闭"></button>
       </header>
       <div class="browser-capture-body">
@@ -454,7 +457,7 @@
     </dialog>
     <dialog id="shortcut-dialog" class="local-intake-dialog" aria-labelledby="shortcut-title">
       <div class="dialog-head">
-        <h2 id="shortcut-title">帮助</h2>
+        <h2 id="shortcut-title"><span data-icon="help" aria-hidden="true"></span>帮助</h2>
         <button id="shortcut-close" type="button" class="icon-button" aria-label="关闭帮助" data-icon="close"></button>
       </div>
       <section class="help-about" aria-labelledby="help-about-title">
@@ -495,7 +498,7 @@
     </dialog>
     <dialog id="collection-finder" class="local-intake-dialog collection-finder" aria-labelledby="collection-finder-title">
       <div class="dialog-head">
-        <h2 id="collection-finder-title">查找集合</h2>
+        <h2 id="collection-finder-title"><span data-icon="search" aria-hidden="true"></span>查找集合</h2>
         <button type="button" class="icon-button" aria-label="关闭查找集合" data-icon="close"></button>
       </div>
       <div class="local-intake-body">
@@ -510,7 +513,7 @@
       </div>
     </dialog>
     <dialog id="sync-write-dialog" class="local-intake-dialog" aria-labelledby="sync-write-title">
-      <div class="dialog-head"><h2 id="sync-write-title">同步状态</h2><button id="sync-write-close" type="button" class="icon-button" aria-label="关闭同步状态" data-icon="close"></button></div>
+      <div class="dialog-head"><h2 id="sync-write-title"><span data-icon="cloud" aria-hidden="true"></span>同步状态</h2><button id="sync-write-close" type="button" class="icon-button" aria-label="关闭同步状态" data-icon="close"></button></div>
       <div class="local-intake-body">
         <p class="sync-write-description" id="sync-write-description"></p>
         <dl id="sync-write-details" class="sync-write-details"></dl>
@@ -604,7 +607,7 @@
     <dialog id="windows-update-dialog" class="windows-update-dialog" aria-labelledby="windows-update-heading">
       <header class="dialog-head">
         <div class="windows-update-heading">
-          <h2 id="windows-update-heading">检查更新</h2>
+          <h2 id="windows-update-heading"><span data-icon="refresh" aria-hidden="true"></span>检查更新</h2>
           <p id="windows-update-version">正在读取版本…</p>
         </div>
         <button id="windows-update-dismiss" type="button" class="icon-button" data-icon="close" aria-label="关闭更新窗口"></button>
@@ -667,7 +670,7 @@
       <button id="collection-menu-delete" type="button" role="menuitem">删除文件夹…</button>
     </div>
     <dialog id="local-create-dialog" class="local-intake-dialog" aria-labelledby="local-create-title">
-      <div class="dialog-head"><h2 id="local-create-title">新建本地素材库</h2><button id="local-create-close" type="button" class="icon-button" aria-label="取消" data-icon="close"></button></div>
+      <div class="dialog-head"><h2 id="local-create-title"><span data-icon="folder" aria-hidden="true"></span>新建本地素材库</h2><button id="local-create-close" type="button" class="icon-button" aria-label="取消" data-icon="close"></button></div>
       <form id="local-create-form" class="local-intake-body">
         <label class="intake-field">素材库名称<input id="local-create-name" type="text" required autocomplete="off" maxlength="80" placeholder="我的素材库"></label>
         <p class="local-intake-error" id="local-create-error" role="status" hidden></p>
@@ -675,7 +678,7 @@
       </form>
     </dialog>
     <dialog id="local-import-dialog" class="local-intake-dialog local-import-dialog" aria-labelledby="local-import-title">
-      <div class="dialog-head"><h2 id="local-import-title">导入素材</h2><button id="local-import-close" type="button" class="icon-button" aria-label="关闭导入" data-icon="close"></button></div>
+      <div class="dialog-head"><h2 id="local-import-title"><span data-icon="tray" aria-hidden="true"></span><span id="local-import-label">导入素材</span></h2><button id="local-import-close" type="button" class="icon-button" aria-label="关闭导入" data-icon="close"></button></div>
       <div class="local-intake-body">
         <div class="local-intake-target">
           <label class="intake-field">目标素材库<select id="local-import-target"></select></label>
@@ -686,9 +689,9 @@
           </select></label>
         </div>
         <div class="local-intake-actions" id="local-import-actions">
-          <button id="local-import-files" type="button" class="outline-button">选择文件</button>
-          <button id="local-import-folders" type="button" class="outline-button">选择文件夹</button>
-          <button id="local-import-paste" type="button" class="outline-button">粘贴图片或网址</button>
+          <button id="local-import-files" type="button" class="outline-button"><span data-icon="document" aria-hidden="true"></span>选择文件</button>
+          <button id="local-import-folders" type="button" class="outline-button"><span data-icon="folderOpen" aria-hidden="true"></span>选择文件夹</button>
+          <button id="local-import-paste" type="button" class="outline-button"><span data-icon="copy" aria-hidden="true"></span>粘贴图片或网址</button>
         </div>
         <div class="local-intake-actions" id="local-copy-actions" hidden>
           <label><input id="local-copy-preserve" type="checkbox" checked> 保留原集合层级</label>
@@ -731,12 +734,12 @@
       </div>
     </dialog>
     <dialog id="warnings-dialog" class="warnings-dialog reading-dialog" aria-labelledby="warnings-title" aria-describedby="warnings-summary">
-      <div class="warnings-head"><h2 id="warnings-title">读取提示</h2><button type="button" id="close-warnings-button" class="icon-button" aria-label="关闭提示" data-icon="close"></button></div>
+      <div class="warnings-head"><h2 id="warnings-title"><span data-icon="warning" aria-hidden="true"></span>读取提示</h2><button type="button" id="close-warnings-button" class="icon-button" aria-label="关闭提示" data-icon="close"></button></div>
       <p id="warnings-summary" class="reading-summary" role="status"></p>
       <div id="warnings-list" class="reading-groups"></div>
     </dialog>
     <dialog id="export-results-dialog" class="warnings-dialog" aria-labelledby="export-results-title">
-      <div class="dialog-head"><h2 id="export-results-title">导出结果</h2><button type="button" id="close-export-results" class="icon-button" aria-label="关闭导出结果" data-icon="close"></button></div>
+      <div class="dialog-head"><h2 id="export-results-title"><span data-icon="export" aria-hidden="true"></span>导出结果</h2><button type="button" id="close-export-results" class="icon-button" aria-label="关闭导出结果" data-icon="close"></button></div>
       <p id="export-results-summary" class="export-results-summary"></p>
       <ul id="export-results-list"></ul>
     </dialog>

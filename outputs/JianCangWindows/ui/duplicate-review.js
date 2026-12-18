@@ -433,6 +433,7 @@
         clearChoices();
         cards.scrollTop = 0;
       }
+      rail.hidden = !groups.length && filters.hidden;
       groupNav(visible);
       displayIssues();
       updateStatus();

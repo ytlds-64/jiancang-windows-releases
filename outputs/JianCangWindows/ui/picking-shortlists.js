@@ -20,7 +20,10 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
   heading.id = 'picking-shortlists-heading';
   dialog.setAttribute('aria-labelledby', heading.id);
   const header = node('header');
-  header.append(heading, button('关闭', () => dialog.close()));
+  const close = button('×', () => dialog.close());
+  close.className = 'icon-button';
+  close.setAttribute('aria-label', '关闭选片清单');
+  header.append(heading, close);
   const content = node('section');
   const toolbar = node('div', '', 'picking-shortlists-actions');
   const destination = node('select');
@@ -216,6 +219,7 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
     if (pending.length && [...destination.options].some(option => option.value === pending[0].sourceLibraryId)) {
       destination.value = pending[0].sourceLibraryId;
     }
+    toolbar.hidden = !destination.options.length;
     if (!dialog.open) dialog.showModal();
     void load();
   } };

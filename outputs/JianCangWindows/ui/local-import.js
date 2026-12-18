@@ -159,7 +159,7 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
       queueSearch.value = '';
     }
     resetQueue();
-    get('local-import-title').textContent = references ? '复制素材到其他库' : pendingDrop ? '选择导入位置' : '导入素材';
+    get('local-import-label').textContent = references ? '复制素材到其他库' : pendingDrop ? '选择导入位置' : '导入素材';
     get('local-copy-submit').textContent = references ? `复制 ${references.length} 项` : '开始导入';
     get('local-copy-preserve').parentElement.hidden = !references;
     get('local-copy-actions').hidden = !references && !pendingDrop;

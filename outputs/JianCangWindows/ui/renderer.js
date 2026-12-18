@@ -6,6 +6,12 @@ const labels = Object.freeze({ image: '图片', video: '视频', audio: '音频'
 const directlyPreviewableVideo = new Set(['mp4', 'm4v', 'mov', 'webm', 'ogv']);
 const originalImageFormats = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'ico']);
 const icons = Object.freeze({
+  sparkle: 'M10 3c.5 5.8 2.8 8.2 8 9-5.2.8-7.5 3.2-8 9-.6-5.8-2.8-8.2-8-9 5.2-.8 7.4-3.2 8-9ZM19 2v6m-3-3h6m-3 11v5m-2.5-2.5h5',
+  tileGrid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+  tag: 'M3 4h9l9 9-8 8-10-10ZM8 8h.01',
+  listRows: 'M4 5h1m0 7H4m0 7h1M9 5h11M9 12h11M9 19h11',
+  textScan: 'M3 8V4h4m10 0h4v4M3 16v4h4m10 0h4v-4M7 9h10m-5 0v7m-2 0h4',
+  palette: 'M12 3a9 9 0 1 0 0 18c2.5 0 3.5-1.5 2.5-3.5-1.3-2.6.4-3.5 2.5-3.5 2.8 0 4-1.4 4-4C21 6.5 16.7 3 12 3ZM7 12h.5m1-4h.5m3-1.5h.5M16 8h.5',
   leftRail: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2M9 4v16',
   heart: 'M12 21 3.6 12.4C-1 7 6 0 12 6.5 18 0 25 7 20.4 12.4Z',
   adjust: 'M3 6h9m5 0h4M3 12h4m5 0h9M3 18h9m5 0h4M12 6a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M7 12a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M12 18a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
@@ -229,6 +235,11 @@ const backgroundTasks = window.createJianCangBackgroundTasks({ bridge,
   manageLibraries: openLibraryManager,
 });
 const suggestionTools = window.createJianCangAssetSuggestions({ bridge, notify: showToast, onTaskSummary: backgroundTasks.updateSuggestions,
+  glyph,
+  thumbnailURL(registrationId, id) {
+    const key = collectionKey(registrationId, id);
+    return assetURL('thumbnail', assetById.get(key) ?? { id: key, sourceLibraryId: registrationId, sourceAssetId: id });
+  },
   openEagleWrite: id => configureEagleWrite(id, true),
   openSyncStatus(id) {
     openSyncPanel(id);
@@ -251,7 +262,7 @@ const readingDiagnostics = window.createJianCangLibraryDiagnostics({ dialog: war
   retrieve: (id, ids) => cloudTools.open(id, ids ? { ids } : undefined),
   locate: locateReadingAsset,
 });
-const visual = window.createJianCangVisualTools({ bridge, getAssets: visualScopeAssets,
+const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
   onChange({ refresh = false } = {}) {
     selectionKey = '';
@@ -521,6 +532,15 @@ function glyph(name) {
 }
 
 for (const element of document.querySelectorAll('[data-icon]')) element.append(glyph(element.dataset.icon));
+
+// These tool windows are created by their modules before the workspace mounts.
+for (const [className, icon] of Object.entries({
+  'natural-search-dialog': 'search', 'tag-manager-dialog': 'tag', 'duplicate-review-dialog': 'copy',
+  'local-backup-dialog': 'history', 'cloud-originals-dialog': 'cloudDownload', 'storage-dialog': 'tray',
+  'folder-inbox-dialog': 'folder', 'structured-export-dialog': 'export', 'picking-shortlists-dialog': 'multiselect',
+})) {
+  document.querySelector(`dialog.${className} h2`)?.prepend(glyph(icon));
+}
 
 function makeButton(label, icon, className, listener) {
   const button = node('button', className);

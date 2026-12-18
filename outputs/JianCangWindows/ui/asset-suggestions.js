@@ -112,20 +112,11 @@
     } catch { return emptyChoices(); }
   }
 
-  function thumbnail(parent, { id, registrationId }) {
-    if (!id || !registrationId) return;
-    const image = node('img', 'ai-preview');
-    image.alt = '';
-    image.loading = 'lazy';
-    image.src = `jiancang://thumbnail/${registrationId}/${id}`;
-    image.addEventListener('error', () => image.remove(), { once: true });
-    parent.prepend(image);
-  }
-
-  function settingsDialog(bridge, notify, onSaved) {
+  function settingsDialog(bridge, glyph, notify, onSaved) {
     const dialog = node('dialog', 'ai-dialog ai-settings');
     dialog.id = 'asset-suggestion-settings';
     const { head } = heading('AI 接口设置', dialog);
+    head.firstElementChild.prepend(glyph('adjust'));
     const form = node('form', 'ai-settings-form');
     const provider = node('select');
     for (const [value, title] of [['compatible', 'OpenAI 兼容接口'], [localProvider, 'LM Studio（本机）']]) {
@@ -166,9 +157,13 @@
     const footer = node('div', 'ai-footer');
     const save = button('保存', 'primary-button');
     save.type = 'submit';
-    footer.append(save);
-    form.append(inputField('AI 服务', provider), description, inputField('API 地址', endpoint),
-      inputField('模型', model), keyLabel, clearField, modelOptions, error, footer);
+    const cancel = button('取消', 'outline-button');
+    cancel.addEventListener('click', () => dialog.close());
+    footer.append(cancel, save);
+    const fields = node('div', 'ai-settings-fields');
+    fields.append(inputField('AI 服务', provider), description, inputField('API 地址', endpoint),
+      inputField('模型', model), modelOptions, keyLabel, clearField, error);
+    form.append(fields, footer);
     dialog.append(head, form);
     document.body.append(dialog);
 
@@ -268,11 +263,29 @@
     return { show };
   }
 
-  window.createJianCangAssetSuggestions = function ({ bridge, openSyncStatus, openEagleWrite, copyAsset, onTaskSummary, notify = () => {} }) {
+  window.createJianCangAssetSuggestions = function ({ bridge, glyph, thumbnailURL, openSyncStatus, openEagleWrite, copyAsset, onTaskSummary, notify = () => {} }) {
+    function thumbnail(parent, { id, registrationId }) {
+      const frame = node('span', 'ai-thumb');
+      parent.prepend(frame);
+      const unavailable = () => {
+        frame.title = '缩略图暂不可用';
+        frame.replaceChildren(glyph('image'));
+      };
+      if (!id || !registrationId) return unavailable();
+      const image = node('img', 'ai-preview');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.addEventListener('error', unavailable, { once: true });
+      image.src = thumbnailURL(registrationId, id);
+      frame.append(image);
+    }
     const dialog = node('dialog', 'ai-dialog ai-review');
     dialog.id = 'asset-suggestions';
     const { head, close } = heading('AI 整理建议', dialog, closeReview);
+    head.firstElementChild.prepend(glyph('sparkle'));
     const setup = button('API 设置', 'outline-button');
+    setup.prepend(glyph('adjust'));
     const collapse = button('收起', 'outline-button');
     const headerTools = node('div', 'ai-head-tools');
     headerTools.append(setup, collapse, close);
@@ -290,6 +303,27 @@
     checkpointWarning.hidden = true;
     intro.append(statusLine, recipient, checkpointWarning);
     const body = node('div', 'ai-review-body');
+    const layoutSwitch = node('div', 'ai-layout');
+    layoutSwitch.setAttribute('role', 'group');
+    layoutSwitch.setAttribute('aria-label', '素材显示方式');
+    body.dataset.layout = 'grid';
+    for (const [layout, icon, label] of [['grid', 'tileGrid', '缩略图'], ['list', 'listRows', '文件列表']]) {
+      const control = button('', 'icon-button');
+      control.title = label;
+      control.setAttribute('aria-label', label);
+      control.setAttribute('aria-pressed', String(layout === body.dataset.layout));
+      control.append(glyph(icon));
+      control.addEventListener('click', () => {
+        if (body.dataset.layout === layout) return;
+        const top = body.getBoundingClientRect().top;
+        const current = [...body.children].find(row => row.getBoundingClientRect().bottom > top);
+        body.dataset.layout = layout;
+        for (const option of layoutSwitch.children) option.setAttribute('aria-pressed', String(option === control));
+        if (current) body.scrollTop = current.offsetTop;
+      });
+      layoutSwitch.append(control);
+    }
+    statusLine.append(layoutSwitch);
     const pager = node('div', 'ai-review-pager');
     const previousPage = button('上一页', 'outline-button');
     const nextPage = button('下一页', 'outline-button');
@@ -345,7 +379,7 @@
     let discardedBatchId;
     let page = 0;
     let applicationProgress = '';
-    const settings = settingsDialog(bridge, notify, next => { config = next; if (dialog.open) render(); });
+    const settings = settingsDialog(bridge, glyph, notify, next => { config = next; if (dialog.open) render(); });
     const isRunning = candidate => !!candidate && !candidate.paused && !candidate.stopped && candidate.tasks.some(pending);
     const busy = () => awaitingStart || saving || changingProgress || dismissing || openingAccess || !!batch?.applying;
 
@@ -635,6 +669,8 @@
       nextPage.disabled = page + 1 >= pages;
       pageLabel.textContent = `第 ${page + 1} 页，共 ${pages} 页`;
       const first = page * itemsPerPage;
+      layoutSwitch.hidden = loading || !!batch || !staged.length;
+      body.classList.toggle('ai-contact-sheet', !batch && !loading && staged.length > 0);
       recipient.hidden = !batch || isRunning(batch) || loading || (!batch.paused && (!config?.configured || !staged.length));
       if (batch?.paused) recipient.textContent = batch.canResume ?
         `继续时会将未完成的缩略图发送至 ${batch.label}（${batch.model}）。` :
@@ -658,12 +694,20 @@
         body.replaceChildren(...results);
       } else {
         progress.hidden = true;
-        statusText.textContent = !staged.length ? '请选择图库里的图片。' : config?.configured ?
-            `点击生成后，${staged.length} 张缩略图将发送至 ${config.label}（${config.model}）。` : '先在 API 设置中配置支持图片输入的模型。';
+        statusText.textContent = staged.length ? `已选 ${staged.length} 张图片` : '请先在图库选择图片。';
+        recipient.hidden = !staged.length;
+        recipient.textContent = config?.configured ?
+          `生成时会将 ${staged.length} 张缩略图发送至 ${config.label}（${config.model}）。` : '请先在 API 设置中配置支持图片输入的模型。';
         const picks = staged.slice(first, first + itemsPerPage).map(asset => {
           const item = node('div', 'ai-pending');
           thumbnail(item, asset);
-          item.append(node('span', '', asset.name));
+          const name = asset.name || '未命名素材';
+          item.title = name;
+          const caption = node('span', 'ai-caption');
+          // Keep the sequence number visible when camera/import names share a long prefix.
+          const suffix = name.match(/[-_]\d{1,6}(?:\.[a-z0-9]{2,5})?$/i)?.[0] || '';
+          caption.append(node('span', '', name.slice(0, name.length - suffix.length)), suffix);
+          item.append(caption);
           return item;
         });
         body.replaceChildren(...picks);

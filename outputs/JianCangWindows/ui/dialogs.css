@@ -1,0 +1,177 @@
+/* Windows A2 secondary surfaces. Keep sizing of editing canvases and their toolbars local. */
+dialog {
+  --dialog-pad: clamp(16px, 3vw, 24px);
+  --dialog-field: color-mix(in srgb, var(--rail) 72%, var(--canvas));
+  --dialog-rule: color-mix(in srgb, var(--ink) 11%, transparent);
+  --radius: 9px;
+  accent-color: var(--accent);
+  border-radius: 18px;
+  border-color: var(--dialog-rule);
+  box-shadow: 0 2px 5px #1b0e0714, 0 20px 64px #170d0638;
+  overscroll-behavior: contain;
+  scrollbar-color: color-mix(in srgb, var(--muted) 48%, transparent) transparent;
+}
+dialog::backdrop { background: #221a153f; }
+:root[data-theme="dark"] dialog::backdrop { background: #0e0b0a94; }
+dialog :is(.dialog-head, .warnings-head), dialog.picking-shortlists-dialog > header {
+  padding: 14px calc(var(--dialog-pad) - 7px) 14px var(--dialog-pad);
+  border-bottom: 1px solid var(--dialog-rule);
+  background: var(--paper);
+}
+dialog :is(.dialog-head, .warnings-head) h2, dialog.picking-shortlists-dialog > header h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 650;
+  font-size: 18px;
+  line-height: 1.4;
+}
+dialog h2 > :is(svg, [data-icon]) { display: inline-flex; flex: none; color: var(--accent); }
+dialog h2 > svg, dialog h2 > [data-icon] svg { width: 21px; height: 21px; stroke-width: 1.8; }
+dialog :is(.dialog-head, .warnings-head) .icon-button { border-radius: 50%; color: var(--muted); }
+dialog :is(.dialog-head, .warnings-head) .icon-button:hover { color: var(--ink); background: var(--hover); }
+dialog :is(.primary-button, .outline-button, .tool-button, .status-button) { border-radius: 9px; }
+dialog :where(.outline-button) { border-color: var(--dialog-rule); }
+dialog :is(.intake-field, .ai-input-field, .tag-manager-field, .cloud-originals-scope, .organize-field) {
+  min-width: 0;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+dialog :is(.intake-field, .tag-manager-field, .ai-input-field, .local-backup-fields, .organize-field) > :is(input:not([type="checkbox"],[type="radio"],[type="range"]), select, textarea),
+dialog :is(.visual-hex-row, .ai-model-selection, .cloud-originals-select) {
+  border: 1px solid var(--dialog-rule);
+  border-radius: 9px;
+  background-color: var(--dialog-field);
+  min-height: 38px;
+  color: var(--ink);
+  font-size: 14px;
+}
+dialog :is(.intake-field, .tag-manager-field, .ai-input-field, .organize-field) > :is(input, textarea) { padding-inline: 11px; }
+dialog :is(button, summary, a, select, textarea, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+dialog .visual-hex-row input:focus-visible { outline: none; }
+dialog :is(.local-intake-body, .cloud-originals-body, .browser-capture-body, .storage-body, .local-backup-action, .organize-body,
+            .tag-manager-controls, .tag-review-body, .structured-export-body, .windows-update-body, .storage-confirm-body, .folder-inbox-remove-body) {
+  padding: 19px var(--dialog-pad);
+}
+dialog :is(.local-intake-body, .browser-capture-body, .cloud-originals-body, .smart-fields) { gap: 17px; }
+dialog :is(.organize-footer, .duplicate-review-footer, .sync-conflicts-footer, .structured-export-footer, .windows-update-actions,
+            .image-tools-footer, .video-trim-footer, .collection-finder-footer) {
+  padding-inline: var(--dialog-pad);
+  background-color: var(--rail);
+  border-top: 1px solid var(--dialog-rule);
+}
+dialog :is(.organize-footer, .structured-export-footer, .windows-update-actions) { padding-block: 13px; }
+dialog :is(.local-intake-actions, .ai-footer, .organize-footer, .structured-export-footer, .windows-update-actions,
+            .browser-capture-actions, .smart-actions) > :is(.primary-button, .outline-button),
+dialog .ai-footer-buttons > :is(.outline-button, .primary-button) {
+  min-height: 36px;
+  padding: 7px 16px;
+  font-size: 14px;
+}
+dialog :is(.smart-actions, .local-intake-body > .local-intake-actions:last-child) {
+  margin-top: 2px;
+  padding-top: 15px;
+  border-top: 1px solid var(--dialog-rule);
+}
+dialog :is(.storage-cache, .smart-rules, .background-import-libraries, .ai-write-access, .local-queue-item, .natural-search-results img) { border-radius: 11px; }
+dialog :is(.storage-cache, .ai-write-access, .background-import-libraries) { background-color: var(--dialog-field); }
+dialog :is(.local-backup-action, .background-task-row, .storage-body, .local-queue-heading) h3 { font-size: 15px; }
+dialog :is(.background-task-status, .local-backup-action p, .background-task-hint) { font-size: 13px; line-height: 1.6; }
+dialog :is(.background-task-group, .folder-inbox-toolbar, .help-about) { padding: 18px var(--dialog-pad); }
+dialog .background-task-group + .background-task-group { border-top: 1px solid var(--dialog-rule); }
+dialog .background-task-status[data-failures="true"] { font-weight: 600; }
+dialog .shortcut-list { column-gap: 18px; row-gap: 13px; }
+dialog .shortcut-list kbd { padding: 3px 7px; border-radius: 6px; background: var(--dialog-field); box-shadow: 0 1px var(--line); }
+dialog :is(.local-intake-body, .ai-review-body, .storage-body, .organize-body, .local-backup-body) { overscroll-behavior: contain; }
+
+/* Keep the active library, connection commands and maintenance tools distinct. */
+dialog.libraries-dialog { width: min(94vw, 634px); max-height: 91dvh; }
+.libraries-dialog .library-management-list { padding: 12px var(--dialog-pad); max-height: 49dvh; }
+.libraries-dialog .library-entry-open { padding: 10px 12px; border-radius: 11px; }
+.libraries-dialog .library-entry-name { font-size: 15px; }
+.libraries-dialog .library-entry-labels small { font-size: 12px; }
+.libraries-dialog .library-entry.is-current .library-entry-open { background: var(--dialog-field); border-color: transparent; }
+.libraries-dialog .library-entry.is-current .library-entry-open > svg:first-child { width: 21px; height: 21px; padding: 9px; border-radius: 10px; }
+.libraries-dialog .library-dialog-actions, .library-maintenance {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 9px;
+  padding: 0 var(--dialog-pad) 19px;
+  border: 0;
+}
+.library-dialog-actions button { justify-content: flex-start; min-height: 42px; gap: 10px; }
+.library-maintenance {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-block: 12px;
+  gap: 5px;
+  background: var(--rail);
+  border-top: 1px solid var(--dialog-rule);
+}
+.library-maintenance .outline-button { min-height: 32px; padding: 5px 7px; background: transparent; border: 0; color: var(--muted); font-size: 13px; }
+.library-maintenance .outline-button:hover { color: var(--ink); background: var(--hover); }
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open] { animation: dialog-in 180ms cubic-bezier(.18,.8,.28,1); }
+  dialog[open]::backdrop { animation: backdrop-in 150ms ease-out; }
+  dialog .visual-swatch span { transition: transform 140ms ease-out; }
+  dialog .visual-swatch:hover span { transform: translateY(-2px); }
+}
+@keyframes backdrop-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  dialog[open], dialog[open]::backdrop { animation: none; }
+}
+@media (max-height: 600px), (max-width: 560px) {
+  dialog { --dialog-pad: 16px; border-radius: 14px; }
+  dialog :is(.dialog-head, .warnings-head) { padding-block: 9px; gap: 7px; }
+  dialog :is(.dialog-head, .warnings-head) h2 { font-size: 16px; }
+  .ai-review[open] { max-height: calc(100dvh - 24px); }
+  .ai-intro, .ai-review-footer { padding-block: 9px; }
+  .library-dialog-actions button { padding-inline: 8px; font-size: 13px; gap: 6px; }
+}
+@media (forced-colors: active) {
+  dialog .visual-swatch span { forced-color-adjust: none; border-color: CanvasText; }
+  dialog .visual-swatch[aria-pressed="true"] span { outline-color: Highlight; }
+  dialog [aria-pressed="true"] { outline: 2px solid Highlight; }
+}
+
+/* Compact selection and review tools when a library or result set is absent. */
+dialog.picking-shortlists-dialog > header h2 { margin: 0; }
+.picking-shortlists-dialog > header .icon-button { font-size: 21px; line-height: 1; color: var(--muted); border-radius: 50%; }
+dialog.picking-shortlists-dialog:has(.picking-shortlists-actions[hidden]) { width: min(92vw, 420px); }
+.picking-shortlists-actions[hidden] + [role="status"] { margin: 2px 0 8px; color: var(--muted); }
+.picking-shortlists-actions :is(input, select) { flex: 1 1 150px; border-radius: 9px; min-height: 37px; background: var(--dialog-field); }
+dialog.duplicate-review-dialog:has(.duplicate-groups[hidden]) { width: min(94vw, 656px); height: fit-content; overflow: auto; }
+.duplicate-workspace:has(.duplicate-groups[hidden]) { grid-template-columns: minmax(0, 1fr); flex: none; }
+.duplicate-desk.duplicate-empty { grid-template-rows: 1fr; overflow: auto; padding: 26px 12px; background: var(--dialog-field); }
+.duplicate-empty .duplicate-group-details { max-width: 420px; }
+.duplicate-empty .duplicate-group-details h3 { font-size: 16px; }
+.duplicate-empty .duplicate-group-details p { line-height: 1.8; font-size: 13px; }
+.duplicate-review-dialog .duplicate-toolbar { padding: 14px var(--dialog-pad); }
+.duplicate-toolbar .duplicate-mode { border-radius: 9px; min-height: 33px; background: var(--dialog-field); }
+.duplicate-card-grid .duplicate-card { padding: 10px; border-radius: 12px; }
+.duplicate-card .duplicate-preview { border-radius: 8px; }
+.tag-manager-table .tag-filter-link { margin: 0; padding-inline: 11px; border-radius: 20px; background: var(--dialog-field); }
+.tag-manager-table tbody :is(tr:hover, tr:focus-within) { background: var(--rail); }
+.tag-manager-table tbody :is(tr:hover, tr:focus-within) .tag-filter-link { color: var(--active-ink); background: var(--accent-tint); }
+.tag-manager-table tbody td { padding-block: 7px; border-bottom-color: var(--dialog-rule); }
+.tag-manager-table .tag-count-cell { color: var(--muted); }
+dialog .tag-manager-summary { background: var(--rail); padding-block: 12px; }
+dialog.local-import-dialog > .dialog-head, dialog.cloud-originals-dialog > .dialog-head, #shortcut-dialog > .dialog-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+#local-import-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#local-import-actions button { padding-inline: 6px; gap: 8px; min-height: 45px; }
+#local-import-actions svg { color: var(--active-ink); }
+@media (min-width: 630px) {
+  .local-intake-target:has(#local-import-folder-mode:not([hidden])) { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .local-intake-target #local-import-folder-mode { grid-column: auto; max-width: none; }
+}
+@media (max-width: 500px) {
+  #local-import-actions { grid-template-columns: 1fr; }
+  #local-import-actions button { justify-content: flex-start; padding-inline: 14px; }
+}

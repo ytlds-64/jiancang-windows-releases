@@ -77,48 +77,62 @@
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.visual-palette { margin: 0; padding: 0; min-width: 0; border: 0; }
-.visual-palette legend { margin-bottom: 7px; padding: 0; color: var(--ink); font-size: 12px; font-weight: 620; }
-.visual-palette > .intake-field { margin-top: 9px; max-width: 224px; }
-.visual-swatches {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  padding: 5px;
-  border-radius: 8px;
-  background: var(--control-surface);
+/* The finder keeps filtering and index maintenance in their respective sections. */
+.visual-lookup[open] {
+  width: min(94vw, 678px);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
 }
+.visual-lookup .visual-body { overflow: auto; overscroll-behavior: contain; gap: 18px; }
+.visual-total { margin-right: auto; color: var(--muted); font-size: 12px; }
+.visual-section { min-width: 0; display: grid; gap: 15px; }
+.visual-section + .visual-section { border-top: 1px solid var(--line); padding-top: 18px; }
+.visual-section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; }
+.visual-section-head h3 { margin: 0 auto 0 0; display: flex; align-items: center; gap: 7px; font-size: 15px; }
+.visual-section-head h3 svg { width: 18px; height: 18px; }
+.visual-section-head :is(small, span) { font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.visual-section-head .outline-button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.visual-swatches { display: grid; grid-template-columns: repeat(12, 1fr); gap: 9px 2px; }
 .visual-swatch {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-height: 31px;
-  padding: 4px 7px;
-  border: 1px solid transparent;
-  border-radius: 5px;
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+  padding: 6px 0 2px;
+  border: none;
   background: transparent;
-  color: var(--ink);
+  color: var(--muted);
   font-size: 12px;
+  border-radius: 8px;
 }
-.visual-swatch:not([data-color=""]) { flex: 1 0 auto; }
-.visual-swatch:hover { background: var(--hover); }
 .visual-swatch span {
-  width: 13px;
-  height: 13px;
-  border: 1px solid color-mix(in srgb, var(--ink) 26%, transparent);
+  width: 31px;
+  aspect-ratio: 1;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
   border-radius: 50%;
 }
-.visual-swatch[aria-pressed='true'] {
-  background: var(--accent-tint);
-  border-color: var(--accent);
-  color: var(--active-ink);
+.visual-swatch[data-color=""] span {
+  border-color: var(--line);
+  background: linear-gradient(-45deg, transparent 47%, var(--muted) 48% 52%, transparent 53%);
 }
+.visual-swatch:hover { color: var(--ink); }
+.visual-swatch:hover span { outline: 1px solid var(--muted); outline-offset: 3px; }
+.visual-swatch[aria-pressed='true'] { color: var(--active-ink); font-weight: 650; }
+.visual-swatch[aria-pressed='true'] span { outline: 2px solid var(--accent); outline-offset: 3px; }
 .visual-reference-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
-  gap: 8px 11px;
+  gap: 8px 12px;
+}
+.visual-hex-field { display: grid; gap: 6px; min-width: 0; color: var(--muted); font-size: 13px; }
+.visual-reference-fields:not(:has(.intake-field:not([hidden]))) { grid-template-columns: minmax(0, 1fr); }
+.visual-reference-fields .intake-field { min-width: 160px; }
+.visual-lookup .visual-actions { padding: 13px var(--dialog-pad); background: var(--rail); }
+@media (max-width: 590px) {
+  .visual-swatches { grid-template-columns: repeat(6, 1fr); }
+  .visual-reference-fields { grid-template-columns: minmax(0, 1fr); }
+  .visual-section-head { gap: 6px; }
 }
 .visual-hex-row {
   display: grid;
@@ -141,7 +155,8 @@
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
-.visual-hex-row input:focus-visible { outline-offset: 0; }
+.visual-hex-row input:focus-visible { outline: none; }
+.visual-hex-row:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .visual-hex-dot {
   width: 16px;
   height: 16px;
