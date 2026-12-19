@@ -6,7 +6,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { exportBatch, nameConvertedImages } = require('../../batch-export.cjs');
+const { exportBatch, previewBatch, nameConvertedImages } = require('../../batch-export.cjs');
 const { planStructuredExport, runStructuredExport } = require('../../structured-export.cjs');
 const { writeBoardExport, readBoardProject, projectExtension } = require('../../board-export.cjs');
 const { writeVideoMarkers } = require('../../video-markers.cjs');
@@ -298,6 +298,11 @@ class ExportService {
   }
 
   async plan(references, options, recheck) {
+    if (options?.conversion) {
+      const items = this.conversionItems(references, options.conversion);
+      const chosen = options.destinationToken ? await this.checkChosen(options.destinationToken) : null;
+      return previewBatch(items, chosen ? await fs.readdir(chosen.directory) : []);
+    }
     let items = this.items(references, { board: true });
     if (recheck === true) {
       const ids = new Set(items.map(item => item.reference.registrationId));
@@ -477,24 +482,29 @@ class ExportService {
     }
   }
 
-  convertImages(references, settings, token) {
+  conversionItems(references, settings) {
     const { maximumSide, format, quality } = settings ?? {};
     if (!['jpeg', 'png', 'webp'].includes(format) || !Number.isInteger(maximumSide) || maximumSide < 64 || maximumSide > 4096 ||
         !Number.isInteger(quality) || quality < 20 || quality > 100) throw new Error('请选择有效的图片格式、尺寸和画质。');
+    const extension = format === 'jpeg' ? 'jpg' : format;
+    const items = this.items(references, { limit: 1000 }).map(item => {
+      const asset = item.original?.asset;
+      if (asset && !eligibleImage(asset)) {
+        return { ...item, available: false, failure: '原件的格式或文件大小超出图片转换支持范围。' };
+      }
+      const suffix = `.${asset?.extension}`;
+      const name = item.name.toLowerCase().endsWith(suffix) ? item.name.slice(0, -suffix.length) : item.name;
+      return { ...item, name, extension };
+    });
+    return nameConvertedImages(items, settings);
+  }
+
+  async convertImages(references, settings, token) {
+    const items = this.conversionItems(references, settings);
     if (!this.library.ffmpeg) throw new Error('图片转换组件不可用，请重新解压完整的见藏测试包。');
     return this.run('conversion', async (signal, report) => {
       const chosen = await this.checkChosen(token);
-      const extension = format === 'jpeg' ? 'jpg' : format;
-      const items = this.items(references, { limit: 1000 }).map(item => {
-        const asset = item.original?.asset;
-        if (asset && !eligibleImage(asset)) {
-          return { ...item, available: false, failure: '原件的格式或文件大小超出图片转换支持范围。' };
-        }
-        const suffix = `.${asset?.extension}`;
-        const name = item.name.toLowerCase().endsWith(suffix) ? item.name.slice(0, -suffix.length) : item.name;
-        return { ...item, name, extension };
-      });
-      const result = await exportBatch({ items: nameConvertedImages(items, settings), signal, destination: chosen.directory,
+      const result = await exportBatch({ items, signal, destination: chosen.directory,
         libraryRoots: [...chosen.roots, ...this.roots()], onProgress: report,
         copy: (item, target, roots) => this.convert(item, target, roots, chosen, settings, signal) });
       return { ...result, cancelled: signal.aborted, total: items.length };

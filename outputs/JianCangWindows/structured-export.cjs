@@ -2,7 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { exportBatch } = require('./batch-export.cjs');
+const { exportBatch, previewBatch } = require('./batch-export.cjs');
 const { exportFilename, isWithin } = require('./original-file.cjs');
 
 const manifestName = '素材清单.csv';
@@ -104,10 +104,25 @@ function buildPlan(items, options = {}) {
   return { records, byFolder, includeMetadata };
 }
 
+function plannedCopies(group) {
+  return group.map(record => ({ name: reservedDevice.test(record.name) ? `_${record.name}` : record.name,
+    extension: text(record.item.extension).toLowerCase(), record }));
+}
+
 function planStructuredExport(items, options) {
-  const { records, byFolder } = buildPlan(items, options);
+  const { records, byFolder, includeMetadata } = buildPlan(items, options);
   const available = records.filter(record => record.available).length;
-  return { total: records.length, available, unavailable: records.length - available, folderCount: byFolder.size,
+  const filenames = [];
+  let renamed = 0;
+  for (const [folder, rows] of byFolder) {
+    const preview = previewBatch(plannedCopies(rows), includeMetadata && !folder ? [manifestName] : []);
+    renamed += preview.renamed;
+    for (const filename of preview.filenames) {
+      if (filenames.length === 3) break;
+      filenames.push(folder ? folder + '/' + filename : filename);
+    }
+  }
+  return { filenames, renamed, total: records.length, available, unavailable: records.length - available, folderCount: byFolder.size,
     examples: [...byFolder].slice(0, 4).map(([folder, rows]) => ({ name: rows[0].name, folder })) };
 }
 
@@ -249,8 +264,7 @@ async function runStructuredExport({ items, options, destination, libraryRoots =
       try {
         if (failures.has(folder)) throw new Error(failures.get(folder));
         await checkDirectory(entry, protectedRoots);
-        const copies = group.map(record => ({ name: reservedDevice.test(record.name) ? `_${record.name}` : record.name,
-          extension: text(record.item.extension).toLowerCase(), record }));
+        const copies = plannedCopies(group);
         const exported = await exportBatch({ items: copies, destination: entry.directory, libraryRoots: protectedRoots,
           onProgress(progress) {
             const nextProcessed = previousProcessed + progress.processed;

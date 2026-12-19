@@ -16,7 +16,7 @@ const { isWithin, openContainedFile, openOriginal, openVerifiedOriginal, readSta
 const { createRegistry, readRegistry, writeRegistry, registerLibrary, detachLibrary, locationMatches,
   parseAssetRoute, assetForCatalog } = require('./library-registry.cjs');
 const { readLivePhotoPart } = require('./live-photo.cjs');
-const { exportBatch, nameConvertedImages } = require('./batch-export.cjs');
+const { exportBatch, previewBatch, nameConvertedImages } = require('./batch-export.cjs');
 const { createThumbnailCache, sourceStamp, thumbnailSourceRevision } = require('./thumbnail-cache.cjs');
 const { createLibraryWatcher, folderIdentity } = require('./library-watcher.cjs');
 const { createLocalLibrary, openLocalOriginal, importLocalAsset, mutateLocalLibrary, replaceLocalPicture,
@@ -2002,6 +2002,16 @@ function structuredItems(references) {
 }
 
 async function previewStructuredExport(references, options, recheck) {
+  if (options?.conversion) {
+    const { format } = options.conversion;
+    if (!['jpeg', 'png', 'webp'].includes(format)) throw new Error('请选择有效的图片格式。');
+    const items = nameConvertedImages(imageConversionItems(references, format === 'jpeg' ? 'jpg' : format), options.conversion);
+    if (!options.destinationToken) return previewBatch(items);
+    const target = exportDestinations.get(options.destinationToken);
+    if (!target) throw new Error('请重新选择导出目录。');
+    await checkExportDestination(target);
+    return previewBatch(items, await fs.readdir(target.directory));
+  }
   let items = structuredItems(references);
   if (recheck === true) {
     const registrations = new Set(items.map(item => item.reference.registrationId));

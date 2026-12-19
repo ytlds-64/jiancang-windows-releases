@@ -36,7 +36,8 @@ test('uses deepest membership with stable ties and resolves case-insensitive fol
     item(first,'海报', { collectionIds:['a'] }), item(first,'照片', { collectionIds:['b'] })];
   const options = { layout: 'collections' };
   const plan = planStructuredExport(rows, options);
-  assert.deepEqual(plan, { total:4, available:4, unavailable:0, folderCount:3, examples:[
+  assert.deepEqual(plan, { filenames:['项目 (2)/版式/相同.png', '项目/版式/_CON/海报.png', '项目/版式/_CON/海报 (2).png'],
+    renamed:1, total:4, available:4, unavailable:0, folderCount:3, examples:[
     { name:'相同', folder:'项目 (2)/版式' }, { name:'海报', folder:'项目/版式/_CON' }, { name:'照片', folder:'项目/版式/_Con (2)' },
   ] });
   const result = await runStructuredExport({ items:rows, options, destination:output,
@@ -67,6 +68,10 @@ test('exports secure original copies and an optional BOM CSV with safe cells, ac
   const copy = (source,destination,roots) => source.original.library.root === syncRoot
     ? exportVerified(syncRoot,firstFile,source.original.asset,destination,roots)
     : exportReadOnly(path.dirname(secondFile),secondFile,secondBytes.length,destination,roots);
+  const preview = planStructuredExport(rows, {layout:'flat',includeMetadata:true});
+  assert.equal(preview.filenames[0], '素材清单 (2).csv');
+  assert.equal(preview.renamed, 1);
+  assert.equal(preview.unavailable, 1);
   const first = await runStructuredExport({ items:rows, options:{layout:'flat',includeMetadata:true}, destination:output,
     libraryRoots:[syncRoot,eagleRoot], copy,
   });

@@ -29,6 +29,39 @@ function failureMessage(error) {
   return code ? '无法导出原件，请检查原件和目标文件夹。' : error?.message || '无法导出原件。';
 }
 
+function nextFilename(name, ext, occupied, nextNumbers) {
+  const suggested = exportFilename(name, ext || '');
+  const ending = path.extname(suggested);
+  const extension = Buffer.byteLength(ending) <= 32 ? ending : '';
+  const stem = path.basename(suggested, extension);
+  const suggestedKey = nameKey(shortenFilename(stem, extension, ''));
+  let number = nextNumbers.get(suggestedKey) || 1;
+  while (true) {
+    const filename = shortenFilename(stem, extension, number === 1 ? '' : ` (${number})`);
+    const key = nameKey(filename);
+    if (!occupied.has(key)) return { filename, key, suggestedKey, number: number + 1 };
+    number += 1;
+  }
+}
+
+function previewBatch(items, names = []) {
+  const occupied = new Set(names.map(nameKey));
+  const nextNumbers = new Map();
+  const filenames = [];
+  let available = 0;
+  let renamed = 0;
+  for (const item of items) {
+    if (item.available === false) continue;
+    const row = nextFilename(item.name || '未命名素材', item.extension, occupied, nextNumbers);
+    occupied.add(row.key);
+    nextNumbers.set(row.suggestedKey, row.number);
+    if (row.number > 2) renamed += 1;
+    if (available < 3) filenames.push(row.filename);
+    available += 1;
+  }
+  return { available, unavailable: items.length - available, filenames, renamed };
+}
+
 async function exportBatch({ items, destination, libraryRoots, copy, signal, onProgress }) {
   const lexicalDestination = path.resolve(destination);
   const directory = await fs.realpath(lexicalDestination);
@@ -52,19 +85,9 @@ async function exportBatch({ items, destination, libraryRoots, copy, signal, onP
       failed.push({ name, message: item.failure || '原件暂不可用，请检查文件是否已下载。' });
       continue;
     }
-    const suggested = exportFilename(name, item.extension || '');
-    const ending = path.extname(suggested);
-    const extension = Buffer.byteLength(ending) <= 32 ? ending : '';
-    const stem = path.basename(suggested, extension);
-    const suggestedKey = nameKey(shortenFilename(stem, extension, ''));
-    let number = nextNumbers.get(suggestedKey) || 1;
     try {
       while (true) {
-        const suffix = number === 1 ? '' : ` (${number})`;
-        number += 1;
-        const filename = shortenFilename(stem, extension, suffix);
-        const key = nameKey(filename);
-        if (occupied.has(key)) continue;
+        const { filename, key, suggestedKey, number } = nextFilename(name, item.extension, occupied, nextNumbers);
         try {
           await copy(item, path.join(directory, filename), protectedRoots);
           occupied.add(key);
@@ -97,4 +120,4 @@ function nameConvertedImages(items, options) {
   return items.map((item, index) => ({ ...item, name: prefix + '-' + String(index + 1).padStart(digits, '0') }));
 }
 
-module.exports = { exportBatch, nameConvertedImages };
+module.exports = { exportBatch, previewBatch, nameConvertedImages };

@@ -183,8 +183,14 @@ test('image conversion saves custom sequence names and rejects invalid prefixes'
   library.ffmpeg = ffmpeg;
   const { token } = await exporter.command('structured-export:choose', [destination]);
   const settings = { format: 'png', maximumSide: 96, quality: 90, naming: 'numbered', prefix: '我的参考' };
+  const preview = () => exporter.command('structured-export:plan', [[reference], { conversion: settings, destinationToken: token }]);
+  assert.deepEqual(await preview(), { available: 1, unavailable: 0, filenames: ['我的参考-001.png'], renamed: 0 });
+  assert.deepEqual(await fs.readdir(destination), []);
   await assert.rejects(exporter.command('image-conversion:start', [[reference], { ...settings, prefix: 'X/Y' }, token]), /前缀/);
   const result = await exporter.command('image-conversion:start', [[reference], settings, token]);
   assert.equal(result.written, 1);
   assert.deepEqual(imageDimensions(await fs.readFile(path.join(destination, '我的参考-001.png'))), [96, 48]);
+  assert.deepEqual(await preview(), { available: 1, unavailable: 0, filenames: ['我的参考-001 (2).png'], renamed: 1 });
+  await exporter.command('image-conversion:start', [[reference], settings, token]);
+  assert.deepEqual(imageDimensions(await fs.readFile(path.join(destination, '我的参考-001 (2).png'))), [96, 48]);
 });

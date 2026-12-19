@@ -27,6 +27,12 @@
 .structured-export-retry-context { margin: 0; }
 .structured-export-examples { margin: -6px 0 0; padding-left: 17px; color: var(--muted); font-size: 12px; }
 .structured-export-examples:empty { display: none; }
+.structured-export-dialog .structured-export-examples {
+  padding: 7px 10px; background: var(--canvas); border-radius: 6px;
+  color: var(--ink); font-size: 13px; line-height: 1.55; font-variant-numeric: tabular-nums; user-select: text;
+}
+#image-conversion-dialog .structured-export-examples { margin-top: 6px; }
+#image-conversion-dialog [data-convert="summary"] { margin: 0; }
 .structured-export-examples li { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .structured-export-progress, .structured-export-notice { margin: 8px 0 0; }
 .structured-export-progress { display: grid; gap: 5px; }

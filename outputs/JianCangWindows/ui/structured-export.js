@@ -31,7 +31,7 @@
     return { label, input };
   }
 
-  window.createJianCangExportPresets = ({ scope, title, readSettings, applySettings, normalizeSettings }) => {
+  window.createJianCangExportPresets = ({ scope, title, readSettings, applySettings, normalizeSettings, shortcuts = [] }) => {
     const storageKey = `jiancang-export-presets-v1:${scope}`;
     const maxPresets = 64;
     let presets = [];
@@ -83,7 +83,8 @@
     }
 
     function renderSelection(selected = '') {
-      select.replaceChildren(new Option(presets.length ? '选择预设' : '暂无预设', ''),
+      select.replaceChildren(new Option(presets.length || shortcuts.length ? '选择预设' : '暂无预设', ''),
+        ...shortcuts.map(item => new Option(item.title, '')),
         ...presets.map(item => new Option(item.name, item.name)));
       select.value = selected;
       setDisabled(blocked);
@@ -125,7 +126,9 @@
     }
 
     select.addEventListener('change', () => {
+      const shortcut = shortcuts[select.selectedIndex - 1];
       const selected = presets.find(item => item.name === select.value);
+      if (shortcut) shortcut.apply();
       editor.hidden = true;
       showMessage();
       if (selected) applySettings(selected.settings);
@@ -235,7 +238,7 @@
     const summary = element('div', 'structured-export-summary');
     summary.append(totals, recheck);
     const examples = element('ul', 'structured-export-examples');
-    examples.setAttribute('aria-label', '预计目录');
+    examples.setAttribute('aria-label', '预计文件名');
     const notice = element('p', 'local-intake-error structured-export-notice');
     notice.setAttribute('role', 'alert');
     const progress = element('div', 'structured-export-progress');
@@ -307,14 +310,13 @@
         const parts = [`${counts.format(info.available)} 份可导出`];
         if (info.unavailable) parts.push(`${counts.format(info.unavailable)} 份原件暂不可用`);
         if (info.folderCount > 1) parts.push(`${counts.format(info.folderCount)} 个目录`);
+        if (info.renamed) parts.push(info.renamed + ' 份同名文件自动编号');
         totals.textContent = parts.join(' · ');
-        if (collections.input.checked) {
-          examples.append(...(info.examples || []).map(row => {
-            const li = element('li', '', row.folder);
-            li.title = row.folder;
-            return li;
-          }));
-        }
+        examples.append(...(info.filenames || []).map(filename => {
+          const li = element('li', '', filename);
+          li.title = filename;
+          return li;
+        }));
       } catch (error) {
         if (generation !== previewGeneration || !dialog.open) return;
         totals.textContent = '';

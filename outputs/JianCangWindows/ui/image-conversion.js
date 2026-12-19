@@ -39,6 +39,10 @@
             </label>
           </div>
           <p class="structured-export-secondary" data-convert="hint"></p>
+          <div role="status">
+            <p class="structured-export-secondary" data-convert="summary"></p>
+            <ul class="structured-export-examples" aria-label="预计文件名" data-convert="examples"></ul>
+          </div>
           <div class="structured-export-output">
             <h3>保存位置</h3>
             <div class="structured-export-path-row">
@@ -77,6 +81,16 @@
     const presets = window.createJianCangExportPresets({
       scope: 'conversion',
       title: '图片导出预设',
+      shortcuts: [
+        ['轻量分享 · JPEG 1280', 'jpeg', 1280, 82],
+        ['高清交付 · JPEG 3840', 'jpeg', 3840, 94],
+        ['保留透明 · PNG 2048', 'png', 2048, 94],
+      ].map(([title, type, side, percent]) => ({ title, apply() {
+        format.value = type;
+        size.value = side;
+        quality.value = percent;
+        update();
+      } })),
       readSettings: settings,
       applySettings(value) {
         format.value = value.format;
@@ -109,6 +123,48 @@
       error.hidden = !message;
     }
 
+    let previewTimer;
+    let previewRevision = 0;
+    let previewKey;
+    let emptyPlan = false;
+    function schedulePreview(valid) {
+      const conversion = settings();
+      const key = valid && JSON.stringify([conversion.format, conversion.naming, conversion.prefix, destination?.token]);
+      if (key === previewKey) return;
+      previewKey = key;
+      emptyPlan = false;
+      const revision = ++previewRevision;
+      clearTimeout(previewTimer);
+      const summary = read('summary');
+      const examples = read('examples');
+      examples.replaceChildren();
+      summary.textContent = valid ? '正在核对文件名…' : '';
+      if (!valid) return;
+      previewTimer = setTimeout(async () => {
+        try {
+          const plan = await bridge.planStructuredExport(references, { conversion, destinationToken: destination?.token }, false);
+          if (revision !== previewRevision || !dialog.open) return;
+          if (!Array.isArray(plan?.filenames)) throw new Error(plan?.message || '无法预览文件名。');
+          emptyPlan = plan.available === 0;
+          if (emptyPlan) start.disabled = true;
+          const parts = ['预计导出 ' + plan.available + ' 张'];
+          if (plan.unavailable) parts.push(plan.unavailable + ' 张暂不可用');
+          if (plan.renamed) parts.push(plan.renamed + ' 张重名，自动编号');
+          parts.push(destination ? '不会覆盖已有文件' : '选择文件夹后核对已有文件');
+          summary.textContent = parts.join(' · ');
+          examples.replaceChildren(...plan.filenames.map(filename => {
+            const row = document.createElement('li');
+            row.title = row.textContent = filename;
+            return row;
+          }));
+        } catch (error) {
+          if (revision !== previewRevision || !dialog.open) return;
+          summary.textContent = error.message || '无法预览文件名。';
+          previewKey = undefined;
+        }
+      }, 140);
+    }
+
     function update() {
       form.hidden = finished;
       for (const input of [format, size, quality, choose, naming, prefix]) input.disabled = choosing || running;
@@ -123,8 +179,10 @@
       const badPrefix = numbered && !validPrefix(prefix.value);
       if (numbered) hint.textContent += badPrefix ? '请填写有效的文件名前缀。'
         : ' 依当前顺序编号，从 ' + prefix.value.trim() + '-' + '1'.padStart(Math.max(3, String(references.length).length), '0') + ' 开始。';
+      schedulePreview(!badPrefix && !running && !finished && !choosing && references.length > 0 &&
+        references.length <= 1000 && size.validity.valid);
       start.hidden = finished || running;
-      start.disabled = badPrefix || choosing || !destination || !size.validity.valid || !references.length || references.length > 1000;
+      start.disabled = emptyPlan || badPrefix || choosing || !destination || !size.validity.valid || !references.length || references.length > 1000;
       dismiss.disabled = choosing || cancelling;
       dismiss.textContent = finished ? '完成' : cancelling ? '正在停止…' : running ? '停止转换' : '取消';
       close.disabled = choosing || running;
@@ -223,6 +281,11 @@
     dismiss.addEventListener('click', () => void stopOrClose());
     form.addEventListener('submit', event => { event.preventDefault(); void convert(); });
     form.addEventListener('input', update);
+    dialog.addEventListener('close', () => {
+      clearTimeout(previewTimer);
+      previewRevision += 1;
+      previewKey = undefined;
+    });
     dialog.addEventListener('cancel', event => { if (running || choosing) event.preventDefault(); });
 
     function open(assets) {
