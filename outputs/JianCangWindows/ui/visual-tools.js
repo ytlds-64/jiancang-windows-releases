@@ -179,6 +179,9 @@
     method.append(new Option('混合 · 规则 + AI', 'hybrid'), new Option('本地规则', 'rules'), new Option('AI 识图', 'ai'));
     const modelBar = element('div', { class: 'curation-ai' });
     const analyse = button('分析本页…');
+    const resumeAnalysis = button('继续上次分析…');
+    const discardAnalysis = button('移除断点','tool-button');
+    resumeAnalysis.hidden = discardAnalysis.hidden = true;
     const configure = button('AI 设置', 'tool-button');
     const topics = element('select', { 'aria-label': '发现新集合' });
     const useTheme = button('选用此主题', 'tool-button');
@@ -186,9 +189,9 @@
     const forget = button('重置偏好', 'tool-button');
     const editRules = button('整理规则', 'tool-button');
     editRules.id = 'curation-rules';
-    modelBar.append(method, analyse, configure, editRules, topics, useTheme, clear, forget);
+    modelBar.append(method, analyse, resumeAnalysis, discardAnalysis, configure, editRules, topics, useTheme, clear, forget);
     controls.insertBefore(modelBar, origins);
-    const stop = button('停止分析');
+    const stop = button('暂停分析');
     stop.hidden = true;
     footer.prepend(stop);
 
@@ -406,6 +409,7 @@
       all.indeterminate = count > 0 && !all.checked;
       all.disabled = !visible.length;
       analyse.disabled = !visible.some(analysable);
+      showQueue();
       editRules.disabled = clear.disabled = forget.disabled = !library.value;
       useTheme.hidden = !topics.value || tagsOnly;
       popular.disabled = !!preview || !visible.some(({ asset, suggestions }) => suggestions.length &&
@@ -592,14 +596,50 @@
     }
     stop.onclick = cancelAnalysis;
 
-    async function analysePage() {
+    const queueKey = id => 'jiancang.curation.resume.v1.'+id;
+    function pendingAnalysis() {
+      try {
+        const refs = JSON.parse(localStorage.getItem(queueKey(library.value)) || '[]');
+        return Array.isArray(refs) && refs.length <= pageSize ?
+          refs.filter(ref=>ref && typeof ref.id === 'string' && ref.registrationId===library.value && typeof ref.revision === 'string') : [];
+      } catch { return []; }
+    }
+    function writePending(owner, refs) {
+      try {
+        if (refs.length) localStorage.setItem(queueKey(owner),JSON.stringify(refs));
+        else localStorage.removeItem(queueKey(owner));
+        return true;
+      } catch { return false; }
+    }
+    function showQueue() {
+      const left = pendingAnalysis().length;
+      resumeAnalysis.hidden = discardAnalysis.hidden = method.value==='rules' || !left;
+      resumeAnalysis.textContent = '继续分析 '+left+' 张…';
+    }
+    resumeAnalysis.onclick = ()=>void analysePage(true);
+    discardAnalysis.onclick = async () => {
+      if (busy || !await ask('移除上次分析的断点？','停止跟踪尚未分析的图片，已完成的缓存和素材保持不变。','移除')) return;
+      if (!writePending(library.value,[])) feedback.textContent = '移除断点失败。';
+      showQueue();
+    };
+
+    async function analysePage(resume = false) {
       if (busy || preview || method.value === 'rules') return;
-      const requested = visible.filter(analysable).map(row => row.asset);
+      const pending = pendingAnalysis();
+      const previous = new Map(pending.map(ref=>[ref.id,ref.revision]));
+      const requested = resume ? assets.filter(asset=>{
+        if (asset.trashed || !analysable({asset})) return false;
+        const ref = refFor(asset);
+        return previous.get(ref.assetId) === ref.revision;
+      }) : visible.filter(analysable).map(row => row.asset);
       const candidates = requested.map(asset => {
         const ref = refFor(asset);
         return { id: ref.assetId, registrationId: ref.registrationId, revision: ref.revision };
       });
-      if (!candidates.length) return;
+      if (!candidates.length) {
+        feedback.textContent='上次的素材已变化或暂时不可用，请刷新后再试。';
+        return;
+      }
       const active = running = { stopped: false };
       const owner = library.value;
       busy = controls.inert = list.inert = bar.inert = true;
@@ -630,8 +670,9 @@
         const remaining = candidates.filter((ref, index) => ids.has(requested[index].id));
         const shared = candidates.length - remaining.length - items.length;
         if (remaining.length) {
-          const consent = await ask('发送 ' + remaining.length + ' 张缩略图进行分析？',
-            library.selectedOptions[0].text + ' · 本页可分析图片 ' + candidates.length + ' 张，已缓存 ' + items.length + ' 张。\n' +
+          const consent = await ask((resume?'从断点继续，':'')+'发送 ' + remaining.length + ' 张缩略图进行分析？',
+            (!resume && pending.length ? '确认后会替换上次未完成的分析队列。\n' : '') +
+            library.selectedOptions[0].text + (resume?' · 恢复可用图片 ':' · 本页可分析图片 ') + candidates.length + ' 张，已缓存 ' + items.length + ' 张。\n' +
             (shared ? '同帖参考 ' + shared + ' 张，仅发送代表图及独立图片。\n' : '') +
             (['127.0.0.1', 'localhost', '[::1]'].includes(new URL(profile.endpoint).hostname) ? '本机服务 · ' : '外部服务 · ') +
             profile.label + ' · ' + profile.model + '\n' + profile.endpoint + '\n' +
@@ -642,6 +683,10 @@
             return;
           }
         }
+        // Only retain identifiers and revisions, never the thumbnail or endpoint.
+        // Resume always rechecks the current service, cache and user consent.
+        const waiting = new Map(remaining.map(ref=>[ref.id,ref]));
+        let persisted = !remaining.length && !resume || writePending(owner,[...waiting.values()]);
         stop.hidden = stop.disabled = false;
         let completed = 0, failed = 0, errorText = '';
         for (const reference of remaining) {
@@ -653,6 +698,8 @@
             if (active.stopped) break;
             features.set(owner + ':' + result.id, { ...result.features, revision: reference.revision });
             updated = true;
+            waiting.delete(reference.id);
+            persisted = writePending(owner,[...waiting.values()]);
             completed++;
           } catch (error) {
             if (active.stopped) break;
@@ -661,7 +708,8 @@
             if (/设置已|重新确认|API 密钥|拒绝了请求|无法连接|超时|额度不足/.test(errorText)) break;
           }
         }
-        feedback.textContent = [active.stopped && '已停止', '已分析 ' + completed + ' 张',
+        feedback.textContent = [active.stopped && '已暂停', '已分析 ' + completed + ' 张',
+          !persisted ? '断点未保存' : waiting.size && '可继续 '+waiting.size+' 张',
           items.length && '复用 ' + items.length + ' 份缓存',
           shared && '同帖少发 ' + shared + ' 张', failed && failed + ' 张失败',
           remaining.length > completed + failed && '还有 ' + (remaining.length - completed - failed) + ' 张未分析',
@@ -692,10 +740,11 @@
       }, { once: true });
     };
     clear.onclick = async () => {
-      if (!await ask('清除此库的识别缓存？', '会删除此库在「智能整理」中缓存的画面特征，并重置当前待选项。保留素材、标签、整理偏好与独立的「AI 整理建议」任务。', '清除缓存')) return;
+      if (!await ask('清除此库的识别缓存？', '会删除此库在「智能整理」中缓存的画面特征，并移除分析断点、重置当前待选项。保留素材、标签、整理偏好与独立的「AI 整理建议」任务。', '清除缓存')) return;
       busy = dialog.inert = true;
       try {
         const { count } = checked(await bridge.clearCuration(library.value));
+        writePending(library.value,[]);
         features.clear();
         refresh();
         feedback.textContent = '已清除 ' + count + ' 份分析缓存。';
@@ -911,7 +960,7 @@
     const actions = element('div', { class: 'local-intake-actions visual-actions' });
     const scan = button('分析图片');
     const scanText = button('识别图中文字');
-    const stop = button('停止分析');
+    const stop = button('暂停分析');
     const apply = button('应用筛选', 'primary-button');
     const clear = button('清除', 'status-button');
     const retryComparison = button('重新查找', 'primary-button');
@@ -959,14 +1008,15 @@
     const settingLabel = element('label');
     settingLabel.append(toggle, document.createTextNode('导入后在本机分析新图片，发现相似项时提醒'));
     const openCuration = createCuration(options, settingLabel);
-    const external = button('以图搜图 · 选择或拖入一张图片', 'outline-button visual-reference-drop');
-    const upload = element('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif', hidden: '' });
+    const external = button('以图搜图 · 选择或拖入 1–4 张图片', 'outline-button visual-reference-drop');
+    const portion = choice('参考区域', [['full','完整画面'],['center','中心'],['left','左侧'],['right','右侧'],['top','上方'],['bottom','下方']], 'visual-portion');
+    const upload = element('input', { type: 'file', multiple: '', accept: 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif', hidden: '' });
     external.title = '图片仅在本机比对，不导入素材库。也可右键点击库内图片，选择「查找相似图片」。';
     external.addEventListener('click', () => upload.click());
     upload.addEventListener('change', () => {
-      const file = upload.files[0];
+      const files = Array.from(upload.files);
       upload.value = '';
-      if (file) void compareFile(file);
+      if (files.length) void compareFiles(files);
     });
     for (const name of ['dragover', 'dragenter', 'drop']) dialog.addEventListener(name, event => {
       if (!event.dataTransfer?.types.includes('Files')) return;
@@ -975,17 +1025,17 @@
       event.dataTransfer.dropEffect = external.disabled ? 'none' : 'copy';
       if (name !== 'drop' || external.disabled) return;
       const files = event.dataTransfer.files;
-      if (files.length === 1) void compareFile(files[0]);
-      else errors('请拖入一张图片。');
+      void compareFiles(Array.from(files));
     });
     bridge.onNativeFileDrop?.(event => {
       if (dialog.open && event.phase === 'drop') errors('当前系统仅支持选取文件，请点「以图搜图」选择参考图。');
     });
-    body.append(scope, status, progress, external, upload, colors.container, text.container, facetGroup, issue);
+    body.append(scope, status, progress, portion.label, external, upload, colors.container, text.container, facetGroup, issue);
 
-    async function compareFile(file) {
+    async function compareFiles(files) {
       if (!dialog.open || external.disabled) return;
-      if (!/^image\/(jpeg|png|webp|gif|bmp|avif)$/i.test(file.type) || !file.size || file.size > 64 * 1024 ** 2) {
+      if (files.length < 1 || files.length > 4) { errors('请选择 1–4 张参考图。'); return; }
+      if (files.some(file => !/^image\/(jpeg|png|webp|gif|bmp|avif)$/i.test(file.type) || !file.size || file.size > 64 * 1024 ** 2)) {
         errors('请选择 64 MB 以内的 JPEG、PNG、WebP、GIF、BMP 或 AVIF 图片。');
         return;
       }
@@ -994,21 +1044,28 @@
       showState();
       errors('');
       try {
-        const image = await createImageBitmap(file);
-        let previewPNG;
-        try {
-          if (!dialog.open || session !== dialogSession) return;
-          const canvas = document.createElement('canvas');
-          const scale = Math.min(1, 256 / Math.max(image.width, image.height));
-          canvas.width = Math.max(1, Math.round(image.width * scale));
-          canvas.height = Math.max(1, Math.round(image.height * scale));
-          const context = canvas.getContext('2d');
-          context.imageSmoothingQuality = 'high';
-          context.drawImage(image, 0, 0, canvas.width, canvas.height);
-          previewPNG = canvas.toDataURL('image/png').split(',')[1];
-        } finally { image.close(); }
-        if (!previewPNG) throw new Error();
-        await open({ previewPNG, name: file.name });
+        const previews = [];
+        const region = portion.select.value;
+        for (const file of files) {
+          const image = await createImageBitmap(file);
+          try {
+            if (!dialog.open || session !== dialogSession) return;
+            const canvas = document.createElement('canvas');
+            const w = image.width * (['left','right','center'].includes(region) ? .6 : 1);
+            const h = image.height * (['top','bottom','center'].includes(region) ? .6 : 1);
+            const x = (image.width - w) * (region === 'right' ? 1 : region === 'center' ? .5 : 0);
+            const y = (image.height - h) * (region === 'bottom' ? 1 : region === 'center' ? .5 : 0);
+            const scale = Math.min(1, 256 / Math.max(w, h));
+            canvas.width = Math.max(1, Math.round(w * scale));
+            canvas.height = Math.max(1, Math.round(h * scale));
+            const context = canvas.getContext('2d');
+            context.imageSmoothingQuality = 'high';
+            context.drawImage(image, x, y, w, h, 0, 0, canvas.width, canvas.height);
+            previews.push(canvas.toDataURL('image/png').split(',')[1]);
+          } finally { image.close(); }
+        }
+        const name = files.length === 1 ? files[0].name : files.length + ' 张参考图';
+        await open({ previewPNG: previews[0], previews, name: name + (region === 'full' ? '' : ' · ' + portion.select.selectedOptions[0].textContent) });
       } catch {
         if (dialog.open && dialogSession === session) errors('图片无法解码，请尝试其他参考图。');
       } finally {
@@ -1056,7 +1113,9 @@
       title.textContent = seed ? '查找相似图片' : '智能查找';
       total.textContent = `当前范围 ${assets.length} 张图片`;
       external.hidden = !!seed && !seed.previewPNG;
+      portion.label.hidden = external.hidden;
       external.disabled = comparing || comparisonQueued || untilStarted || job?.status === 'running';
+      portion.select.disabled = external.disabled;
       scope.hidden = !seed;
       scope.textContent = seed ? `参考图片「${seed.name}」` : '';
       colors.count.textContent = `已分析 ${indexed} / ${assets.length}`;
@@ -1223,15 +1282,23 @@
       comparing = true;
       showState();
       try {
-        const results = await bridge.findSimilar(current.previewPNG ? { previewPNG: current.previewPNG } : refFor(current), references);
-        if (!isCurrent()) return;
-        if (!Array.isArray(results)) throw new Error(results?.message || '暂时无法比较这些图片。');
+        const scores = new Map();
+        const queries = current.previews?.map(previewPNG => ({ previewPNG })) ||
+          [current.previewPNG ? { previewPNG: current.previewPNG } : refFor(current)];
+        for (const query of queries) {
+          const matches = await bridge.findSimilar(query, references);
+          if (!isCurrent()) return;
+          if (!Array.isArray(matches)) throw new Error(matches?.message || '暂时无法比较这些图片。');
+          for (const [index, record] of matches.entries()) {
+            const id = refKey(record.reference || record);
+            if (id === current.id) continue;
+            // Reciprocal rank works even when two libraries use different distance scales.
+            scores.set(id, (scores.get(id) || 0) + 1 / (index + 20));
+          }
+        }
         const ranks = new Map();
         if (!current.previewPNG) ranks.set(current.id, 0);
-        for (const record of results) {
-          const id = refKey(record.reference || record);
-          if (id !== current.id) ranks.set(id, ranks.size);
-        }
+        for (const [id] of [...scores].sort((a,b) => b[1] - a[1])) ranks.set(id, ranks.size);
         if (ranks.size === (current.previewPNG ? 0 : 1)) { errors('当前范围内没有找到匹配的图片。'); return; }
         similar = { name: current.name, ranks };
         dialog.close();

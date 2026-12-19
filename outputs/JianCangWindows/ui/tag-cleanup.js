@@ -39,6 +39,12 @@
     let writing = false;
     let requestId, review, profile, plan;
     let groups = [];
+    let memory;
+    const memoryTools = bridge.tagMemory && window.tagMemory;
+    const remember = element('input');
+    remember.type = 'checkbox';
+    const rememberLabel = element('label', 'tag-remember');
+    rememberLabel.append(remember, ' 记住本次合并的别名，用于搜索和下次整理');
     const skipped = new Set();
     const exit = () => { if (!writing) dialog.close(); };
     const { header, close } = dialogHeader(dialog, 'tag-cleanup-title', '标签整理', exit);
@@ -46,11 +52,14 @@
       await openAISettings();
       document.querySelector('#asset-suggestion-settings[open]')?.addEventListener('close', scan, { once: true });
     });
+    const rules = button('记忆与规则', 'outline-button', () => memoryTools.manage({entry,element,button,dialogHeader,refresh:scan}));
+    if (memoryTools) header.insertBefore(rules, close);
     header.insertBefore(settings, close);
     const scope = element('strong');
     const note = element('div', 'tag-cleanup-note');
     const intro = element('section', 'tag-cleanup-intro');
     intro.append(scope, note);
+    if (memoryTools) intro.append(rememberLabel);
     const list = element('div', 'tag-cleanup-list');
     const status = element('div', 'tag-cleanup-status');
     status.setAttribute('role', 'status');
@@ -68,7 +77,7 @@
       secondary.hidden = !alt;
       secondary.textContent = alt;
       secondary.onclick = other;
-      list.inert = settings.disabled = !label || writing;
+      remember.disabled = rules.disabled = list.inert = settings.disabled = !label || writing;
       close.disabled = writing;
     }
     function fail(error) {
@@ -90,10 +99,29 @@
         const names = group.tags.map(name => name + ' (' + counts.get(name) + ')');
         words.append(element('div', '', names.join('、')));
         const result = element('div', 'tag-cleanup-target', '→ ' + group.target);
-        result.append(element('span', '', group.source === 'ai' ? 'AI 选词' : '本地选词'));
+        if (editable) {
+          const choice = element('select');
+          choice.setAttribute('aria-label', '保留词');
+          for (const tag of group.tags) choice.add(new Option(tag, tag));
+          choice.value = group.target;
+          choice.onchange = () => { group.target = choice.value; group.source = 'manual'; void preview(); };
+          const selection = element('label', 'tag-keep', '→ ' + group.target + ' ▾');
+          selection.append(choice);
+          result.replaceChildren(selection);
+        }
+        result.append(element('span', '', ({ai:'AI 选词',manual:'手动选择',memory:'已记忆'})[group.source] || '本地选词'));
         words.append(result);
         row.append(words);
         if (editable) {
+          if (memoryTools && group.tags.length === 2) row.append(button('不再建议', 'outline-button tag-cleanup-exclude', async () => {
+            const [left,right] = group.tags;
+            try {
+              actions('正在记录例外…');
+              memory = await memoryTools.read(entry.id,{type:'change',excludedPairs:[{left,right,ignored:true}]});
+              groups = groups.filter(item=>item!==group);
+              await preview();
+            } catch (error) { fail(error); }
+          }));
           const skip = skipped.has(group);
           row.classList.toggle('is-skipped', skip);
           row.append(button(skip ? '恢复' : '跳过', 'outline-button tag-cleanup-skip', () => {
@@ -133,18 +161,36 @@
       if (!plan || writing) return;
       try {
         const result = await save({ action: 'mergeTags', ...plan }, '正在合并…');
+        const restore = [];
+        let warning = '';
+        if (remember.checked && memory && !rememberLabel.hidden) {
+          const aliases = plan.groups.flatMap(group => group.tags.filter(t=>t!==group.target).map(from=>({from,to:group.target})));
+          try {
+            for (let i=0; i<aliases.length; i+=256) {
+              const part = aliases.slice(i,i+256);
+              const applied = await memoryTools.read(entry.id,{type:'change',aliases:part});
+              restore.push(...part.map(({from})=>memory.aliases.find(item=>item.from===from) || {from,to:''}));
+              memory = applied;
+            }
+          } catch { warning = ' 部分别名未保存，请检查记忆与规则。'; }
+        }
         plan = null;
-        settings.hidden = true;
-        list.querySelectorAll('.tag-cleanup-skip, .is-skipped').forEach(node => node.remove());
+        settings.hidden = rules.hidden = rememberLabel.hidden = true;
+        list.querySelectorAll('.tag-keep').forEach(label => label.replaceWith(label.firstChild));
+        list.querySelectorAll('.tag-cleanup-skip, .tag-cleanup-exclude, .is-skipped').forEach(node => node.remove());
         const undo = async () => {
           try {
             await save({ action: 'undo', revision: result.undoRevision }, '正在撤销…');
+            let memoryError = '';
+            try {
+              for (let i=0;i<restore.length;i+=256) await memoryTools.read(entry.id,{type:'change',aliases:restore.slice(i,i+256)});
+            } catch { memoryError = ' 请检查未还原的别名。'; }
             list.replaceChildren();
             note.textContent = '本次合并前的标签已还原。';
-            actions('已撤销本次合并。', '完成', exit, '');
+            actions('已撤销本次合并。'+memoryError, '完成', exit, '');
           } catch (error) { actions(error.message, '完成', exit, '重试撤销', undo); }
         };
-        actions(result.pending > 0 ? '标签变更已加入同步队列。' : '已统一 ' + result.matched + ' 份素材，减少 ' + result.merged + ' 个标签。', '完成', exit,
+        actions((result.pending > 0 ? '标签变更已加入同步队列。' : '已统一 ' + result.matched + ' 份素材，减少 ' + result.merged + ' 个标签。') + warning, '完成', exit,
           result.undoRevision ? '撤销本次合并' : '', undo);
       } catch (error) { plan = null; fail(error); }
     }
@@ -184,6 +230,7 @@
       });
       const extra = [...new Set(chosen.values())].filter(group => !seen.has(group));
       groups.push(...extra);
+      if (memoryTools) groups = memoryTools.suggestions(groups,memory);
       note.textContent = 'AI 已完成分析，未给出结果的组沿用本地选词。括号内为素材份数。' +
         (groups.length > 500 ? '每次处理前 500 组。' : '');
       groups = groups.slice(0, 500);
@@ -197,11 +244,13 @@
       note.textContent = '扫描整个素材库，跳过回收站。';
       actions('正在统计标签…');
       try {
-        [review, profile] = await Promise.all([bridge.reviewTags(entry.id), bridge.suggestionSettings().catch(() => null)]);
+        [review, profile, memory] = await Promise.all([bridge.reviewTags(entry.id), bridge.suggestionSettings().catch(() => null),
+          memoryTools ? memoryTools.read(entry.id) : null]);
         if (!dialog.open) return;
         check(review);
-        groups = review.groups;
-        scope.textContent = entry.name + ' · 全库 ' + review.tags.length + ' 个标签 · 不含回收站';
+        groups = memoryTools ? memoryTools.suggestions(review.groups,memory) : review.groups;
+        rememberLabel.hidden = Boolean(memory?.warning);
+        scope.textContent = entry.name + ' · 全库 ' + review.tags.length + ' 个标签 · 不含回收站' + (memory?.warning || '');
         const batches = profile?.configured ? batchesFor(review) : [];
         if (!batches.length) return local();
         showGroups(false);

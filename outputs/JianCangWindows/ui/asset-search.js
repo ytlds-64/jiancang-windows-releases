@@ -47,12 +47,12 @@
     // Separate fields and tags so a phrase stays within one value.
     switch (field) {
       case 'name': return asset.name;
-      case 'tags': return asset.tags.join('\0');
+      case 'tags': return [...asset.tags, window.tagMemory?.searchText(asset, asset.sourceLibraryId)].filter(Boolean).join('\0');
       case 'note': return asset.note;
       case 'source': return asset.sourceURL;
       case 'ocr': return recognizedText(asset);
       case 'pdf': return '';
-      default: return [asset.name, asset.note, ...asset.tags, asset.extension, asset.sourceName,
+      default: return [asset.name, asset.note, ...asset.tags, window.tagMemory?.searchText(asset, asset.sourceLibraryId) ?? '', asset.extension, asset.sourceName,
         asset.sourceURL, recognizedText(asset)].join('\0');
     }
   }

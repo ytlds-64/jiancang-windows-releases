@@ -475,6 +475,9 @@
     ['低角度', '低机位', 'low angle'], ['俯拍', '俯视', 'overhead'], ['仰拍', '仰视'], ['平视', 'eye level'],
     ['中心构图', '居中', '画面中央', 'centered composition'], ['三分法', 'rule of thirds'],
     ['对称构图', '左右对称', 'symmetry'], ['复古', '怀旧', 'vintage', 'retro'], ['胶片感', 'film look'],
+    ['白裙','白色裙子','白裙子'], ['黑发','黑色头发'], ['唱片店','唱片行'], ['客厅','起居室','living room'],
+    ['女生','女孩','女性','女人','girl','woman'], ['沙发','sofa','couch'],
+    ['最近一周','近一周','近7天','最近七天'], ['最近一个月','近一个月','近30天','最近一个月内'], ['收藏','已收藏'],
     ['竖图', '竖版', '竖屏', 'vertical'], ['横图', '横版', '横屏', 'horizontal'],
   ];
   const searchNames = new Map();
@@ -485,7 +488,7 @@
   }
   for (const color of ['橙色', '红色', '黄色', '棕色', '蓝色', '青色']) searchNames.set(color, [color]);
   const longestFirst = [...searchNames.keys()].sort((a, b) => b.length - a.length);
-  const filler = /^(?:请帮我|帮我|我想|找一下|找出|找找|查找|搜索|找|一些|几张|图片|素材|的|和|与|风格|(?:find|a|the|an|and|of|with|show|me|some|images?)\b|[\s，。、,;；]+)/u;
+  const filler = /^(?:请帮我|帮我|我想|找一下|找出|找找|查找|搜索|找|一些|几张|图片|素材|的|和|与|风格|穿着|穿|站在|坐在|(?:find|a|the|an|and|of|with|show|me|some|images?)\b|[\s，。、,;；]+)/u;
   const negative = /^(?:不要|不含|排除|去掉|没有|非|(?:without|not)\b)/u;
   function phraseIn(text, phrase) {
     let i = text.indexOf(phrase);
@@ -521,12 +524,16 @@
     flush();
     if (!conditions.some(item => !item.exclude)) return () => false;
     return (asset, visual) => {
-      const text = [asset.name, asset.note, ...(asset.tags || []), visual?.title, visual?.topic,
+      const text = [asset.name, asset.note, ...(asset.tags || []), globalThis.window?.tagMemory?.searchText(asset, asset.sourceLibraryId), visual?.title, visual?.topic,
         visual?.reason, ...(visual?.tags || [])].join(' ').normalize('NFKC').toLowerCase();
       return conditions.every(({ names, exclude }) => {
         const key = names[0];
         let hit;
-        if ((key === '竖图' || key === '横图') && asset.width > 0 && asset.height > 0) {
+        if (key === '收藏') hit = asset.favorite === true;
+        else if (key === '最近一周' || key === '最近一个月') {
+          const elapsed = Date.now() - Date.parse(asset.importedAt);
+          hit = elapsed >= 0 && elapsed <= (key === '最近一周' ? 7 : 30) * 86400000;
+        } else if ((key === '竖图' || key === '横图') && asset.width > 0 && asset.height > 0) {
           hit = key === '竖图' ? asset.height > asset.width : asset.width > asset.height;
         } else hit = names.some(word => phraseIn(text, word));
         return exclude !== hit;

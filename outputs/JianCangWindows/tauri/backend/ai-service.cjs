@@ -180,12 +180,14 @@ class AIService {
   command(name, args = []) {
     const [first, second, third] = args;
     switch (name) {
+      case 'curation:tag-memory': return this.library.serial(() => this.library.tagMemory.command(first, second));
       case 'curation:tag-local': return require('../../tag-actions.cjs').tagReview(this.library.catalogs.get(first));
       case 'curation:tag-ai': return this.suggestions.suggestTagGroups(first);
       case 'curation:tag-cancel': return this.suggestions.cancelTagGroups(first);
       case 'curation:cache': return this.suggestions.curationCache(first, second);
       case 'curation:analyse': return this.suggestions.analyseCuration(first);
       case 'curation:cancel': return this.suggestions.cancelCuration(first);
+      case 'curation:storage': return this.suggestions.curationStorage();
       case 'curation:clear': return this.suggestions.clearCuration(first);
       case 'suggestion:settings': return this.suggestions.getSettings();
       case 'suggestion:local-models': return this.suggestions.listLocalModels(first);

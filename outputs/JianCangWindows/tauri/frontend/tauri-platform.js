@@ -410,6 +410,7 @@
     const copyToLocal = entry?.kind === 'eagle' && destinations.every(other => other.kind === 'local');
     const actions = [
       menuItem('打开预览', 'preview', !!previewable),
+      ...(previewable ? [menuItem('在独立窗口预览', 'desktop-preview')] : []),
       ...(options?.stack ? [
         menuItem(options.stack.expanded ? '收起这组' : '展开这组（' + options.stack.count + '）', 'stack-toggle'),
         menuItem('选中整组（' + options.stack.count + '）', 'stack-select'),
@@ -429,7 +430,7 @@
       ...(canEditImage ? [menuItem('图片工具…', 'image-tools', available)] : []),
       ...(kind === 'video' && !trashed && byteCount > 0 ? [menuItem('裁剪视频…', 'video-trim', available)] : []),
       null,
-      ...(available && !trashed ? [menuItem('复制文件', 'copy-file')] : []),
+      ...(available && !trashed ? [menuItem('复制文件', 'copy-file'), menuItem('准备拖出副本', 'prepare-drag')] : []),
       menuItem('在资源管理器中显示', 'reveal', available),
       menuGroup('复制素材信息', window.jiancangAssetContextMenu.clipboardItems([asset], 'clipboard-')),
       ...(kind === 'link' && hasURL ? [menuItem('打开网址', 'link'), menuItem('网页离线阅读…', 'offline-web')] : []),

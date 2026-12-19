@@ -112,7 +112,7 @@ fn reference_document(url: &Url, fragment: &str) -> bool {
         && url.fragment() == Some(fragment)
 }
 
-fn reference_path(registration: &str, asset: &str) -> Result<String, String> {
+pub(crate) fn reference_path(registration: &str, asset: &str) -> Result<String, String> {
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     if registration.is_empty()
         || registration.len() > 64

@@ -35,6 +35,32 @@ test('only valid production update attempts receive the silent switch and a reop
   }
 });
 
+test('production update relays retry failed launches but never send duplicate accepted requests', async () => {
+  const helper = await fs.readFile(path.join(__dirname, '..', 'Close-Candidate.ps1'), 'utf8');
+  const request = helper.slice(helper.indexOf('function Test-RunningCandidates'), helper.indexOf('} elseif ($candidate.CloseMainWindow())'));
+  assert.match(request, /\$candidate\.SessionId -ne \$session[\s\S]*!\$Paths\.Contains\(\$module\.FileName\)/);
+  assert.match(request, /\$requested\.Contains\(\$start\)[\s\S]*\$relayAttempts\[\$start\] -ge 3[\s\S]*\$relayAttempts\[\$start\] = 1 \+ /);
+  const dispatch = request.indexOf("Start-Process -FilePath $module.FileName -ArgumentList '--jiancang-installation-exit' -PassThru -ErrorAction Stop");
+  const accepted = request.indexOf('$requested.Add($start)');
+  assert.ok(dispatch > 0 && accepted > dispatch);
+  assert.ok(request.indexOf('$requested.Add("$($relay.Id):') > accepted);
+  assert.doesNotMatch(helper, /Stop-Process|\.Kill\(/);
+});
+
+test('the silent installer propagates its reopen token all the way to a visible gallery', async () => {
+  const read = file => fs.readFile(path.join(__dirname, '..', file), 'utf8');
+  const [setup, rust, server, frontend] = await Promise.all([
+    'Candidate-Setup.nsi', 'src-tauri/src/backend.rs', 'backend/server.cjs', 'frontend/tauri-platform.js',
+  ].map(read));
+  const launch = setup.match(/Function LaunchOnlineUpdate\s+([\s\S]+?)FunctionEnd/)[1];
+  assert.match(launch, /WriteUpdateReceipt "installed"[\s\S]*"--online-update-reopen"[\s\S]*"\$0 \$UpdateAttempt"[\s\S]*ExecShell "open" "\$INSTDIR\\jiancang-tauri\.exe" "\$0" SW_SHOWNORMAL/);
+  assert.match(launch, /FileRead \$2 \$3 128[\s\S]*StrCmp \$3 \$1 opened[\s\S]*SetErrorLevel 10/);
+  assert.match(rust, /if installed && startup\.next\(\)[\s\S]*command\.arg\("--online-update-reopen"\);[\s\S]*command\.arg\(attempt\);/);
+  assert.match(server, /process\.argv\[6\] === '--online-update-reopen', process\.argv\[7\]/);
+  assert.match(server, /if \(args\[0\] === true\) await updates\.confirmReopened\(\)/);
+  assert.match(frontend, /call\('desktop:status', \[document\.visibilityState === 'visible'\]\)/);
+});
+
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-tauri-update-'));
   t.after(() => fs.rm(root, { force: true, recursive: true }));

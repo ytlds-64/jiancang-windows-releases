@@ -276,6 +276,11 @@ test('curation needs explicit per-profile consent, sends only the thumbnail, iso
   assert.equal(requests.length, 0);
   assert.equal(raster, 0);
   const first = await analyse({ profile, confirmed: true });
+  const stats = await ai.command('curation:storage');
+  assert.equal(stats.libraries.length,1);
+  assert.equal(stats.libraries[0].id,registrationId);
+  assert.equal(stats.libraries[0].count,1);
+  assert.ok(stats.libraries[0].bytes>0);
   assert.deepEqual(first.features.tags, ['椰树', '夏日']);
   assert.ok(!/隐私(名称|备注|标签)/.test(JSON.stringify(requests)));
   assert.match(requests[0].messages[1].content[1].image_url.url, /^data:image\/png;base64,/);
@@ -300,6 +305,7 @@ test('curation needs explicit per-profile consent, sends only the thumbnail, iso
   assert.equal(requests.length, 2);
   assert.equal((await ai.command('curation:clear', [other])).count, 0);
   assert.equal((await ai.command('curation:clear', [registrationId])).count, 1);
+  assert.deepEqual((await ai.command('curation:storage')).libraries,[]);
   assert.deepEqual((await cache()).items, []);
   await assert.rejects(analyse({ profile: await save('broken'), confirmed: true }), /未返回完整/);
   const requestId = randomUUID();

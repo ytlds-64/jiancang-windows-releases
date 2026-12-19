@@ -177,6 +177,30 @@
       Math.max(0, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top));
   }
 
+  // Compare display variants only. Keep resource IDs, crops and signed URLs
+  // intact for download and retain the original album position.
+  function variantKey(image) {
+    const url = URL.parse(image.url);
+    if (!url) return image.url;
+    url.hash = '';
+    for (const [name, value] of [...url.searchParams]) {
+      if (/^(?:w|h|width|height|quality|q|dpr|resize)$/i.test(name) && /^\d{1,6}(?:[x.,]\d{1,6})?$/.test(value) ||
+          /^utm_(?:source|medium|campaign|content|term)$/i.test(name)) url.searchParams.delete(name);
+    }
+    if (url.hostname === 'pbs.twimg.com' && url.pathname.startsWith('/media/')) url.searchParams.delete('name');
+    url.searchParams.sort();
+    return JSON.stringify([url.href, image.postIndex ?? null, image.sourceLink || image.pageURL]);
+  }
+  function batchMatch(image, min, shape, format) {
+    const {width,height} = image;
+    if (Math.min(width,height) < min || shape === 'wide' && width <= height ||
+        shape === 'tall' && width >= height || shape === 'square' && width !== height) return false;
+    if (!format) return true;
+    const url = URL.parse(image.url);
+    const ext = (url?.searchParams.get('format') || url?.pathname.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+    return (ext === 'jpeg' ? 'jpg' : ext) === format;
+  }
+
   function collectBatchImages(anchor) {
     const nearby = anchor ? document.elementsFromPoint(anchor.x, anchor.y) : [];
     const near = selector => nearby.map(node => node.closest(selector)).find(Boolean);
@@ -677,6 +701,28 @@
       batchSize.append(option);
     }
     batchToolbar.append(batchTitle, batchSize, batchSelectAll, batchRescan);
+    const batchFilters = element('div', 'batch-toolbar');
+    function batchSelect(title, options) {
+      const control = element('select');
+      control.setAttribute('aria-label',title);
+      for (const [value,label] of options) control.add(new Option(label,value));
+      control.addEventListener('change', event => { if (event.isTrusted && !busy) updateBatch(); });
+      batchFilters.append(control);
+      return control;
+    }
+    const shape = batchSelect('图片方向',[['','全部方向'],['tall','竖图'],['wide','横图'],['square','方图']]);
+    const format = batchSelect('图片格式',[['','全部格式'],['jpg','JPEG'],['png','PNG'],['webp','WebP'],['gif','GIF'],['avif','AVIF']]);
+    const variants = batchSelect('同图去重',[['best','同址保留大图'],['all','显示各尺寸']]);
+    const archive = button('batch-archive','按页面建集合');
+    archive.addEventListener('click', event => {
+      if (!event.isTrusted || busy || !currentLibrary()) return;
+      createForm.hidden = false;
+      name.placeholder = chosenId ? '在所选集合下新建' : '新集合名称';
+      name.value = (document.title.trim() || location.hostname).replace(/[\\/:*?"<>|]/g,' ').trim().slice(0,120);
+      name.select();
+      name.focus();
+    });
+    batchFilters.append(archive);
     const batchGrid = element('div', 'batch-grid');
     const batchSummary = element('p', 'status batch-status');
     batchSummary.setAttribute('role', 'status');
@@ -684,7 +730,7 @@
     const batchRetry = button('batch-retry retry-save', '重试失败图片');
     const batchSave = button('batch-save save', '保存所选图片');
     batchActions.append(batchRetry, batchSave);
-    batchPanel.append(batchToolbar, batchGrid, batchSummary, batchActions);
+    batchPanel.append(batchToolbar, batchFilters, batchGrid, batchSummary, batchActions);
     body.append(well, fields, destinations, useRules, createForm, batchPanel, status);
     const foot = element('footer');
     const retry = button('', '重新连接');
@@ -877,7 +923,7 @@
     }
 
     function matchesBatchSize(entry) {
-      return Math.min(entry.image.width, entry.image.height) >= Number(batchSize.value);
+      return !entry.duplicate && batchMatch(entry.image, Number(batchSize.value), shape.value, format.value);
     }
 
     function saveBatchDraft() {
@@ -887,6 +933,18 @@
 
     function updateBatch() {
       if (batchEntries === null) return;
+      const winners = new Map();
+      let duplicates = 0;
+      for (const entry of batchEntries) {
+        entry.duplicate = false;
+        if (variants.value !== 'best' || !batchMatch(entry.image, Number(batchSize.value),shape.value,format.value)) continue;
+        const best = winners.get(entry.variant);
+        if (!best) { winners.set(entry.variant,entry); continue; }
+        // Prefer a saved or in-flight variant, otherwise the largest.
+        if (best.state !== 'new' || entry.state === 'new' && entry.area <= best.area) entry.duplicate = true;
+        else { best.duplicate = true; winners.set(entry.variant,entry); }
+        duplicates++;
+      }
       const available = batchEntries.filter(entry => entry.state === 'new' && matchesBatchSize(entry));
       const selected = available.filter(entry => entry.checkbox.checked).length;
       const hidden = batchEntries.filter(entry => entry.state === 'new' && entry.checkbox.checked && !matchesBatchSize(entry)).length;
@@ -904,17 +962,20 @@
       batchSelectAll.textContent = available.length && selected === available.length ? '取消全选' : '全选';
       batchSelectAll.disabled = busy || !batchDraftReady || !available.length;
       batchRescan.disabled = busy || !batchDraftReady;
-      batchSize.disabled = busy || !batchDraftReady;
+      for (const control of [batchSize,shape,format,variants,archive]) control.disabled = busy || !batchDraftReady;
+      archive.hidden = catalog?.canCreate !== true;
+      archive.disabled ||= !loaded || !currentLibrary();
       batchSave.textContent = selected ? `保存 ${selected} 张图片` : '保存所选图片';
       batchSave.disabled = busy || !batchDraftReady || !loaded || !selected || !currentLibrary();
       batchRetry.hidden = !failed;
       batchRetry.disabled = busy || !loaded;
       const destination = usesRules() ? '按采集规则分别归档' : collectionName(chosenId);
       const counts = [saved && `已保存 ${saved} 张`, failed && `失败 ${failed} 张`, pending && `处理中 ${pending} 张`].filter(Boolean);
+      if (duplicates) counts.push(duplicates+' 个同址尺寸已隐藏');
       if (hidden) counts.push(`${hidden} 张已勾选但被筛选隐藏`);
       if (batchTruncated) counts.push('可滚动或翻页后重扫');
       if (!batchEntries.length) counts.push('暂未发现已加载的图片。翻到需要的图片后可重扫。');
-      else if (!visible) counts.push('没有符合尺寸的图片。');
+      else if (!visible) counts.push('没有符合筛选条件的图片。');
       else if (!saved && !failed && !pending) counts.unshift(
         usesRules() ? destination : `保存到「${destination}」`);
       batchSummary.textContent = counts.join(' · ');
@@ -939,7 +1000,7 @@
       thumbnail.draggable = false;
       const detail = element('span');
       card.append(checkbox, thumbnail, detail);
-      return { card, checkbox, detail, image, state: 'new' };
+      return { card, checkbox, detail, image, variant: variantKey(image), area: image.width * image.height, state: 'new' };
     }
 
     function rescanBatch(fromCurrentPage = true) {

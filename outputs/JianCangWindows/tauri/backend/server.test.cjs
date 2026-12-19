@@ -440,6 +440,12 @@ test('stock Node private bridge manages local libraries and reads Eagle and veri
     assert.equal(clipResponse.headers.get('content-type'), 'video/mp4');
     assert.deepEqual(Buffer.from(await clipResponse.arrayBuffer()), videoBytes.subarray(4, 16));
     if (process.env.JIANCANG_QA_VIDEO && process.env.JIANCANG_FFMPEG_PATH) {
+      const ref = { registrationId: localID, assetId: video.id,
+        revision: JSON.stringify([video.mediaRevision || video.id, video.byteCount, video.width, video.height]) };
+      const firstRead = await command('visual:video-text', ref);
+      assert.equal(firstRead.cached, false, JSON.stringify(firstRead));
+      assert.ok(firstRead.text.length);
+      assert.deepEqual(await command('visual:video-text', ref), { ...firstRead, cached: true });
       const poster = await media('thumbnail', localID, video.id);
       assert.equal(poster.status, 200);
       assert.equal(poster.headers.get('content-type'), 'image/jpeg');

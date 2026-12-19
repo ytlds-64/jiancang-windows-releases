@@ -46,7 +46,7 @@
     const id = item.sourceAssetId ?? item.id;
     if (!opaqueId.test(registrationId ?? '') || !assetId.test(id ?? '')) return null;
     const libraryId = typeof item.libraryId === 'string' && opaqueId.test(item.libraryId) ? item.libraryId : null;
-    return { registrationId, libraryId, id, key: `${registrationId}:${id}`, title: text(item.title || item.name, 160) || '无标题图片',
+    return { registrationId, libraryId, id, ...(item.placement && { placement: item.placement }), key: `${registrationId}:${id}`, title: text(item.title || item.name, 160) || '无标题图片',
       source: text(item.source || item.sourceName, 120), note: typeof item.note === 'string' ? item.note.slice(0, noteLength) : '' };
   }
 
@@ -375,7 +375,7 @@
       const entries = board.entries.map(entry => {
         const owner = entry.libraryId ?? libraryIdentity(entry.registrationId);
         if (owner?.toLowerCase() !== library.libraryId.toLowerCase()) throw new Error('请选择来自同一份同步库的图片。');
-        return { assetID: entry.id, caption: entry.note, title: entry.title };
+        return { assetID: entry.id, caption: entry.note, title: entry.title, placement: entry.placement };
       });
       return JSON.stringify(studio.readBoard({ title: board.name, entries }));
     }
@@ -384,7 +384,7 @@
       const value = studio.readBoard(record.payload);
       return { id: record.id, name: value.title, shared: { libraryId: library.libraryId, token: record.token, revision: record.revision, pending: false },
         entries: value.entries.map(card => asEntry({ registrationId: library.id, libraryId: library.libraryId,
-          id: card.assetID, title: card.title, note: card.caption, source: library.name })) };
+          id: card.assetID, title: card.title, note: card.caption, placement: card.placement, source: library.name })) };
     }
 
     function updateBoard(board) {
@@ -921,7 +921,7 @@
         const url = previewFor(entry);
         if (url) image.src = url;
         const label = (entry.note || entry.title).replace(/\s+/gu, ' ');
-        return { entry, image, label, frame: boardFrame(saved?.[entry.key], index, board.entries.length) };
+        return { entry, image, label, frame: boardFrame(entry.placement ?? saved?.[entry.key], index, board.entries.length) };
       });
       const editor = element('dialog', 'board-freeform');
       editor.setAttribute('aria-label', '自由排版');
@@ -981,7 +981,7 @@
       select(active);
       target.addEventListener('change', () => select(items[Number(target.value)]));
       size.addEventListener('input', () => place(active, { ...active.frame, width: size.valueAsNumber }));
-      const message = element('p', 'board-feedback', '拖动图片或用方向键排版，布局保存在本机。参考图显示一行标注，长图保留完整说明。');
+      const message = element('p', 'board-feedback', board.shared ? '拖动或用方向键排版，关闭时同步布局和标注。' : '拖动或用方向键排版，布局保存在本机。');
       const save = button('导出参考图', 'primary-button', async () => {
         if (busy) return;
         busy = true;
@@ -1021,7 +1021,11 @@
       editor.append(controls, message, stage);
       editor.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
       editor.addEventListener('close', () => {
-        try { localStorage.setItem(storage, JSON.stringify(Object.fromEntries(items.map(item => [item.entry.key, item.frame])))); }
+        if (state.boards.includes(board) && items.some(item => JSON.stringify(item.frame) !== JSON.stringify(item.entry.placement))) {
+          for (const item of items) item.entry.placement = item.frame;
+          updateBoard(board);
+        }
+        try { if (!board.shared) localStorage.setItem(storage, JSON.stringify(Object.fromEntries(items.map(item => [item.entry.key, item.frame])))); }
         catch { say('本次排版未能保存在本机。', true); }
         editor.remove();
       }, { once: true });

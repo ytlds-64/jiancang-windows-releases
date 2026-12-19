@@ -21,7 +21,23 @@
       seconds: Number.isFinite(p.seconds) && p.seconds >= 0 && p.seconds < 604800 ? p.seconds : 0 };
   }
 
-  function create({ bridge, getLibraries, getAsset, view, resume, notify }) {
+  function pendingBatches(rows) {
+    const batches = [];
+    for (const row of rows) {
+      if (!row.payload) continue;
+      try {
+        const {batch,entries} = JSON.parse(row.payload);
+        if (batch?.version !== 1 || !platforms.includes(batch.platform) ||
+            !Number.isSafeInteger(batch.updatedMS) || batch.updatedMS <= 0 || batch.updatedMS > Date.now()+300000 ||
+            !Array.isArray(entries) || !entries.length || entries.length>500 ||
+            entries.some(entry=>typeof entry?.assetID!=='string' || !hash.test(entry.assetID)) ||
+            new Set(entries.map(item=>item.assetID)).size!==entries.length) continue;
+        batches.push({id:row.id, platform:batch.platform, updatedMS:batch.updatedMS, ids:entries.map(item=>item.assetID)});
+      } catch { /* A malformed shortlist never blocks resuming playback. */ }
+    }
+    return batches.sort((a,b)=>b.updatedMS-a.updatedMS).slice(0,20);
+  }
+  function create({ bridge, getLibraries, getAsset, view, resume, notify, openBatch }) {
     const jobs = new Map();
     const warnings = new Map();
     const key = source => 'jiancang.handoff.v1.' + source.libraryId.toLowerCase();
@@ -98,7 +114,7 @@
       close.setAttribute('aria-label', '关闭');
       close.onclick = () => dialog.close();
       const body = add(dialog, 'section');
-      const intro = add(body, 'p', '启用后，同步本库最近浏览的素材、集合、类型、方向、最低评分、视频进度和选片勾选。不会同步搜索词。关闭后停止更新。', 'muted');
+      const intro = add(body, 'p', '启用后，同步本库最近浏览的素材、集合、类型、方向、最低评分、视频进度和选片勾选。多选后在选片清单中保存待整理批次。不会同步搜索词或设备路径。关闭后停止更新。', 'muted');
       const list = add(body, 'div', null, 'picking-shortlists-list');
       for (const source of getLibraries()) {
         const label = add(list, 'label', null, 'picking-shortlists-row');
@@ -132,6 +148,25 @@
               };
             }
           } catch (e) { status.textContent = e.message || '读取失败，请稍后再试。'; }
+          if (!openBatch || request!==revision || !enabled(source) || !dialog.open) return;
+          try {
+            const batches = pendingBatches(await bridge.studioList(source.id,'shortlist'));
+            if (request!==revision || !enabled(source) || !dialog.open) return;
+            if (batches.length) add(options,'strong','待整理批次');
+            for (const batch of batches) {
+              const assets = batch.ids.map(id=>getAsset(source.id,id));
+              const missing = assets.filter(item=>!item || item.trashed).length;
+              const offline = assets.filter(item=>item && !item.trashed && item.available===false && item.kind!=='link').length;
+              const details = [batch.platform,new Date(batch.updatedMS).toLocaleString(),batch.ids.length+' 份',
+                missing && missing+' 份已删除或未同步',offline && offline+' 份原件暂不可读'].filter(Boolean);
+              const jump = add(options,'button',details.join(' · '),'outline-button');
+              jump.onclick = () => {
+                if (!enabled(source)) return notify('同步库连接已变化，请重新打开。');
+                dialog.close();
+                openBatch(source,batch.id);
+              };
+            }
+          } catch { add(options,'p','批次暂不可读，请等待同步后重试。','muted'); }
         }
         check.onchange = () => {
           try {
@@ -171,7 +206,7 @@
     };
   }
   if (typeof window !== 'undefined') window.createBrowseHandoff = create;
-  if (typeof module !== 'undefined') module.exports = { decode, create };
+  if (typeof module !== 'undefined') module.exports = { decode, create, pendingBatches };
 })();
 
 // Format-6 post covers. Pages belong to an installation, not a browser session.

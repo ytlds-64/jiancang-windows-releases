@@ -220,3 +220,19 @@ test('temporary reference preview searches current cached candidates without imp
     assert.equal(reads, 2);
   } finally { await index.close(); }
 });
+
+test('video frame OCR is cached per asset revision and never becomes an image search result', async t => {
+  const { index } = await fixture(t, { getImage: () => assert.fail('unrelated image read') });
+  t.after(() => index.close());
+  let reads = 0;
+  const frames = async function* () { reads++; yield image([213, 28, 23, 255]); };
+  const ref = reference(50);
+  const signal = AbortSignal.timeout(50000);
+  const initial = await index.videoText(ref, frames, signal);
+  assert.equal(initial.cached, false);
+  assert.match(initial.text, /红色/);
+  assert.equal((await index.videoText(ref, frames, signal)).cached, true);
+  assert.equal((await index.videoText({ ...ref, revision: 'new' }, frames, signal)).cached, false);
+  assert.equal(reads, 2);
+  assert.equal(index.lookup([ref]).length, 0);
+});

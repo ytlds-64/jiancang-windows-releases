@@ -11,7 +11,7 @@ const { readLivePhotoPart } = require('../../live-photo.cjs');
 const { openContainedFile } = require('../../original-file.cjs');
 const { folderIdentity } = require('../../library-watcher.cjs');
 const { sourceStamp } = require('../../thumbnail-cache.cjs');
-const { openAsset } = require('./media.cjs');
+const { openAsset, videoPoster } = require('./media.cjs');
 
 const run = promisify(execFile);
 const maxRasterSourceBytes = 64 * 1024 ** 2;
@@ -163,6 +163,29 @@ class VisualService {
     } finally { await fs.rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }).catch(() => {}); }
   }
 
+  async videoText(ref) {
+    if (this.videoBusy || this.index.status()?.status === 'running') throw new Error('请等待当前分析完成。');
+    const original = this.library.asset(ref?.assetId, ref?.registrationId);
+    const asset = original.asset;
+    if (asset.kind !== 'video' || asset.trashed || ref.revision !== assetRevision(asset) ||
+        original.library.registrationId !== ref.registrationId || asset.id !== ref.assetId) throw new Error('视频已变更。');
+    const { ffmpeg, shutdown } = this.library;
+    const signal = shutdown.signal;
+    this.videoBusy = true;
+    try {
+      return await this.index.videoText(ref, async function* () {
+        if (!ffmpeg || !asset.available || !original.file) throw new Error('请先取回视频原件。');
+        const duration = Number(asset.duration);
+        const samples = Number.isFinite(duration) && duration > 1 ? [.12, .50, .85].map(n => n * duration) : [0];
+        for (const time of samples) {
+          const frame = await videoPoster(ffmpeg, original, signal, time, true);
+          if (!frame?.bytes) throw new Error('无法读取视频帧。');
+          yield frame.bytes;
+        }
+      }, signal);
+    } finally { this.videoBusy = false; }
+  }
+
   command(name, args) {
     if (name === 'visual:copy-color') {
       if (typeof args[0] !== 'string' || !hexColor.test(args[0])) throw new Error('无效的 HEX 色值。');
@@ -178,6 +201,7 @@ class VisualService {
         return this.index.start(this.refs(args[0], true), { ocr: args[1] === true, retryFailures: args[2] !== false });
       case 'visual:status': return this.index.status();
       case 'visual:cancel': return this.index.cancel(args[0]);
+      case 'visual:video-text': return this.videoText(args[0]);
       case 'visual:similar': {
         if (typeof args[0]?.previewPNG === 'string') {
           return this.index.similarPreview(args[0].previewPNG, this.refs(args[1]));

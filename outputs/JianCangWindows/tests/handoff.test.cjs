@@ -73,3 +73,17 @@ test('publishes only by opt in, excludes searches, debounces and cancels on disc
   await new Promise(resolve => setTimeout(resolve, 850));
   assert.equal(writes.length, 2);
 });
+
+test('pending batches resume by content version only, ignore ordinary lists, invalid or obsolete records', () => {
+  const { pendingBatches } = require('../ui/handoff.js');
+  const entry = { assetID, title: '素材 1' };
+  const stamp = { version: 1, updatedMS: Date.now(), platform: 'iPhone' };
+  const row = (batch, entries = [entry]) => ({ id: randomUUID(), payload: JSON.stringify({ title: '待整理', entries, batch }) });
+  const valid = row(stamp), older = row({ ...stamp, updatedMS: stamp.updatedMS - 1000, platform: 'Windows' });
+  const results = pendingBatches([row(undefined), row({ ...stamp, version: 2 }), row(stamp, []),
+    row({ ...stamp, platform: 'C:/secret' }), row({ ...stamp, updatedMS: Date.now() + 86400000 }),
+    row(stamp, [{ assetID:'../../file' }]), row(stamp, [entry, entry]), { payload: 'oops' }, older, valid]);
+  assert.deepEqual(results.map(r => r.id), [valid.id, older.id]);
+  assert.deepEqual(results[0], { id: valid.id, platform: 'iPhone', updatedMS: stamp.updatedMS, ids: [assetID] });
+  assert.equal(pendingBatches(Array.from({ length:25 }, () => row(stamp))).length, 20);
+});

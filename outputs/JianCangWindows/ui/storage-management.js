@@ -31,6 +31,7 @@
   window.createJianCangStorageManagement = ({ bridge, notify = () => {} }) => {
     let snapshot;
     let busy = false;
+    let clearLibrary;
     const dialog = element('dialog', 'storage-dialog');
     dialog.id = 'storage-management-dialog';
     dialog.setAttribute('aria-labelledby', 'storage-heading');
@@ -39,7 +40,8 @@
     const close = button('×', 'icon-button', () => dialog.close());
     close.setAttribute('aria-label', '关闭存储管理');
     const header = element('div', 'dialog-head');
-    header.append(title, close);
+    const refresh = button('刷新','outline-button',()=>void load());
+    header.append(title, refresh, close);
 
     const body = element('div', 'storage-body');
     const cache = element('section', 'storage-cache');
@@ -51,6 +53,8 @@
     cacheInfo.append(cacheTitle, cacheSize, cacheCount);
     const clear = button('清理缩略图缓存', 'outline-button', () => {
       if (!busy && snapshot?.cache?.count) {
+        clearLibrary = undefined;
+        confirmTitle.textContent = '清理缩略图缓存？';
         confirmationText.textContent = `清理本机生成的 ${numbers.format(snapshot.cache.count)} 项缩略图缓存。再次浏览素材时会重新生成。`;
         confirmation.showModal();
       }
@@ -95,7 +99,7 @@
     cancel.setAttribute('autofocus', '');
     const confirm = button('清理', 'primary-button', () => {
       confirmation.close();
-      void load(true);
+      void load(true,clearLibrary);
     });
     confirm.id = 'storage-cache-confirm-clear';
     choices.append(cancel, confirm);
@@ -111,6 +115,7 @@
         : busy ? '正在读取缓存大小。' : '缓存位置暂不可读。';
       clear.disabled = busy || !result?.count;
       close.disabled = busy && !!snapshot;
+      refresh.disabled = busy;
       const rows = snapshot?.libraries || [];
       libraryList.replaceChildren(...rows.map(library => {
         const row = element('li', 'storage-library-row');
@@ -121,6 +126,28 @@
           ? `${kinds[library.kind] || '素材库'} · ${numbers.format(library.count)} 项素材 · 已定位 ${numbers.format(library.originals)} 项原件`
           : `${kinds[library.kind] || '素材库'} · 目录暂不可读`;
         label.append(name, element('span', 'storage-detail', details));
+        if (library.health) {
+          const labels = {links:'网页链接',cloud:'云端占位',missing:'原件缺失或不可读',mismatch:'内容不符',unchecked:'待校验',reconnected:'已重连'};
+          const issues = Object.entries(library.health).filter(([,count])=>count>0)
+            .map(([key,count])=>labels[key]+' '+numbers.format(count));
+          if (issues.length) {
+            const health = element('span','storage-detail',issues.join(' · '));
+            if (library.health.missing || library.health.mismatch) health.classList.add('storage-error');
+            label.append(health);
+          }
+        }
+        const ai = snapshot.analysis?.find(item=>item.id===library.id);
+        if (ai?.count) {
+          const clean = button('清理智能整理缓存','outline-button',()=>{
+            if (busy) return;
+            clearLibrary = library.id;
+            confirmTitle.textContent = '清理智能整理缓存？';
+            confirmationText.textContent = '将移除「'+library.name+'」的 '+numbers.format(ai.count)+' 份缓存和分析断点。保留原件、标签及 AI 整理建议任务。再次分析可能会产生 API 费用。';
+            confirmation.showModal();
+          });
+          clean.disabled = busy;
+          label.append(element('span','storage-detail','智能整理 · '+numbers.format(ai.count)+' 份识别结果 · '+formatBytes(ai.bytes)),clean);
+        }
         row.append(label, element('strong', 'storage-library-size', library.loaded ? formatBytes(library.bytes) : '—'));
         return row;
       }));
@@ -134,16 +161,25 @@
       notice.classList.toggle('storage-error', error);
     }
 
-    async function load(clearCache = false) {
+    async function load(clearCache = false,id) {
       if (busy) return;
       busy = true;
       message(clearCache ? '正在清理缓存…' : '');
       render();
       try {
-        const response = await (clearCache ? bridge.clearThumbnailStorage() : bridge.storageStatus());
+        let removed;
+        if (clearCache && id) {
+          removed = await bridge.clearCuration(id);
+          if (!removed || removed.ok === false) throw new Error(removed?.message || '清理分析缓存失败。');
+          try { localStorage.removeItem('jiancang.curation.resume.v1.'+id); } catch {}
+        }
+        const response = await (clearCache && !id ? bridge.clearThumbnailStorage() : bridge.storageStatus());
         if (!response?.ok) throw new Error(response?.message || '操作未完成，请重试。');
-        snapshot = response;
-        if (clearCache) {
+        const stats = await bridge.curationStorage?.().catch(()=>null);
+        snapshot = {...response,analysis:stats?.libraries};
+        if (removed) {
+          message('已清理 '+removed.count+' 份智能整理缓存。');
+        } else if (clearCache) {
           const { removedBytes, failedCount } = response.cache;
           const text = `已清理 ${formatBytes(removedBytes)} 缓存。`;
           message(failedCount ? `${text} 仍有 ${numbers.format(failedCount)} 项暂时占用，请稍后重试。` : text, !!failedCount);

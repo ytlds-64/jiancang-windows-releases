@@ -137,3 +137,47 @@ test('10k gallery skips repeated card work while tracking visibility and does no
   assert.ok(view.renderedCards().length < 60);
   assert.ok(view.bookmark().top >= 99_000);
 });
+
+test('100k items retain bounded DOM, selection and scroll anchors through tab and size changes', t => {
+  const input = Array.from({ length:100_000 }, (_, i) => asset('a' + i, 55 + i % 153));
+  const start = performance.now();
+  const harness = fixture(input, { viewportHeight:720 });
+  const { view, scroller, gallery } = harness;
+  const cold = performance.now() - start;
+  let peak = 0;
+  const scroll = performance.now();
+  for (let i = 1; i <= 250; i++) {
+    harness.scroll(Math.round(parseFloat(gallery.style.height) * (i/251)));
+    harness.frame();
+    peak = Math.max(peak,view.renderedCards().length);
+  }
+  const elapsed = performance.now() - scroll;
+  assert.ok(peak < 100);
+  const before = view.bookmark();
+  assert.ok(before.top > 1_000_000);
+  view.render(input.slice(100,750));
+  const returning = performance.now();
+  view.render(input.slice());
+  view.restoreBookmark(before);
+  const restored = performance.now() - returning;
+  assert.equal(scroller.scrollTop,before.top);
+  assert.equal(view.focus('a99999').dataset.assetId,'a99999');
+  view.resizePanels(() => { gallery.clientWidth = 430; });
+  view.resizePanels(() => { gallery.clientWidth = 314; });
+  assert.equal(view.focus('a99999').dataset.assetId,'a99999');
+  t.diagnostic(JSON.stringify({ items:input.length, initialMs:Math.round(cold), returnMs:Math.round(restored),
+    simulatedScrollFrames:250, scrollMs:Math.round(elapsed), peakCards:peak }));
+});
+
+test('cached large views invalidate on known dimension change and asset replacement', () => {
+  const input = Array.from({ length:1400 }, (_, i) => ({id:'a' + i}));
+  const h = fixture(input);
+  const original = h.gallery.style.height;
+  h.view.render(input.slice(0,800));
+  for (let i=0; i<80; i++) h.view.setRatio(input[i].id, 0.5);
+  h.view.render(input);
+  assert.notEqual(h.gallery.style.height, original);
+  h.view.render(input.slice(0,800));
+  h.view.render(input.map((a,i) => i < 80 ? {...a,width:100,height:75} : a));
+  assert.equal(h.gallery.style.height, original);
+});

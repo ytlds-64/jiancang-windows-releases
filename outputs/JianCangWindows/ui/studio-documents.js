@@ -22,7 +22,15 @@
       if (typeof card?.assetID !== 'string' || !hash.test(card.assetID) || seen.has(card.assetID) ||
         !isText(card.caption, 480) || !isText(card.title, 160) || !card.title.trim()) throw documentError();
       seen.add(card.assetID);
-      return { assetID: card.assetID, caption: card.caption, title: card.title };
+      const clean = { assetID: card.assetID, caption: card.caption, title: card.title };
+      if (card.placement != null) {
+        const { x, y, width, layer } = card.placement;
+        if (![x, y, width].every(Number.isFinite) || !Number.isSafeInteger(layer)) throw documentError();
+        const size = Math.max(.065, Math.min(1, width));
+        const clamp = value => Math.max(size / 2, Math.min(1 - size / 2, value));
+        clean.placement = { x: clamp(x), y: clamp(y), width: size, layer: Math.max(0, Math.min(999999, layer)) };
+      }
+      return clean;
     });
     return { title: value.title.trim(), entries };
   }

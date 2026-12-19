@@ -67,7 +67,10 @@
     const apply = button('AI 找图', 'primary-button');
     apply.type = 'submit';
     actions.append(setup, stop, local, apply);
-    form.append(queryLabel, rangeLabel, disclosure, actions, progress, feedback, issue, results);
+    const more = button('再显示 60 项');
+    let pageSize = 60;
+    more.addEventListener('click', () => { pageSize += 60; renderResults(); });
+    form.append(queryLabel, rangeLabel, disclosure, actions, progress, feedback, issue, results, more);
     dialog.append(head, form);
     document.body.append(dialog);
 
@@ -86,7 +89,8 @@
       const previous = displayed;
       displayed = new Map();
       const cards = [];
-      for (const match of job?.results || []) {
+      more.hidden = (job?.results?.length || 0) <= pageSize;
+      for (const match of (job?.results || []).slice(0, pageSize)) {
         const { reference, description } = match;
         const asset = getAsset(reference);
         if (!asset) continue;
@@ -128,9 +132,11 @@
       local.hidden = running;
       local.disabled = busy || !photos.length || !query.value.trim();
       local.textContent = localRun ? '本机匹配中…' : '本机匹配';
-      apply.disabled = busy || loading || !profile?.configured || !query.value.trim() || !photos.length || photos.length > maximumImages;
+      apply.disabled = range.value === "videos" || range.value.endsWith(":all") || busy || loading || !profile?.configured || !query.value.trim() || !photos.length || photos.length > maximumImages;
       apply.textContent = job?.phase === 'failed' || job?.phase === 'cancelled' || job?.skipped ? '重新 AI 找图' : 'AI 找图';
-      if (loading) disclosure.textContent = '正在读取 AI 服务设置…';
+      if (range.value === 'videos') disclosure.textContent = '本机搜索视频名称、标签、备注和关键帧文字、主色。首次查找按需抽取最多三帧，关闭窗口可停止后续处理。';
+      else if (range.value.endsWith(':all')) disclosure.textContent = '在本机分批匹配全部结果和已有摘要。使用 AI 找图时请切换到最多 120 张的小组。';
+      else if (loading) disclosure.textContent = '正在读取 AI 服务设置…';
       else if (!profile?.configured) disclosure.textContent = '本机匹配会查找名称、标签和备注，不上传图片。如需 AI 找图，请先配置支持图片输入的服务。';
       else if (!photos.length) disclosure.textContent = '此范围没有可搜索的图片。';
       else {
@@ -177,17 +183,21 @@
     }
 
     function setJob(snapshot) {
-      if (snapshot?.id !== job?.id) displayed.clear();
+      if (snapshot?.id !== job?.id) { displayed.clear(); pageSize = 60; }
       job = snapshot;
       if (dialog.open) render();
     }
 
     trigger.addEventListener('click', () => {
-      const { current, selected } = scope();
+      const { current, selected, videos } = scope();
       scopes = new Map();
       range.replaceChildren();
       for (const [key, label, assets] of [['current', '当前图库结果', current], ['selected', '所选图片', selected]]) {
         if (!assets) continue;
+        if (assets.length > maximumImages) {
+          range.add(new Option(label + ' · 全部 ' + assets.length + ' 张（本机）', key + ':all'));
+          scopes.set(key + ':all', assets);
+        }
         for (let offset = 0; offset < Math.max(1, assets.length); offset += maximumImages) {
           const end = Math.min(offset + maximumImages, assets.length);
           const value = `${key}:${offset}`;
@@ -196,7 +206,12 @@
           scopes.set(value, assets.slice(offset, end));
         }
       }
-      if (selected?.length > 1) range.value = 'selected:0';
+      if (videos?.length && bridge.videoText) {
+        range.add(new Option('视频关键帧 · ' + videos.length + ' 项（本机）', 'videos'));
+        scopes.set('videos', videos);
+        if (!current.length) range.value = 'videos';
+      }
+      if (selected?.length > 1) range.value = selected.length > maximumImages ? 'selected:all' : 'selected:0';
       error = '';
       void refreshProfile();
       dialog.showModal();
@@ -218,13 +233,27 @@
       starting = true;
       render();
       try {
-        const match = window.jianCangCuration.localMatcher(text);
+        const videoMode = range.value === 'videos';
+        const phrase = videoMode ? text.replace(/视频|短片/g, '').trim() : text;
+        const match = phrase ? window.jianCangCuration.localMatcher(phrase) : () => true;
+        let analyzed = 0, reused = 0;
         for (const asset of photos) {
           const ref = refFor(asset);
           if (!groups.has(ref.registrationId)) groups.set(ref.registrationId, []);
           groups.get(ref.registrationId).push({ ...ref, id: ref.assetId });
         }
-        if (profile?.configured && bridge.curationCache) {
+        if (videoMode && phrase) {
+          for (const asset of photos) {
+            if (localRun !== run) return;
+            local.textContent = '读取视频 ' + (++analyzed) + ' / ' + photos.length;
+            if (match(asset)) continue;
+            try {
+              const result = checked(await bridge.videoText(refFor(asset)));
+              if (result.cached) reused++;
+              captions.set(asset.sourceLibraryId + ':' + asset.sourceAssetId, { reason: result.text });
+            } catch { skipped = true; }
+          }
+        } else if (!videoMode && profile?.configured && bridge.curationCache) {
           for (const [id, refs] of groups) {
             for (let i = 0; i < refs.length; i += 100) {
               if (localRun !== run) return;
@@ -237,15 +266,23 @@
         }
         if (localRun !== run || active(job)) return;
         const results = [];
+        let scanned = 0;
         for (const asset of photos) {
+          if (++scanned % 500 === 0) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (localRun !== run) return;
+          }
           const reference = refFor(asset);
           const visual = captions.get(reference.registrationId + ':' + reference.assetId);
           if (getAsset(reference) && match(asset, visual)) {
-            results.push({ reference, description: visual?.reason || asset.note || (asset.tags || []).join('、') });
+            const relevance = asset.name === phrase ? 5 : asset.tags?.includes(phrase) ? 4 :
+              asset.name?.includes(phrase) ? 3 : match(asset) ? 2 : 1;
+            results.push({ reference, relevance, description: visual?.reason || asset.note || (asset.tags || []).join('、') });
           }
         }
+        results.sort((a, b) => b.relevance - a.relevance);
         setJob({ id: 'local-' + Date.now(), local: true, phase: 'completed', query: text, results,
-          total: photos.length, cached: captions.size, skipped });
+          total: photos.length, cached: videoMode ? reused : captions.size, skipped });
       } catch (caught) { if (localRun === run) error = caught.message || '本机匹配失败。'; }
       finally {
         if (localRun === run) { localRun = null; starting = false; render(); }

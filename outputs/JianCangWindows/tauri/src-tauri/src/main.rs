@@ -2,6 +2,7 @@
 
 mod backend;
 mod desktop;
+mod desktop_preview;
 mod reference;
 #[cfg(windows)]
 mod window_memory;
@@ -260,6 +261,9 @@ async fn library_command(
     }
     let backend = service.0.as_ref().map_err(Clone::clone)?;
     match name.as_str() {
+        "desktop-preview:open" | "desktop-preview:update" => {
+            desktop_preview::open(window.app_handle(), &args, name == "desktop-preview:open")
+        }
         "asset:reference" => {
             let info = backend.call("asset:reference-info", args).await?;
             reference::open(
@@ -621,6 +625,7 @@ async fn library_command(
         | "visual:start"
         | "visual:status"
         | "visual:cancel"
+        | "visual:video-text"
         | "visual:similar"
         | "visual:copy-text"
         | "visual:copy-color"
@@ -652,6 +657,8 @@ async fn library_command(
         | "duplicates:preview-merge"
         | "duplicates:merge"
         | "duplicates:trash"
+        | "curation:storage"
+        | "curation:tag-memory"
         | "curation:tag-local"
         | "curation:tag-ai"
         | "curation:tag-cancel"
@@ -767,6 +774,7 @@ fn main() {
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(reference::ReferenceWindows::default())
+        .manage(desktop_preview::Preview::default())
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
@@ -780,6 +788,7 @@ fn main() {
                 }
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                desktop_preview::close(window.app_handle());
                 reference::close_all(window.app_handle());
             }
         })
@@ -840,6 +849,7 @@ fn main() {
             |context, request, responder| {
                 let app = context.app_handle().clone();
                 let trusted = context.webview_label() == "main"
+                    || desktop_preview::allows_media(&app, context.webview_label(), request.uri().path())
                     || reference::allows_media(&app, context.webview_label(), request.uri().path());
                 tauri::async_runtime::spawn(async move {
                     let origin = local_media_origin();
@@ -889,6 +899,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             library_command,
+            desktop_preview::preview_command,
             reference::reference_command
         ])
         .build(tauri::generate_context!())

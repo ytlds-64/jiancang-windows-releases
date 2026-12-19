@@ -82,6 +82,7 @@ class LibraryService {
   constructor(profile, { onStateChange, eagleFetch, publishSyncOriginal, syncDevice } = {}) {
     if (!absolutePath(profile)) throw new Error('候选版数据目录无效。');
     this.profile = profile;
+    this.tagMemory = new (require('../../tag-memory.cjs').TagMemory)(this);
     this.catalogs = new Map();
     this.statuses = new Map();
     this.importRefreshes = new Map();
@@ -841,6 +842,7 @@ class LibraryService {
       expectedLibraryId: entry.libraryId, undoGroup: task.batchId,
       collectionIds: task.collectionId ? [task.collectionId] : [], collectionParentId: task.collectionId,
       captureThumbnailProof: queued && typeof fields.open === 'function' && Boolean(this.onImportedThumbnail) };
+    await this.tagMemory.apply(entry, input);
     const { thumbnailProof, ...result } = await (entry.kind === 'local' ? importLocalAsset(entry.root, input) : this.syncWriter.upload(entry, input));
     if (thumbnailProof && !result.existing && !result.pending) {
       this.onImportedThumbnail?.({ ...thumbnailProof, provisionalId: task.assetId, id: result.id,

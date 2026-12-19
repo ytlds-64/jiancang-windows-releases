@@ -706,6 +706,12 @@ class AssetSuggestions {
     return { ok: true };
   }
 
+  async curationStorage() {
+    const db = await this.#openProgressDB(await fs.realpath(path.dirname(this.settingsFile)));
+    const libraries = db.prepare('SELECT library AS id, count(*) AS count, sum(length(CAST(features AS BLOB))) AS bytes FROM curation_v1 GROUP BY library').all();
+    return { ok:true, libraries };
+  }
+
   async clearCuration(registrationId) {
     if (typeof registrationId !== 'string' || !registrationID.test(registrationId) || this.#curation) {
       throw new Error('请在分析结束后选择要清除缓存的素材库。');

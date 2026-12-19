@@ -281,6 +281,10 @@ class VisualIndex {
           text TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (registration,asset)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS indexed_date ON images(updated);
+        CREATE TABLE IF NOT EXISTS video_text_v1 (
+          registration TEXT NOT NULL, asset TEXT NOT NULL, revision TEXT NOT NULL,
+          text TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (registration,asset)
+        ) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS raster_failures (
           registration TEXT NOT NULL, asset TEXT NOT NULL, revision TEXT NOT NULL,
           input_state TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (registration,asset)
@@ -383,6 +387,33 @@ class VisualIndex {
     const source = this.#read(origin);
     if (!source) return [];
     return this.#matches(source, references, origin, options);
+  }
+
+  async videoText(reference, frames, signal) {
+    const { registrationId, assetId, revision } = checkedReference(reference);
+    const db = this.#db;
+    if (!db) throw new Error('本机视频索引不可用。');
+    const key = [registrationId, assetId, revision];
+    const cached = db.prepare('SELECT text FROM video_text_v1 WHERE registration=? AND asset=? AND revision=?').get(...key);
+    if (cached) return { text: cached.text, cached: true };
+    const words = new Set();
+    for await (const png of frames()) {
+      signal.throwIfAborted();
+      const raster = analyzeRaster(png);
+      if (raster.primaryColor) {
+        const bucket = nearestColor(...raster.primaryColor.slice(1).match(/../g).map(s => parseInt(s, 16)));
+        const name = bucket < 5 ? ['黑','灰','灰','灰','白'][bucket] :
+          ['红','橙','黄','绿','绿','青','青','蓝','蓝','紫','紫','粉'][Math.floor((bucket - 5) / 3)];
+        words.add(name + '色');
+      }
+      const recognized = await this.#ocr.recognize(readPNG(png), signal);
+      for (const line of String(recognized || '').split(/\r?\n/)) if (line.trim()) words.add(line.trim());
+    }
+    signal.throwIfAborted();
+    const text = [...words].join(' ').slice(0, 4096);
+    db.prepare('INSERT OR REPLACE INTO video_text_v1 VALUES(?,?,?,?,?)').run(...key, text, Date.now());
+    db.exec('DELETE FROM video_text_v1 WHERE (registration,asset) IN (SELECT registration,asset FROM video_text_v1 ORDER BY updated DESC LIMIT -1 OFFSET 5000)');
+    return { text, cached: false };
   }
 
   // The external query is a temporary, downsampled preview. Never register it

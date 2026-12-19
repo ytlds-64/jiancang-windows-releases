@@ -37,6 +37,9 @@ test('orders board cards by document position and keeps every caption under its 
     { assetID: 'a'.repeat(64), title: '正面', caption: '左侧留白' }];
   const board = { title: '参考图', entries };
   assert.deepEqual(readBoard(JSON.stringify(board)), board);
+  const placement = { x: 0.33, y: 0.75, width: 0.3, layer: 42 };
+  const arranged = { ...board, entries: [{ ...entries[0], placement }, entries[1]] };
+  assert.deepEqual(readBoard(JSON.stringify(arranged)), arranged);
   assert.throws(() => readBoard({ ...board, entries: [...entries, { ...entries[0], caption: '重复图片' }] }), /文档无效/);
   assert.throws(() => readBoard({ ...board, entries: [{ ...entries[0], assetID: '../原件' }] }), /文档无效/);
 });

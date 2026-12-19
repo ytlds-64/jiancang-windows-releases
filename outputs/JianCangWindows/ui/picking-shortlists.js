@@ -124,7 +124,8 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
           exportButton.disabled = !chosen.size;
         });
         const title = node('label');
-        title.append(check, node('span', asset?.name || entry.title));
+        const unreadable = target.document.batch && asset?.available === false && asset.kind !== 'link';
+        title.append(check, node('span', (asset?.name || entry.title) + (unreadable ? ' · 原件暂不可读' : '')));
         row.append(title);
         if (asset && writable) {
           const rating = node('select');
@@ -146,7 +147,7 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
           });
           row.append(rating);
         } else if (!asset) {
-          row.append(node('small', '等待素材同步', 'muted'));
+          row.append(node('small', target.document.batch ? '已删除或未同步' : '等待素材同步', 'muted'));
         }
         if (writable) {
           const remove = button('移出清单', () => void write(target, entry.assetID));
@@ -159,6 +160,16 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       return;
     }
     if (incoming.length) list.append(node('p', `本库已选 ${incoming.length} 份素材。可新建清单或加入已有清单。`));
+    if (incoming.length && writable && handoff?.enabled(source)) {
+      const share = button('存为待整理批次 · '+incoming.length+' 份',()=>{
+        const batch = {version:1,platform:'Windows',updatedMS:Date.now()};
+        void write({id:crypto.randomUUID(),token:null,document:{
+          title:'待整理 · Windows · '+new Date(batch.updatedMS).toLocaleString(),batch,entries:[]}});
+      });
+      share.disabled = loading || incoming.length>500;
+      list.append(share);
+      if (incoming.length>500) list.append(node('p','每批最多 500 份。','muted'));
+    }
     for (const row of records) {
       list.append(button(`${row.document.title} · ${row.document.entries.length} 份`, () => {
         selectedID = row.id;
@@ -173,7 +184,7 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       .sort((a, b) => a.document.title.localeCompare(b.document.title, 'zh-CN'));
   }
 
-  async function load() {
+  async function load(batchID) {
     const source = library();
     const request = ++generation;
     selectedID = null;
@@ -186,7 +197,8 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       const rows = await bridge.studioList(source.id, 'shortlist');
       if (request !== generation) return;
       records = decode(rows);
-      status.textContent = source.syncWritable ? '' : '开启此素材库的双向同步后可以编辑清单。';
+      if (batchID && records.some(row=>row.id===batchID && row.document.batch?.version===1)) selectedID=batchID;
+      status.textContent = batchID && !selectedID ? '批次已删除或已变化，请重新选择。' : source.syncWritable ? '' : '开启此素材库的双向同步后可以编辑清单。';
     } catch (error) {
       if (request === generation) status.textContent = error.message;
     } finally {
@@ -212,7 +224,10 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
     status.textContent = '正在保存清单…';
     render();
     try {
-      const payload = JSON.stringify({ title: row.document.title, entries: [...unique.values()] });
+      const batch = row.document.batch;
+      if (batch && batch.version!==1) throw new Error('请升级后编辑此批次。');
+      const entries = batch ? [...unique.keys()].map((assetID,i)=>({assetID,title:'素材 '+(i+1)})) : [...unique.values()];
+      const payload = JSON.stringify({ title: row.document.title, entries, batch });
       const saved = await bridge.studioWrite(source.id, 'shortlist', null, row.id, payload, row.token);
       if (observed !== generation) return;
       const [record] = decode([saved]);
@@ -231,7 +246,7 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
   }
 
   destination.addEventListener('change', () => void load());
-  return { open(assets) {
+  return { open(assets, batch) {
     pending = assets.filter(asset => !asset.trashed);
     destination.replaceChildren();
     for (const source of libraries()) {
@@ -242,8 +257,10 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
     if (pending.length && [...destination.options].some(option => option.value === pending[0].sourceLibraryId)) {
       destination.value = pending[0].sourceLibraryId;
     }
+    if (batch && libraries().some(item=>item.id===batch.source.id && item.libraryId===batch.source.libraryId)) destination.value=batch.source.id;
+    else if (batch) return;
     toolbar.hidden = !destination.options.length;
     if (!dialog.open) dialog.showModal();
-    void load();
+    void load(batch?.id);
   } };
 };

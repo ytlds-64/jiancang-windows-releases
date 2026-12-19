@@ -17,12 +17,21 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
   search.setAttribute('aria-label', search.placeholder);
   const info = element('p', 'storage-notice');
   info.setAttribute('role', 'status');
+  const totals = element('p', 'storage-detail');
+  const failures = element('details');
+  const heading = element('summary', 'storage-error');
+  const reasons = element('ul', 'storage-library-list');
+  failures.append(heading, reasons);
+  const filter = element('label', 'storage-detail');
+  const pending = element('input');
+  pending.type = 'checkbox';
+  filter.append(pending, ' 仅看待补齐或异常项目');
   const actions = element('div', 'storage-library-heading');
   const refresh = button('重新检查', 'outline-button', () => request('refresh'));
   const release = button('释放闲置副本', 'outline-button', () => request('release'));
   actions.append(refresh, release);
   const list = element('ul', 'storage-library-list');
-  body.append(note, actions, search, info, list);
+  body.append(note, actions, info, totals, failures, search, filter, list);
   dialog.append(head, body);
   document.body.append(dialog);
   let state, timer, generation = 0;
@@ -36,14 +45,36 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
     } catch { return []; }
   }
 
+  function stats(item) {
+    const parts = [];
+    if (item.pending) parts.push('预计下载 ' + item.pending + ' 项，约 ' + formatBytes(item.needed));
+    if (item.missing) parts.push('待同步引用 ' + item.missing + ' 项');
+    if (item.failed) parts.push('核对失败 ' + item.failed + ' 项');
+    return parts;
+  }
+
   function render() {
     if (!state) return;
     refresh.disabled = state.busy;
     release.disabled = state.busy || !state.copies;
     info.textContent = [state.progress, state.issue].filter(Boolean).join(' · ') ||
       '已设置 ' + state.rows.filter(item => item.active).length + ' 个离线项目';
+    const retained = state.retained;
+    totals.hidden = !retained || !state.rows.some(item => item.active);
+    if (!totals.hidden) {
+      totals.textContent = ['原件去重后已核对 ' + retained.ready + ' / ' + retained.total + ' 项',
+        formatBytes(retained.bytes), ...stats(retained)].join(' · ');
+    }
+    const issues = state.issues || [];
+    failures.hidden = !issues.length;
+    if (issues.length) {
+      heading.textContent = '查看失败原因' + (retained.failed > issues.length ? '（前 ' + issues.length + ' 项）' : '');
+      reasons.replaceChildren(...issues.map(({ title, name, reason }) =>
+        element('li', 'storage-detail', [title, name, reason].join(' · '))));
+    }
     const query = search.value.trim().toLowerCase();
     const rows = state.rows.filter(item => (item.active || item.total || item.missing) &&
+      (!pending.checked || item.pending || item.failed || item.missing || (item.active && item.ready < item.total)) &&
       [item.title, item.category, item.library].join(' ').toLowerCase().includes(query));
     rows.sort((a, b) => Number(b.active) - Number(a.active) || a.category.localeCompare(b.category, 'zh-CN'));
     const focused = document.activeElement?.dataset?.project;
@@ -52,11 +83,9 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
       const label = element('div', 'storage-library-label');
       const heading = element('strong', '', item.title);
       heading.title = item.title;
-      let stats = [item.library, item.category, item.total + ' 项', formatBytes(item.bytes)].filter(Boolean);
-      if (item.needed) stats.push('预计下载 ' + formatBytes(item.needed));
-      if (item.active) stats.push('已核对 ' + item.ready + ' 项');
-      if (item.missing || item.failed) stats.push((item.missing + item.failed) + ' 项待同步');
-      label.append(heading, element('p', 'storage-detail', stats.join(' · ')));
+      const count = item.active ? '已核对 ' + item.ready + ' / ' + item.total + ' 项' : item.total + ' 项';
+      const parts = [item.library, item.category, count, formatBytes(item.bytes), ...stats(item)].filter(Boolean);
+      label.append(heading, element('p', 'storage-detail', parts.join(' · ')));
       const toggle = button(item.active ? '取消保留' : '保留离线', 'outline-button', () => request('toggle', item.key));
       toggle.dataset.project = item.key;
       toggle.disabled = !item.active && !item.total;
@@ -64,7 +93,7 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
       row.append(label, toggle);
       return row;
     }));
-    if (!rows.length && !state.busy) list.append(element('li', 'storage-detail', '没有找到可保留的同步项目。'));
+    if (!rows.length && !state.busy) list.append(element('li', 'storage-detail', '没有符合条件的项目。'));
     if (focused) [...list.querySelectorAll('button')].find(item => item.dataset.project === focused)?.focus({ preventScroll: true });
   }
 
@@ -84,6 +113,7 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
   }
 
   search.addEventListener('input', render);
+  pending.addEventListener('change', render);
   dialog.addEventListener('close', () => { generation++; clearTimeout(timer); });
   const tick = () => {
     if (dialog.open) {
@@ -94,5 +124,5 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
   };
   setTimeout(tick, 3500);
   setInterval(tick, 60000);
-  return { open() { search.value = ''; dialog.showModal(); request('refresh'); } };
+  return { open() { search.value = ''; pending.checked = false; dialog.showModal(); request('refresh'); } };
 };

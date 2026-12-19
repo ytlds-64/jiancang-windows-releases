@@ -13,6 +13,20 @@ const notLocal = 0x441000;
 const cloudFlags = 0x400 | pinned | 0x100000 | notLocal;
 const run = promisify(execFile);
 
+// Never send file system errors or resolved paths to the project list.
+function diagnostic(code) {
+  switch (code) {
+    case 'MISSING': case 'ENOENT': return '未找到原件，请检查同步文件夹';
+    case 'PATH_CHANGED': case 'LIBRARY_CHANGED': return '原件路径或素材库已变化，请刷新';
+    case 'INCOMPLETE': return '原件大小与记录不符，请检查同步进度';
+    case 'CHECKSUM': return '原件内容与记录不符，请核对源文件';
+    case 'ACCESS': case 'EACCES': case 'EPERM': return '无法读取，请检查文件夹权限';
+    case 'DISK_SPACE': case 'ENOSPC': return '磁盘空间不足，请释放空间后重试';
+    case 'RETAIN': return '无法设置离线标记，请检查云盘支持情况';
+    default: return '原件暂不可用，请检查云盘后重新核对';
+  }
+}
+
 async function setRetention(file, keep) {
   const root = process.env.SystemRoot;
   if (process.platform !== 'win32' || !root || !path.isAbsolute(root) || /[*?]/.test(file)) throw new Error('无法设置离线标记');
@@ -47,8 +61,9 @@ function projectList(entry, library) {
 async function fingerprint(spec, file) {
   if (!path.isAbsolute(file) || !isWithin(path.join(spec.root, spec.kind === 'eagle' ? 'images' : 'blobs'), file)) throw new Error();
   const entry = await fs.lstat(file, { bigint: true });
-  if (!entry.isFile() || entry.isSymbolicLink() || entry.size !== BigInt(spec.byteCount) ||
+  if (!entry.isFile() || entry.isSymbolicLink() ||
       path.relative(await fs.realpath(file), file) !== '') throw new Error();
+  if (entry.size !== BigInt(spec.byteCount)) throw Object.assign(new Error(), { code: 'INCOMPLETE' });
   return [entry.dev, entry.ino, entry.size, entry.mtimeNs].join(':');
 }
 
@@ -64,7 +79,7 @@ class OfflineProjects {
     this.pins = new Map();
     this.receipts = new Map();
     this.checked = new Map();
-    this.errors = new Set();
+    this.errors = new Map();
     this.progress = '';
     this.issue = '';
     this.serial = Promise.resolve();
@@ -140,17 +155,36 @@ class OfflineProjects {
   }
 
   snapshot() {
+    const retained = { ready: 0, failed: 0, missing: 0, bytes: 0, needed: 0, total: 0, pending: 0 };
+    const seen = new Set();
+    const issues = [];
     const rows = this.rows.map(({ key, category, title, library, refs, missing }) => {
-      let bytes = 0, ready = 0, failed = 0, needed = 0;
+      const active = this.pins.has(key);
+      if (active) retained.missing += missing;
+      let bytes = 0, ready = 0, failed = 0, needed = 0, pending = 0;
       for (const [ref, item] of refs) {
-        bytes += item.byteCount || 0;
-        if (this.errors.has(ref)) failed++;
-        else if (this.checked.has(ref)) ready++;
-        if (!this.checked.has(ref) && !item.available) needed += item.byteCount || 0;
+        const size = item.byteCount || 0;
+        const error = this.errors.get(ref);
+        const verified = !error && this.checked.has(ref);
+        const download = !verified && !item.available;
+        bytes += size;
+        if (error) failed++;
+        if (verified) ready++;
+        if (download) { needed += size; pending++; }
+        if (!active || seen.has(ref)) continue;
+        seen.add(ref);
+        retained.total++;
+        retained.bytes += size;
+        if (verified) retained.ready++;
+        if (download) { retained.needed += size; retained.pending++; }
+        if (error) {
+          retained.failed++;
+          if (issues.length < 50) issues.push({ title, name: (item.name || item.id).slice(0, 100), reason: error });
+        }
       }
-      return { key, category, title, library, missing, total: refs.size, ready, failed, bytes, needed, active: this.pins.has(key) };
+      return { key, category, title, library, missing, total: refs.size, ready, failed, bytes, needed, pending, active };
     });
-    return { ok: true, rows, busy: !!this.task, progress: this.progress, issue: this.issue, copies: this.receipts.size };
+    return { ok: true, rows, retained, issues, busy: !!this.task, progress: this.progress, issue: this.issue, copies: this.receipts.size };
   }
 
   async resolve(key, signal) {
@@ -168,16 +202,23 @@ class OfflineProjects {
         signal.throwIfAborted();
         try {
           const spec = await this.resolve(key, signal);
-          let found = false;
+          let found = false, cause = 'MISSING';
           for (const file of spec.candidates) {
             try {
               const stamp = await fingerprint(spec, file);
               chunk.push({ key, spec, file, stamp });
               found = true;
-            } catch { /* Not present locally. */ }
+            } catch (error) { if (error.code !== 'ENOENT') cause = error.code ?? 'PATH_CHANGED'; }
           }
-          if (!found) this.errors.add(key);
-        } catch { this.errors.add(key); }
+          if (!found) {
+            this.checked.delete(key);
+            this.errors.set(key, diagnostic(cause));
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          this.checked.delete(key);
+          this.errors.set(key, diagnostic(error.code));
+        }
       }
       if (!chunk.length) continue;
       const flags = await this.attributes(chunk.map(item => item.file), signal);
@@ -192,7 +233,8 @@ class OfflineProjects {
           if (attrs == null) throw new Error();
           if (this.checked.get(key) !== stamp || attrs & notLocal) {
             const result = await this.readOriginal({ ...spec, candidates: [file] }, { signal });
-            if (!result.ok || stamp !== await fingerprint(spec, file)) throw new Error();
+            if (!result.ok) throw Object.assign(new Error(), { code: result.code });
+            if (stamp !== await fingerprint(spec, file)) throw Object.assign(new Error(), { code: 'PATH_CHANGED' });
             if (attrs & notLocal) refresh.add(JSON.parse(key)[0]);
           }
           signal.throwIfAborted();
@@ -201,7 +243,8 @@ class OfflineProjects {
             if (current == null) throw new Error();
             if (!(current & pinned)) {
               signal.throwIfAborted();
-              await this.retain(file, true);
+              try { await this.retain(file, true); }
+              catch (error) { throw Object.assign(new Error(), { code: error.code === 'ENOSPC' ? 'DISK_SPACE' : 'RETAIN' }); }
               this.receipts.set(key, { file, stamp });
               await this.save();
             }
@@ -209,7 +252,11 @@ class OfflineProjects {
           this.checked.set(key, stamp);
           this.errors.delete(key);
           done.add(key);
-        } catch { this.checked.delete(key); this.errors.add(key); }
+        } catch (error) {
+          signal.throwIfAborted();
+          this.checked.delete(key);
+          this.errors.set(key, diagnostic(error.code));
+        }
       }
     }
     for (const id of refresh) {

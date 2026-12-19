@@ -52,7 +52,9 @@
 
 .storage-library-list { padding: 0; margin: 0; list-style: none; }
 .storage-library-row { padding: 9px 0; border-bottom: 1px solid var(--line); }
-.storage-library-label { min-width: 0; }
+.storage-library-label { min-width: 0; display: grid; gap: 5px; }
+.storage-library-label .outline-button { justify-self: start; font-size: 13px; padding: 6px 10px; }
+#storage-management-dialog .dialog-head .outline-button { margin-left: auto; }
 .storage-library-label strong {
   display: block;
   overflow: hidden;

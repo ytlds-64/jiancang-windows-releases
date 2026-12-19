@@ -92,8 +92,10 @@
       for (let i = 0; i < columns; i += 1) lanes.push([]);
       for (let index = 0; index < assets.length; index += 1) {
         const asset = assets[index];
-        const minimum = Math.min(...nextTops);
-        const column = nextTops.findIndex(top => top <= minimum + 1);
+        let minimum = nextTops[0];
+        for (let i = 1; i < columns; i++) if (nextTops[i] < minimum) minimum = nextTops[i];
+        let column = 0;
+        while (column < columns - 1 && nextTops[column] > minimum + 1) column++;
         // Fit exceptionally tall thumbnails into a usable card. The image
         // still retains its complete composition via object-fit: contain.
         const imageHeight = Math.min(tileWidth / ratioOf(asset), Math.max(440, tileWidth * 2.65));
@@ -122,6 +124,20 @@
     let assets = [];
     let options = { layout: 'masonry', tileSize: 170, captions: true, selectedId: null };
     let layout = layoutCatalog([], 1, options, new Map());
+    // Keep just one prior geometry for a tab or panel round trip. Exact
+    // identity checks prevent stale labels, ordering and source revisions.
+    let currentGeometry, previousGeometry;
+    function resolveLayout() {
+      const key = [width, options.layout, options.tileSize, options.captions].join('/');
+      const cached = previousGeometry;
+      previousGeometry = currentGeometry;
+      const match = cached && key === cached.key && assets.length === cached.items.length &&
+        assets.every((item, index) => item === cached.items[index]);
+      const next = match ? cached.layout : layoutCatalog(assets, width, options, ratios);
+      currentGeometry = assets.length >= 512 && assets.length <= 100_000
+        ? { key, items: assets, layout: next } : null;
+      return next;
+    }
     let width = 0;
     let frame = 0;
     let dirtyLayout = false;
@@ -246,7 +262,7 @@
         while (departing.has(insertionPoint)) insertionPoint = insertionPoint.nextElementSibling;
         const id = tile.asset.id;
         let card = cards.get(id);
-        const key = cardKey(tile.asset, layout.isList);
+        const key = scrollOnly && card?.asset === tile.asset ? card.key : cardKey(tile.asset, layout.isList);
         if (card && (card.isList !== layout.isList || card.key !== key)) {
           if (card.element === insertionPoint) insertionPoint = insertionPoint.nextElementSibling;
           removeCard(card.element);
@@ -350,7 +366,7 @@
       width = nextWidth;
       dirtyLayout = false;
       const switchingMode = layout.isList !== (options.layout === 'list');
-      layout = layoutCatalog(assets, width, options, ratios);
+      layout = resolveLayout();
       scroller.dataset.layout = options.layout;
       if (listHeader) listHeader.hidden = !layout.isList;
       gallery.classList.toggle('hide-captions', !options.captions);
@@ -506,7 +522,11 @@
         assets = nextAssets;
         options = { ...options, ...rest };
         if (sameLayout) {
-          for (const asset of assets) layout.tiles.get(asset.id).asset = asset;
+          if (currentGeometry) currentGeometry.items = assets;
+          for (const asset of assets) {
+            const tile = layout.tiles.get(asset.id);
+            if (tile.asset !== asset) tile.asset = asset;
+          }
           updateViewport();
           return;
         }
@@ -646,6 +666,7 @@
         if (!validRatio(ratio) || !layout.tiles.has(id) || ratios.get(id) === ratio) return;
         if (ratios.size >= 4096) ratios.delete(ratios.keys().next().value);
         ratios.set(id, ratio);
+        previousGeometry = currentGeometry = null;
         // Keep card positions stable while scrolling and settle dimensions
         // together once the user pauses. Explicit layout switches still run immediately.
         if (!layout.isList) scheduleMediaLayout();

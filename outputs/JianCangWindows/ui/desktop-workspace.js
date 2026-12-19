@@ -1,0 +1,301 @@
+'use strict';
+
+// Loaded before renderer.js and initialized when the main workspace is ready.
+// Tabs hold navigation snapshots only, sharing one virtualized gallery.
+window.createDesktopWorkspace = function createDesktopWorkspace() {
+  const strip = byId('workspace-tabs');
+  const newButton = byId('desktop-new-tab');
+  const previewButton = byId('desktop-open-preview');
+  const tabs = [{ title:'全部素材' }];
+  let active = tabs[0];
+  const current = () => assetById.get(viewer?.assetId || selectedId);
+
+  function draw() {
+    strip.hidden = tabs.length < 2;
+    strip.replaceChildren();
+    if (strip.hidden) return;
+    let selected;
+    for (const tab of tabs) {
+      const row = node('span', 'desk-tab');
+      const id = tab === active ? collectionId : tab.snapshot?.view.collectionId;
+      if (id) {
+        const folder = directories.get(id);
+        const owner = id.startsWith('library:') ? id.slice(8) : id.split(':',1)[0];
+        labelImportDestination(row,owner,tab.title,id.startsWith('library:') ? '' : id.slice(owner.length + 1));
+        if (folder && !folder.sourceLibraryId && canOrganizeFromMenu(owner)) bindCollectionDrop(row,folder,owner);
+      }
+      const choose = makeButton(tab.title, null, 'desk-tab-label', () => switchTo(tab));
+      choose.title = tab.title;
+      if (tab === active) {
+        choose.setAttribute('aria-current', 'page');
+        selected = row;
+      }
+      const close = makeButton('×', null, 'desk-tab-close', () => closeTab(tab));
+      close.setAttribute('aria-label','关闭标签页 ' + tab.title);
+      row.addEventListener('auxclick', event => { if (event.button === 1) closeTab(tab); });
+      row.append(choose,close);
+      strip.append(row);
+    }
+    const add = makeButton('+', null, 'desk-tab-add', () => newTab());
+    add.title = '新建标签页';
+    add.setAttribute('aria-label',add.title);
+    strip.append(add);
+    if (selected) {
+      if (selected.offsetLeft < strip.scrollLeft) strip.scrollLeft = selected.offsetLeft;
+      else if (selected.offsetLeft + selected.offsetWidth > strip.clientWidth + strip.scrollLeft) {
+        strip.scrollLeft = selected.offsetLeft + selected.offsetWidth - strip.clientWidth;
+      }
+    }
+  }
+  function rename(title) {
+    if (active.title === title && active.collection === collectionId) return;
+    active.title = title;
+    active.collection = collectionId;
+    draw();
+  }
+  function freeze() {
+    active.snapshot = captureNavigation();
+    active.history = { ...navigationHistory };
+  }
+  function newTab(folder) {
+    if (!browseCatalog) return;
+    if (tabs.length >= 24) { showToast('已有 24 个标签页，请先关闭一个。'); return; }
+    if (viewer) closeViewer({ restore:false });
+    freeze();
+    Object.assign(navigationHistory, { back:[], forward:[] });
+    active = { title:active.title };
+    tabs.push(active);
+    if (folder) selectView('collection', folder, { record:false });
+    renderNavigationHistory();
+    draw();
+  }
+  function switchTo(tab) {
+    if (!tab || tab === active || !tab.snapshot) return;
+    if (tabs.includes(active)) freeze();
+    active = tab;
+    Object.assign(navigationHistory, tab.history);
+    draw();
+    restoreNavigation(tab.snapshot);
+    if (selectedId) follow(current());
+  }
+  function closeTab(tab) {
+    const index = tabs.indexOf(tab);
+    if (index < 0 || tabs.length === 1) return;
+    tabs.splice(index,1);
+    if (tab === active) switchTo(tabs[Math.min(index,tabs.length-1)]);
+    else draw();
+  }
+  function reset() {
+    active = { title:'全部素材' };
+    tabs.splice(0,tabs.length,active);
+    draw();
+    stopHover();
+  }
+  function openCollection(event) {
+    const folder = event.target.closest('button[data-collection-id]')?.dataset.collectionId;
+    if (!folder || !(event.button === 1 || (event.button === 0 && (event.ctrlKey || event.metaKey)))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    newTab(folder);
+  }
+  for (const type of ['click','auxclick']) librarySidebar.addEventListener(type,openCollection,true);
+  newButton.onclick = () => { appMenu.hidePopover(); newTab(); };
+  previewButton.onclick = () => { appMenu.hidePopover(); openPreview(current()); };
+  appMenu.addEventListener('beforetoggle', () => {
+    newButton.disabled = !browseCatalog;
+    previewButton.disabled = !current() || !canPreview(current());
+  });
+
+  // Main window retains access to the library. The second window only sees
+  // the currently selected file and asks this window for relative moves.
+  let linked = false, lastId, pending = Promise.resolve();
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) previewButton.hidden = true;
+  function showItem(asset, explicit) {
+    if (!invoke || !asset || !canPreview(asset)) {
+      if (explicit) showToast('请先选择一份可预览的素材。');
+      return;
+    }
+    if (!explicit && (!linked || lastId === asset.id)) return;
+    lastId = asset.id;
+    linked = true;
+    const data = { asset:asset.sourceAssetId, library:asset.sourceLibraryId, name:asset.name,
+      bytes:asset.byteCount, kind:!asset.available ? 'thumbnail' : asset.extension === 'livp' ? 'image' : asset.kind };
+    pending = pending.then(async () => {
+      if (!explicit && (!linked || lastId !== asset.id)) return;
+      const result = await invoke('library_command', { name:explicit ? 'desktop-preview:open' : 'desktop-preview:update', args:[data] });
+      if (!result?.open) linked = false;
+    }).catch(error => { linked = false; if (explicit) showToast(String(error)); });
+  }
+  function openPreview(asset) {
+    stopHover();
+    showItem(asset,true);
+  }
+  function follow(asset) { if (linked) showItem(asset,false); }
+  window.addEventListener('preview-closed', () => { linked = false; lastId = null; });
+  window.addEventListener('preview-step', event => {
+    if (!linked || !previewableAssets.length || document.querySelector('dialog[open]')) return;
+    const direction = event.detail === -1 ? -1 : 1;
+    const index = previewIndices.get(lastId);
+    const next = index === undefined ? (direction > 0 ? 0 : previewableAssets.length-1)
+      : (index + direction + previewableAssets.length) % previewableAssets.length;
+    const asset = previewableAssets[next];
+    if (viewer) showViewerAsset(asset,direction);
+    else { continuous.focus(asset.id,{focus:false}); selectAsset(asset.id); }
+  });
+
+  const key = 'jiancang.desktop.shortcuts.v1';
+  const commands = {
+    newTab:['新建标签页','Ctrl+T',() => newTab()],
+    closeTab:['关闭标签页','Ctrl+W',() => closeTab(active)],
+    next:['下一个标签页','Ctrl+Tab',() => switchTo(tabs[(tabs.indexOf(active)+1)%tabs.length])],
+    previous:['上一个标签页','Ctrl+Shift+Tab',() => switchTo(tabs[(tabs.indexOf(active)+tabs.length-1)%tabs.length])],
+    preview:['独立预览','Ctrl+Enter',() => openPreview(current())],
+    prepare:['准备拖出副本','Ctrl+Shift+D',() => {
+      const asset = current();
+      if (asset?.available && !asset.trashed) void prepareAssetDrag(asset);
+      else showToast('请选择一份已有原件的素材。');
+    }],
+    inspector:['显示或隐藏详情','Ctrl+Shift+H',() => byId('toggle-inspector').click()],
+    refresh:['刷新素材库','Ctrl+Shift+R',() => byId('refresh-button').click()],
+  };
+  const defaults = Object.fromEntries(Object.entries(commands).map(([id,row]) => [id,row[1]]));
+  const shortcuts = { ...defaults };
+  const validKey = value => typeof value === 'string' &&
+    /^Ctrl\+(Shift\+)?([A-Z0-9]|Tab|Enter)$/.test(value) &&
+    !/^Ctrl\+(Shift\+)?[ACFILNVXYZ]$/.test(value);
+  let hoverEnabled = !reduceMotion.matches;
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (typeof saved?.hover === 'boolean') hoverEnabled = saved.hover;
+    const candidate = Object.keys(commands).map(id => saved?.shortcuts?.[id]);
+    if (candidate.every(validKey) && new Set(candidate).size === candidate.length) {
+      for (const id of Object.keys(commands)) shortcuts[id] = saved.shortcuts[id];
+    }
+  } catch {}
+  function save() {
+    try { localStorage.setItem(key, JSON.stringify({ hover:hoverEnabled, shortcuts })); }
+    catch { showToast('当前设置仅本次生效。'); }
+  }
+  function combo(event) {
+    if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return '';
+    return 'Ctrl+' + (event.shiftKey ? 'Shift+' : '') + (event.key.length === 1 ? event.key.toUpperCase() : event.key);
+  }
+  function shortcut(event) {
+    if (event.defaultPrevented || !browseCatalog || event.target.closest?.('input,select,textarea,[contenteditable]')) return false;
+    const value = combo(event);
+    if (!value) return false;
+    const id = Object.keys(commands).find(name => shortcuts[name] === value);
+    if (!id) return false;
+    event.preventDefault();
+    if (!event.repeat) commands[id][2]();
+    return true;
+  }
+
+  // One muted player at a time. Never fetch a missing original on hover.
+  let hovering, media, timer;
+  function stopHover(card) {
+    if (card && card !== hovering) return;
+    clearTimeout(timer);
+    hovering = null;
+    if (!media) return;
+    const last = media;
+    media = null;
+    last.remove();
+    last.pause?.();
+    last.removeAttribute('src');
+    last.load?.();
+  }
+  gallery.addEventListener('pointerover', event => {
+    if (!hoverEnabled || event.pointerType !== 'mouse' || event.buttons || viewer || batchMode) return;
+    const card = event.target.closest('.asset-card[data-asset-id]');
+    if (!card || card === hovering) return;
+    stopHover();
+    const asset = assetById.get(card.dataset.assetId);
+    if (!asset?.available || asset.trashed) return;
+    const animation = asset.kind === 'image' && ['gif','webp','apng'].includes(asset.extension);
+    const live = asset.extension === 'livp';
+    if (!(animation || live || asset.kind === 'video')) return;
+    hovering = card;
+    timer = setTimeout(() => {
+      if (!card.isConnected || !card.matches(':hover') || viewer || batchMode || document.hidden ||
+          document.querySelector('dialog[open], [popover]:popover-open')) { stopHover(); return; }
+      const player = node(animation ? 'img' : 'video','desk-hover');
+      media = player;
+      player.draggable = false;
+      player.setAttribute('aria-hidden','true');
+      player.addEventListener('error', () => { if (player === media) stopHover(); }, {once:true});
+      if (!animation) {
+        player.muted = true;
+        player.playsInline = true;
+        player.loop = true;
+        player.addEventListener('playing', () => { player.hidden = false; }, {once:true});
+        player.hidden = true;
+      }
+      card.querySelector('.asset-picture').append(player);
+      player.src = assetURL(animation ? 'original' : live ? 'live-motion' : 'video',asset,{playback:true});
+      if (!animation) void player.play().catch(() => { if (media === player) stopHover(); });
+    },360);
+  });
+  gallery.addEventListener('pointerout', event => {
+    if (hovering && !hovering.contains(event.relatedTarget)) stopHover();
+  });
+  for (const [target,type] of [[scrollingGallery,'scroll'],[document,'visibilitychange'],[window,'blur'],[window,'pointerdown'],[window,'dragstart']]) {
+    target.addEventListener(type, () => stopHover(), {capture:true,passive:true});
+  }
+
+  const dialog = node('dialog','desktop-settings');
+  const head = node('header','dialog-head');
+  head.append(node('h2','','桌面快捷键与预览'),makeButton('完成',null,'outline-button',() => dialog.close()));
+  const body = node('div','desktop-settings-body');
+  const hover = node('input');
+  hover.type = 'checkbox';
+  hover.checked = hoverEnabled;
+  hover.onchange = () => { hoverEnabled = hover.checked; stopHover(); save(); };
+  const label = node('label','','悬停时静音播放视频、实况和动图');
+  label.prepend(hover);
+  const hint = node('p','','点击快捷键后按下新组合。可用 Ctrl 或 Ctrl + Shift 搭配字母、数字、Enter、Tab。');
+  const status = node('p');
+  status.setAttribute('role','status');
+  const grid = node('div','desktop-keys');
+  const keys = new Map();
+  function updateBindings() {
+    for (const [id,button] of keys) button.textContent = shortcuts[id];
+    newButton.querySelector('kbd').textContent = shortcuts.newTab;
+    previewButton.querySelector('kbd').textContent = shortcuts.preview;
+  }
+  for (const [id,[text]] of Object.entries(commands)) {
+    const button = makeButton('',null,'outline-button',() => { status.textContent = '请按下「' + text + '」的新快捷键。'; });
+    button.setAttribute('aria-label',text);
+    button.onkeydown = event => {
+      if (event.key === 'Escape' || (!event.ctrlKey && event.key === 'Tab')) return;
+      event.preventDefault();
+      if (['Control','Shift','Alt','Meta'].includes(event.key)) return;
+      const value = combo(event);
+      const conflict = Object.keys(commands).find(other => other !== id && shortcuts[other] === value);
+      if (!validKey(value)) status.textContent = '该组合不可用或已保留，请换一个。';
+      else if (conflict) status.textContent = '该组合已用于「' + commands[conflict][0] + '」。';
+      else {
+        shortcuts[id] = value;
+        updateBindings();
+        save();
+        status.textContent = text + '已改为 ' + value;
+      }
+    };
+    keys.set(id,button);
+    grid.append(node('span','',text),button);
+  }
+  const resetKeys = makeButton('恢复默认快捷键',null,'outline-button',() => {
+    Object.assign(shortcuts,defaults);
+    updateBindings();
+    save();
+    status.textContent = '已恢复默认快捷键。';
+  });
+  updateBindings();
+  body.append(label,hint,grid,status,resetKeys);
+  dialog.append(head,body);
+  dialog.setAttribute('aria-label','桌面快捷键与预览');
+  document.body.append(dialog);
+  byId('desktop-settings').onclick = () => { status.textContent = ''; dialog.showModal(); };
+  return { rename, reset, newTab, shortcut, openPreview, follow, stopHover };
+};

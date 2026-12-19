@@ -179,7 +179,7 @@ async function thumbnailFrame(ffmpeg, file, signal, edge, heif, stdin = 'ignore'
   return bytes;
 }
 
-async function sampleVideoFrame(ffmpeg, input, signal, seconds, detectBlack, stdin = 'ignore', edge = 640) {
+async function sampleVideoFrame(ffmpeg, input, signal, seconds, detectBlack, stdin = 'ignore', edge = 640, png = false) {
   const seek = seconds > 0 ? ['-ss', seconds.toFixed(6)] : [];
   const scale = `scale=${edge}:${edge}:force_original_aspect_ratio=decrease:force_divisible_by=2`;
   // The bundled LGPL build includes blackdetect, but excludes blackframe.
@@ -206,9 +206,9 @@ async function sampleVideoFrame(ffmpeg, input, signal, seconds, detectBlack, std
   // whether to seek, and the first JPEG remains available as a fallback.
   const bytes = await boundedToolOutput(ffmpeg, ['-hide_banner', '-loglevel', detectBlack ? 'info' : 'error', '-nostats', '-nostdin',
     '-protocol_whitelist', stdin === 'ignore' ? 'file' : 'fd', '-format_whitelist', videoThumbnailDemuxers,
-    ...toolInputLimits, '-filter_threads', '1', ...seek, '-t', '2', '-i', input, '-map', '0:V:0', '-an', '-vf', filter,
-    '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', '-threads', '1', 'pipe:1'], signal, thumbnailBytes, stdin, readFrameInfo);
-  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new Error('视频封面格式无效。');
+    ...toolInputLimits, '-filter_threads', '1', ...seek, '-t', '2', '-i', input, '-map', '0:V:0', '-an', '-vf', png ? filter + ',format=rgb24' : filter,
+    '-frames:v', '1', '-f', 'image2pipe', '-c:v', png ? 'png' : 'mjpeg', '-threads', '1', 'pipe:1'], signal, thumbnailBytes, stdin, readFrameInfo);
+  if (png ? bytes[0] !== 137 : (bytes[0] !== 0xff || bytes[1] !== 0xd8)) throw new Error('视频封面格式无效。');
   return { bytes, black, inputDuration };
 }
 
@@ -251,13 +251,13 @@ async function choosePosterFrame(ffmpeg, duration, signal, withInput) {
   return { bytes: first.bytes, cacheable: false };
 }
 
-async function videoPoster(ffmpeg, original, shutdown, seekTime) {
+async function videoPoster(ffmpeg, original, shutdown, seekTime, indexFrame = false) {
   const { library, asset, file, candidates } = original;
   const signal = AbortSignal.any([shutdown, AbortSignal.timeout(18_000)]);
   const decodeFrame = seekTime === undefined
     ? withInput => choosePosterFrame(ffmpeg, asset.duration, signal, withInput)
     : async withInput => ({
-      bytes: (await withInput((input, fd) => sampleVideoFrame(ffmpeg, input, signal, seekTime, false, fd, 240))).bytes,
+      bytes: (await withInput((input, fd) => sampleVideoFrame(ffmpeg, input, signal, seekTime, false, fd, indexFrame ? 640 : 240, indexFrame))).bytes,
       cacheable: true,
     });
   if (await toolInputProtocol(ffmpeg) === 'fd') {
@@ -947,4 +947,4 @@ function mediaHandler(service) {
   return serve;
 }
 
-module.exports = { findFfmpeg, openAsset, exportAsset, canGenerateThumbnail, canShareThumbnail, mediaHandler };
+module.exports = { videoPoster, findFfmpeg, openAsset, exportAsset, canGenerateThumbnail, canShareThumbnail, mediaHandler };

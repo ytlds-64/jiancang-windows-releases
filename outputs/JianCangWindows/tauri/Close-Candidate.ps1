@@ -24,6 +24,7 @@ $applications = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ord
 $legacyApplications = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $sidecars = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $requested = [Collections.Generic.HashSet[string]]::new()
+$relayAttempts = @{}
 
 function Get-Attributes([string]$Path) {
     try { return [IO.File]::GetAttributes($Path) }
@@ -186,9 +187,13 @@ function Test-RunningCandidates([string]$Name, $Paths, [bool]$CloseWindow) {
                 if ($Name -eq 'jiancang-tauri' -and $runningVersion -ge [version]'0.36.38') {
                     # A tray-hidden app has no accessible MainWindowHandle.
                     # The matching executable forwards this explicit installer request to its live instance.
-                    [void]$requested.Add($start)
-                    $relay = Start-Process -FilePath $module.FileName -ArgumentList '--jiancang-installation-exit' -PassThru
+                    # A transient launch failure must not suppress the next scan's exit request.
+                    # Never send a second relay once Windows accepted the first one.
+                    if ($relayAttempts[$start] -ge 3) { continue }
+                    $relayAttempts[$start] = 1 + [int]($relayAttempts[$start])
+                    $relay = Start-Process -FilePath $module.FileName -ArgumentList '--jiancang-installation-exit' -PassThru -ErrorAction Stop
                     try {
+                        [void]$requested.Add($start)
                         # The relay uses the same executable. If the main window is busy,
                         # the next process scan must not spawn another relay for this one.
                         [void]$requested.Add("$($relay.Id):$($relay.StartTime.ToUniversalTime().Ticks)")

@@ -191,14 +191,23 @@ class CloudService {
       if (!library) return row;
       let count = 0;
       let originals = 0;
+      const health = { links:0, cloud:0, missing:0, mismatch:0, unchecked:0, reconnected:0 };
       let bytes = 0;
       for (const asset of library.assets) {
         if (asset.trashed) continue;
         count++;
-        if (asset.available) originals++;
+        if (asset.kind === 'link') health.links++;
+        else {
+          if (asset.available) originals++;
+          if (asset.originalHealth === 'cloud') health.cloud++;
+          else if (asset.originalHealth === 'mismatch') health.mismatch++;
+          else if (!asset.available || ['unreadable','missing'].includes(asset.originalHealth)) health.missing++;
+          else if (asset.originalHealth === 'reconnected') health.reconnected++;
+          else if (asset.originalHealth === 'unchecked' || asset.originalHealth === 'oversized') health.unchecked++;
+        }
         if (Number.isSafeInteger(asset.byteCount) && asset.byteCount > 0) bytes += asset.byteCount;
       }
-      return { ...row, count, originals, bytes };
+      return { ...row, count, originals, bytes, health };
     });
     return { ok: true, cache: cache ?? null, libraries };
   }

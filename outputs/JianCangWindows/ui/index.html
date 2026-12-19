@@ -57,6 +57,7 @@
     <script src="./smart-curation.js" defer></script>
     <script src="./visual-tools.js" defer></script>
     <script src="./duplicate-review.js" defer></script>
+    <script src="./tag-memory.js" defer></script>
     <script src="./tag-cleanup.js" defer></script>
     <script src="./tag-manager.js" defer></script>
     <script src="./folder-inbox.js" defer></script>
@@ -87,6 +88,8 @@
     <script src="./a2.js" defer></script>
     <script src="./asset-context-menu.js" defer></script>
     <script src="./handoff.js" defer></script>
+    <link rel="stylesheet" href="./desktop-workspace.css">
+    <script src="./desktop-workspace.js" defer></script>
     <script src="./renderer.js" defer></script>
   </head>
   <body>
@@ -206,6 +209,7 @@
 
       <div id="sidebar-resize" class="sidebar-resize" role="separator" aria-label="调整素材导航宽度" aria-orientation="vertical" aria-controls="library-sidebar" tabindex="0"></div>
       <main class="browser" id="browser" aria-labelledby="gallery-title">
+        <nav id="workspace-tabs" aria-label="浏览标签页" hidden></nav>
         <header class="gallery-toolbar">
           <div class="gallery-location">
             <button type="button" class="icon-button a2-show-left" title="显示素材库" aria-label="显示素材库" data-icon="leftRail"></button><div class="gallery-history" role="group" aria-label="浏览历史">
@@ -481,6 +485,9 @@
         </div>
       </section>
       <dl class="local-intake-body shortcut-list" aria-label="键盘快捷键">
+        <dt>桌面操作</dt><dd><button type="button" class="outline-button" id="desktop-settings">自定义快捷键与悬停预览</button></dd>
+        <dt>在新标签页打开集合</dt><dd>Ctrl + 单击或鼠标中键</dd>
+        <dt>拖入与拖出</dt><dd>文件可拖到图库或集合。拖动卡片到外部应用可复制文件，多选时按住 Alt 只拖出当前一份。</dd>
         <dt>搜索素材</dt><dd><kbd>Ctrl</kbd> + <kbd>F</kbd> / <kbd>/</kbd></dd>
         <dt>查找集合</dt><dd><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></dd>
         <dt>浏览后退或前进</dt><dd><kbd>Alt</kbd> + <kbd>←</kbd> / <kbd>→</kbd></dd>
@@ -602,6 +609,8 @@
         </button>
       </div>
       <div class="app-menu-group" role="group" aria-label="显示">
+        <button type="button" id="desktop-new-tab" class="app-menu-command"><span data-icon="plus"></span><span>新建标签页</span><kbd></kbd></button>
+        <button type="button" id="desktop-open-preview" class="app-menu-command"><span data-icon="display"></span><span>独立预览</span><kbd></kbd></button>
         <button type="button" id="browse-handoff" class="app-menu-command" aria-haspopup="dialog"><span data-icon="history" aria-hidden="true"></span><span>跨端接续</span></button>
         <button type="button" class="app-menu-command" data-app-command="picking-shortlists-button"><span data-icon="multiselect"></span><span>选片清单</span></button>
         <button type="button" class="app-menu-command" data-app-command="curation-button" aria-haspopup="dialog" aria-controls="curation-dialog"><span data-icon="sparkle" aria-hidden="true"></span><span>智能整理</span></button>
@@ -701,6 +710,7 @@
     <div id="collection-menu" class="collection-menu" popover="auto" role="menu" aria-labelledby="collection-menu-title">
       <p id="collection-menu-title"></p>
       <button id="collection-menu-open" type="button" role="menuitem">查看此集合</button>
+      <button id="collection-menu-tab" type="button" role="menuitem">在新标签页打开</button>
       <button id="collection-menu-pin" type="button" role="menuitem">加入常用</button>
       <button id="collection-menu-add-selection" type="button" role="menuitem" hidden>将所选素材加入此集合</button>
       <button id="collection-menu-toggle" type="button" role="menuitem" hidden></button>
