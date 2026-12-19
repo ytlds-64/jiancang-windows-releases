@@ -349,13 +349,14 @@
       const terms = signals.get(asset.id);
       const observed = new Set(terms);
       const ranked = new Map(), labels = new Map();
-      const add = (id, score, reason) => {
+      const add = (id, score, reason, signal) => {
         const folder = folders.get(id);
         if (!folder || rejected.get(asset.id)?.has(id) || !eligible(custom.get(id), observed)) return;
-        if (!ranked.has(id)) ranked.set(id, { collection: folder, score: 0, reasons: new Set() });
+        if (!ranked.has(id)) ranked.set(id, { collection: folder, score: 0, reasons: new Set(), signals: new Set() });
         const item = ranked.get(id);
         item.score += score;
         if (reason) item.reasons.add(reason);
+        if (signal) item.signals.add(signal);
       };
       const known = new Set(words(asset.tags || []));
       const label = (name, score, source, count) => {
@@ -368,15 +369,15 @@
       if (!tagsOnly) {
         const matches = new Set();
         for (const term of terms) for (const id of byTerm.get(term)?.keys() || []) matches.add(id);
-        for (const id of matches) add(id, 25, '符合集合规则「' + custom.get(id).required.join('、') + '」');
+        for (const id of matches) add(id, 25, '符合集合规则「' + custom.get(id).required.join('、') + '」', 'rule');
       }
       if (rule && !tagsOnly) add(rule.collection.id, 6, (rule.evidenceSource === 'tags' ? '标签' : '名称或备注') +
         '匹配「' + rule.evidence.join('、') + '」');
       for (const term of terms) {
         if (!tagsOnly && (mode !== 'ai' || visual)) {
-          for (const [id, weight] of paths.get(term) || []) add(id, weight, '路径含「' + term + '」');
+          for (const [id, weight] of paths.get(term) || []) add(id, weight, '路径含「' + term + '」', 'path');
           for (const [id, n] of examples.get(term) || []) add(id, 2 + 5 * n / (samples.get(id) + 1),
-            '集合内 ' + n + ' 项标有「' + term + '」');
+            '集合内 ' + n + ' 项标有「' + term + '」', 'sample:' + term);
           for (const [id, weight] of preferred.get(term) || []) add(id, Math.min(16, weight), '参考已采纳的选择');
           for (const [id, weight] of disliked.get(term) || []) add(id, Math.max(-18, weight), '已按反馈降低排序');
         }
@@ -418,6 +419,49 @@
       compareText(b.asset.importedAt || '', a.asset.importedAt || '') || compareText(a.asset.id, b.asset.id));
   }
   const termsForStyle = new Set(Object.values(facets).flat().map(tagKey));
+
+  // Review the evidence for a proposal. Do not treat the ranking score
+  // (which can include user feedback) as a model confidence percentage.
+  function reviewGroup(row, tagsOnly) {
+    if (row.visual?.inherited) return 'post';
+    if (tagsOnly) {
+      return row.suggestions.some(t => t.count >= 2 && 2 * t.count >= row.samples) ? 'supported' : 'check';
+    }
+    if (row.candidates) {
+      const [top, runner] = row.candidates;
+      return top?.signals?.size >= 2 && top.score !== runner?.score ? 'supported' : 'check';
+    }
+    return row.samples > 0 && new Set(row.evidence.map(tagKey)).size >= 2 ? 'supported' : 'check';
+  }
+
+  function reviewQuery(query) {
+    const normalize = text => (text || '').normalize('NFKC').toLowerCase();
+    const words = normalize(query).split(/[\s,、]+/u).filter(Boolean);
+    return (row, path) => {
+      if (!words.length) return true;
+      const fields = [row.asset.name, path, row.reason, ...(row.asset.tags || []), ...row.evidence,
+        ...row.suggestions.map(tag => tag.name)].map(normalize);
+      return words.every(word => fields.some(value => value.includes(word)));
+    };
+  }
+
+  function selectMatching(selected, matches, action, limit) {
+    const ids = new Set(matches.map(row => row.asset.id));
+    if (action === 'select') {
+      let size = selected.size;
+      for (const id of ids) if (!selected.has(id) && ++size > limit) return false;
+      for (const id of ids) if (!selected.has(id)) selected.set(id, new Set());
+    } else if (action === 'remove') {
+      for (const id of ids) selected.delete(id);
+    } else if (action === 'keep') {
+      for (const id of selected.keys()) if (!ids.has(id)) selected.delete(id);
+    } else if (action === 'tags') {
+      for (const { asset, suggestions } of matches) {
+        if (suggestions.length) selected.get(asset.id)?.add(suggestions[0].name);
+      }
+    }
+    return true;
+  }
 
   // Compile once per submitted description, never once per thumbnail. The
   // caller passes only the current image's revision-checked local evidence.
@@ -527,7 +571,7 @@
     return false;
   }
 
-  const api = { facets, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
+  const api = { facets, reviewGroup, reviewQuery, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.jianCangCuration = api;
 })();

@@ -252,7 +252,7 @@
   font-weight: 600;
 }
 .curation-controls p { grid-column: 1 / -1; margin: 0; color: var(--muted); }
-.curation-filters { display: grid; grid-template-columns: minmax(0, 1fr) 38%; grid-column: 1 / -1; }
+.curation-filters { display: grid; grid-template-columns: minmax(0, 1fr) 30% minmax(110px, 18%); grid-column: 1 / -1; }
 .curation-controls select { min-width: 0; text-overflow: ellipsis; }
 #curation-library {
   color: var(--ink);
@@ -264,6 +264,15 @@
 }
 .curation-bar, .curation-paging, .curation-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .curation-bar { padding: 8px var(--dialog-pad); border-bottom: 1px solid var(--dialog-rule); }
+#curation-range-actions {
+  width: 106px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--dialog-rule);
+  border-radius: 8px; color: var(--active-ink); background-color: var(--dialog-field); font: inherit;
+}
+#curation-selection-summary { font-variant-numeric: tabular-nums; line-height: 1.45; }
+@media (max-width: 550px) {
+  .curation-filters { grid-template-columns: minmax(0, 1fr) 110px; }
+  .curation-filters input { grid-column: 1 / -1; }
+}
 .curation-bar strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .curation-bar .tool-button:not(:disabled), .curation-feedback { color: var(--active-ink); }
 .curation-paging { margin-left: auto; gap: 2px; font-variant-numeric: tabular-nums; color: var(--muted); }

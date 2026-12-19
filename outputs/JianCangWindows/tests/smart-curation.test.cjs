@@ -233,3 +233,35 @@ test('local search combines lighting, scene, subject and orientation, ignores ne
   assert.equal(smart.localMatcher('Find a backlit indoor portrait')({ tags: ['室内', '人像', '逆光'] }), true);
   assert.equal(smart.localMatcher('排除人像')({ tags: ['海报'] }), false);
 });
+
+test('review separates inferred, tied and corroborated suggestions without treating rank as confidence', () => {
+  const subject = file('a:target', ['人像', '逆光'], [], { kind: 'image', name: '窗前' });
+  const example = file('a:known', ['人像', '逆光', '高调'], ['a:one']);
+  const config = { library: 'a', assets: [subject, example], collections: [{ id: 'a:one', name: '写真' }],
+    canFile: writable, pathFor: c => c.name };
+  const [row] = smart.assisted(config);
+  assert.equal(smart.reviewGroup(row, false), 'supported');
+  assert.equal(smart.reviewGroup({ ...row, visual: { inherited: true } }, false), 'post');
+  assert.equal(smart.reviewGroup({ ...row, candidates: [...row.candidates, row.candidates[0]] }, false), 'check');
+  assert.equal(smart.reviewGroup({ evidence: ['暖色', '暖调'], samples: 20 }, false), 'check');
+  assert.equal(smart.reviewGroup({ suggestions: [{ count: 2 }], samples: 4 }, true), 'supported');
+  assert.equal(smart.reviewGroup({ suggestions: [{ count: 2 }], samples: 5 }, true), 'check');
+  assert.ok(smart.reviewQuery('窗前 写真、逆光')(row, '人像 / 写真'));
+  assert.ok(!smart.reviewQuery('窗前 写真、海滩')(row, '人像 / 写真'));
+});
+
+test('bulk selection is limited atomically and never drops tags or edits outside the filter', () => {
+  const rows = Array.from({ length: 23 }, (_, i) => ({ asset: { id: i }, suggestions: [{ name: '人像' }] }));
+  const selected = new Map([[0, new Set(['用户标签'])], [100, new Set(['隐藏项'])]]);
+  assert.equal(smart.selectMatching(selected, rows, 'select', 23), false);
+  assert.equal(selected.size, 2);
+  assert.equal(smart.selectMatching(selected, rows, 'select', 24), true);
+  assert.equal(selected.size, 24);
+  smart.selectMatching(selected, rows, 'tags', 24);
+  assert.deepEqual([...selected.get(0)], ['用户标签', '人像']);
+  assert.deepEqual([...selected.get(100)], ['隐藏项']);
+  smart.selectMatching(selected, rows.slice(20), 'remove', 24);
+  assert.equal(selected.size, 21);
+  smart.selectMatching(selected, rows.slice(0, 2), 'keep', 24);
+  assert.deepEqual([...selected.keys()], [0, 1]);
+});

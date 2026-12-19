@@ -130,9 +130,13 @@
     const origins = element('p');
     const filters = element('div', { class: 'curation-filters intake-field' });
     const search = element('input', { type: 'search', 'aria-label': '查找建议', maxlength: '128',
-      autocomplete: 'off', placeholder: '查找名称、匹配词或建议标签' });
+      autocomplete: 'off', placeholder: '名称、标签或集合，空格组合搜索' });
     const folder = element('select', { 'aria-label': '按集合筛选' });
-    filters.append(search, folder);
+    const review = element('select', { id: 'curation-review', 'aria-label': '审阅范围' });
+    review.append(new Option('全部', ''), new Option('待核对', 'check'), new Option('多重依据', 'supported'),
+      new Option('同帖参考', 'post'));
+    review.title = '多重依据表示集合有多个匹配依据，或标签覆盖至少一半已标注素材且至少有两份样本支持。同帖参考请单独核对。';
+    filters.append(search, folder, review);
     controls.append(modes, library, origins, filters);
 
     const bar = element('div', { class: 'curation-bar' });
@@ -150,12 +154,19 @@
     const counter = element('span');
     const paging = element('div', { class: 'curation-paging' });
     paging.append(counter, previous, next);
-    bar.append(previewLabel, selectPage, popular, paging);
+    const range = element('select', { id: 'curation-range-actions', 'aria-label': '跨页操作' });
+    const rangeLabel = new Option('跨页操作', '');
+    const addAll = new Option('全选筛选结果', 'select');
+    const removeAll = new Option('取消选择筛选结果', 'remove');
+    const keep = new Option('仅保留筛选内的选择', 'keep');
+    const tagAll = new Option('为筛选内已选项勾选首个标签', 'tags');
+    range.append(rangeLabel, addAll, removeAll, keep, tagAll);
+    bar.append(previewLabel, selectPage, popular, range, paging);
 
     const list = element('div', { class: 'curation-list', 'aria-label': '整理建议', role: 'list' });
     const footer = element('footer', { class: 'curation-footer' });
     const feedback = element('div', { role: 'status', class: 'curation-feedback' });
-    const total = element('span');
+    const total = element('span', { id: 'curation-selection-summary', 'aria-live': 'polite' });
     const reset = button('清空选择', 'tool-button');
     const back = button('返回修改');
     const undo = button('撤销上次整理');
@@ -202,6 +213,7 @@
     }
 
     const pageSize = 20, batchLimit = 500;
+    let matchingIDs = new Set();
     const selected = new Map(), manual = new Map(), customTags = new Map(), features = new Map();
     const updateRows = [], folderNames = new Map(), targets = new Map(), lastBatch = new Map();
     let tagsOnly = false, busy = false, page = 0;
@@ -310,7 +322,7 @@
       customTags.clear();
       preview = null;
       page = 0;
-      search.value = folder.value = topics.value = '';
+      search.value = folder.value = topics.value = review.value = '';
       filing.setAttribute('aria-pressed', String(!tagsOnly));
       completion.setAttribute('aria-pressed', String(tagsOnly));
       assets = getAllAssets().filter(asset => asset.sourceLibraryId === library.value);
@@ -376,12 +388,13 @@
     }
 
     function filterRows(keepPage = false) {
-      const query = normalize(search.value);
-      matches = rows.filter(({ asset, collection, candidates, evidence, suggestions, reason }) =>
-        (!folder.value || collection?.id === folder.value) &&
-        (!topics.value || candidates?.some(c => c.collection.id === topics.value)) && (!query ||
-          [asset.name, reason, folderNames.get(collection?.id), ...evidence, ...suggestions.map(tag => tag.name)]
-            .some(value => normalize(value).includes(query))));
+      const accepts = smart.reviewQuery(search.value);
+      matches = rows.filter(row =>
+        (!review.value || smart.reviewGroup(row, tagsOnly) === review.value) &&
+        (!folder.value || row.collection?.id === folder.value) &&
+        (!topics.value || row.candidates?.some(c => c.collection.id === topics.value)) &&
+        accepts(row, folderNames.get(row.collection?.id)));
+      matchingIDs = new Set(matches.map(row => row.asset.id));
       page = keepPage === true ? Math.max(0, Math.min(page, Math.ceil(matches.length / pageSize) - 1)) : 0;
       render();
     }
@@ -406,6 +419,14 @@
         (newCount ? ' · 新建 ' + newCount + ' 个集合' : '') :
         '已选 ' + selected.size + ' 项' + (limitExceeded ? ' · 每次最多 ' + batchLimit + ' 项' :
           missing ? ' · 还有 ' + missing + ' 项待' + (tagsOnly ? '勾选标签' : '选择集合或标签') : '');
+      let outside = 0;
+      for (const id of selected.keys()) if (!matchingIDs.has(id)) outside++;
+      if (outside) total.textContent += ' · 含筛选外 ' + outside + ' 项';
+      addAll.text = '全选筛选结果（' + matches.length + ' 项）';
+      addAll.disabled = !matches.length || matches.length === selected.size - outside;
+      removeAll.disabled = tagAll.disabled = selected.size === outside;
+      keep.disabled = !outside;
+      range.disabled = !matches.length && !outside;
       apply.disabled = !selected.size || !!missing || limitExceeded;
       reset.hidden = !selected.size || !!preview;
       undo.hidden = !!preview || !library.value || !canUndoCuration?.(library.value);
@@ -477,7 +498,8 @@
           if (!selected.has(asset.id)) selected.set(asset.id, new Set());
           check.checked = true;
           showReason();
-          updateSelection();
+          if (folder.value || search.value) filterRows(true);
+          else updateSelection();
         });
         detail.append(select);
       }
@@ -688,7 +710,7 @@
     topics.onchange = () => { folder.value = ''; filterRows(); };
     useTheme.onclick = () => {
       const target = targets.get(topics.value);
-      if (!target?.create) return;
+      if (!target?.create || !bulk(matches, 'select')) return;
       for (const row of matches) {
         manual.set(row.asset.id, target);
         row.collection = target;
@@ -711,7 +733,7 @@
       previous.disabled = !page;
       next.disabled = page + 1 >= pages;
       previous.hidden = next.hidden = pages === 1;
-      controls.hidden = selectPage.hidden = popular.hidden = !!preview;
+      controls.hidden = selectPage.hidden = popular.hidden = range.hidden = !!preview;
       previewLabel.hidden = !preview;
       previewLabel.textContent = preview ? '变更预览 · ' + library.selectedOptions[0].text : '';
       back.hidden = !preview;
@@ -720,7 +742,7 @@
       list.replaceChildren(...visible.map(suggestionRow));
       if (!visible.length) {
         const message = !library.value ? '暂无可整理的素材，请先打开可写的本地库或同步库。' :
-          rows.length ? '没有匹配的建议，请调整搜索词或集合。' : tagsOnly ?
+          rows.length ? '没有匹配的建议，请调整审阅范围、搜索词或集合。' : tagsOnly ?
           '暂无可补全的标签。常用标签需至少出现两次，且覆盖集合中一半以上的已标注素材。' :
           '暂无明确的集合建议。给集合内的素材添加标签后，系统会据此推荐未分类素材。';
         list.append(element('p', { class: 'curation-empty' }, message));
@@ -765,6 +787,17 @@
     library.addEventListener('change', () => { features.clear(); feedback.textContent = ''; refresh(); });
     search.addEventListener('input', filterRows);
     folder.addEventListener('change', filterRows);
+    review.addEventListener('change', filterRows);
+    function bulk(rows, action) {
+      const ok = smart.selectMatching(selected, rows, action, batchLimit);
+      feedback.textContent = ok ? '' : '每次最多整理 ' + batchLimit + ' 项，请缩小筛选范围或按页选择。';
+      updatePageSelection();
+      return ok;
+    }
+    range.addEventListener('change', () => {
+      if (!preview && !busy && range.value) bulk(matches, range.value);
+      range.value = '';
+    });
     previous.addEventListener('click', () => { page--; render(); });
     next.addEventListener('click', () => { page++; render(); });
     // Keep the existing thumbnail elements and scroll position during bulk edits.
@@ -772,19 +805,8 @@
       for (const update of updateRows) update();
       updateSelection();
     }
-    all.addEventListener('change', () => {
-      for (const { asset } of visible) {
-        if (!all.checked) selected.delete(asset.id);
-        else if (!selected.has(asset.id)) selected.set(asset.id, new Set());
-      }
-      updatePageSelection();
-    });
-    popular.addEventListener('click', () => {
-      for (const { asset, suggestions } of visible) {
-        if (suggestions.length) selected.get(asset.id)?.add(suggestions[0].name);
-      }
-      updatePageSelection();
-    });
+    all.addEventListener('change', () => bulk(visible, all.checked ? 'select' : 'remove'));
+    popular.addEventListener('click', () => bulk(visible, 'tags'));
     reset.addEventListener('click', () => { selected.clear(); updatePageSelection(); });
     apply.addEventListener('click', () => {
       if (preview) return void commit(false);
@@ -808,7 +830,7 @@
     dialog.addEventListener('cancel', event => { if (busy) { event.preventDefault(); cancelAnalysis(); } });
     dialog.addEventListener('close', () => {
       if (dialog.open) return;
-      rows = []; matches = []; visible = []; preview = null;
+      rows = []; matches = []; matchingIDs.clear(); visible = []; preview = null;
       features.clear(); manual.clear(); customTags.clear(); targets.clear();
       assets = []; folders = []; history = []; profileKey = '';
       updateRows.length = 0;
