@@ -140,6 +140,14 @@ stackOption.addEventListener('change', () => {
   renderGallery({ animateStacks: true, preserveViewport: true });
 });
 function changeStack(id, type) {
+  if (type === 'stack-gaps') {
+    const gaps = photoStacks.menuStatus(id)?.gaps;
+    if (gaps?.length) {
+      void navigator.clipboard.writeText('当前范围未见序号 ' + gaps.join('、'))
+        .then(() => showToast('已复制本组缺号清单。'), () => showToast('无法复制，请检查剪贴板权限。'));
+    }
+    return;
+  }
   if (type === 'stack-select') {
     const ids = photoStacks.selectGroup(id);
     if (ids.length > 1) {
@@ -1602,6 +1610,8 @@ function openCloudOriginals(assets) {
 function openSyncPanel(id) {
   if (!state.libraries.some(entry => entry.id === id && entry.kind === 'jiancang')) return;
   syncPanelId = id;
+  byId('sync-health-filter').value = 'issues';
+  byId('sync-health-search').value = '';
   syncAffectedLimit = 40;
   syncBackfillJob = undefined;
   syncPanelError = null;
@@ -1610,41 +1620,15 @@ function openSyncPanel(id) {
   void refreshSyncBackfill('status');
 }
 
-const originalHealthLabels = {
-  cloud: '云端占位', missing: '原件路径缺失', mismatch: '原件内容不符',
-  unreadable: '本机暂不可读', unchecked: '待校验', oversized: '超过单次校验上限',
-  reconnected: '已在本机自动重连',
-};
-const healthSummaries = new WeakMap();
+const syncHealthSummary = window.syncHealthTools.summarize;
 let syncHealthChecking = null;
-
-function syncHealthSummary(library) {
-  if (library && healthSummaries.has(library)) return healthSummaries.get(library);
-  const issues = [], reconnected = [], previews = [];
-  const report = { total: 0, matched: 0, unverified: 0, disconnected: 0, cloud: 0, oversized: 0 };
-  for (const asset of library?.assets ?? []) {
-    if (asset.trashed || asset.kind === 'link') continue;
-    report.total++;
-    const status = asset.originalHealth;
-    if (status === 'reconnected' || status === 'verified') report.matched++;
-    else if (status === 'cloud') report.cloud++;
-    else if (status === 'oversized') report.oversized++;
-    else if (status === 'mismatch' || status === 'unreadable' || !asset.available) report.disconnected++;
-    else report.unverified++;
-    if (!asset.available || ['cloud', 'mismatch', 'unreadable', 'oversized', 'unchecked'].includes(status)) issues.push(asset);
-    else if (status === 'reconnected') reconnected.push(asset);
-    else if (['image','video'].includes(asset.kind) && asset.syncPreview !== 'present') previews.push(asset);
-  }
-  report.reconnected = reconnected.length;
-  report.affected = [...issues, ...reconnected, ...previews];
-  if (library) healthSummaries.set(library, report);
-  return report;
+function healthMatches(report) {
+  return window.syncHealthTools.filter(report, byId('sync-health-filter').value, byId('sync-health-search').value);
 }
 
 function renderSyncDiagnostics(entry, library) {
-  const canPreviewShared = asset => asset.kind === 'image' || asset.kind === 'video';
   const report = syncHealthSummary(library);
-  const { affected } = report;
+  const affected = healthMatches(report);
   const health = byId('sync-health');
   health.hidden = !window.jiancangTauriPlatform?.checkSyncOriginals || entry.format !== 6 || !library;
   if (!health.hidden) {
@@ -1660,7 +1644,7 @@ function renderSyncDiagnostics(entry, library) {
     check.disabled = syncPanelBusy || !!syncHealthChecking || !report.total;
     health.setAttribute('aria-busy', String(running));
     byId('sync-health-summary').textContent = running ? '正在后台核对原件，可以关闭此窗口。' : labels.join(' · ');
-    byId('sync-health-note').textContent = '只校验本机文件，内容一致才重连，不改动云端原件。单个文件上限 1 GiB，可分批检查。';
+    byId('sync-health-note').textContent = `将检查全库 ${report.total} 份原件，当前有 ${report.disconnected} 份异常。仅重连内容一致的本机文件，不改写云端原件。单个文件上限 1 GiB。`;
   }
   const devices = library?.syncRead?.devices ?? [];
   const platformNames = { windows: 'Windows', mac: 'Mac', iphone: 'iPhone', ipad: 'iPad' };
@@ -1670,13 +1654,17 @@ function renderSyncDiagnostics(entry, library) {
       `设备 ${deviceId.slice(0, 8)}`;
     return node('li', '', `${name} · ${counts.format(count)} 条 · 最新记录 ${counts.format(counter)}`);
   }));
-  byId('sync-write-affected').hidden = !affected.length || entry.format !== 6;
-  byId('sync-write-affected-count').textContent = `原件与预览明细（${counts.format(affected.length)}）`;
-  byId('sync-write-affected-list').replaceChildren(...affected.slice(0, syncAffectedLimit).map(asset => {
+  byId('sync-write-affected').hidden = !report.total || entry.format !== 6;
+  byId('sync-write-affected-count').textContent = `原件与预览明细（${counts.format(affected.length)} / ${counts.format(report.total)}）`;
+  const issues = affected.reduce((n, r) => n + Number(r.problem), 0);
+  byId('sync-health-copy').disabled = !issues || syncHealthChecking === entry.id;
+  byId('sync-health-filter-note').textContent = affected.length
+    ? `当前结果含 ${issues} 份原件异常。复制包含全部匹配的异常项，隐藏路径和网址。`
+    : '没有匹配的原件。可切换状态或清除搜索。';
+  byId('sync-write-affected-list').replaceChildren(...affected.slice(0, syncAffectedLimit).map(({ asset, status, name, problem }) => {
     const row = node('li');
-    const issues = [originalHealthLabels[asset.originalHealth] || (!asset.available ? '原件暂不可用' : ''), asset.syncPreview === 'placeholder' ? '预览待接收' :
-      canPreviewShared(asset) && asset.syncPreview !== 'present' ? '未发现同步预览' : ''].filter(Boolean).join(' · ');
-    row.append(node('span', '', `${asset.name} · ${issues}`), makeButton('定位素材', null, 'outline-button', () => {
+    row.dataset.issue = String(problem);
+    row.append(node('span', '', `${name} · ${status}`), makeButton('定位素材', null, 'outline-button', () => {
       byId('sync-write-dialog').close();
       const result = locateReadingAsset(entry.id, asset.id);
       if (!result.ok) showToast(result.message);
@@ -2244,7 +2232,7 @@ async function showAssetMenu(asset, card, media, event) {
     const player = media && livePhotoPlayers.get(media);
     const live = player?.assetId === asset.id ? player : null;
     const action = await bridge.assetMenu(asset.sourceAssetId, asset.sourceLibraryId, {
-      anchor, stack: photoStacks.status(asset.id), ...(live && { liveLoop: livePhotoLoops.has(asset.id) }),
+      anchor, stack: photoStacks.menuStatus(asset.id), ...(live && { liveLoop: livePhotoLoops.has(asset.id) }),
       ...(asset.trashed && { purgeBusy: trashActionBusy() || trashWriteInProgress(asset.sourceLibraryId) }),
       ...(!asset.trashed && { stash: selectionStash.has(asset.id) ? 'remove' : 'add' }),
     });
@@ -6534,6 +6522,22 @@ byId('duplicate-review-button').addEventListener('click', () => duplicates.open(
 byId('folder-inbox-button').addEventListener('click', () => inboxTools.open());
 byId('save-smart-collection').addEventListener('click', smart.create);
 byId('suggestions-settings-button').addEventListener('click', () => suggestionTools.settings());
+function filterHealthRows() {
+  syncAffectedLimit = 40;
+  const entry = state.libraries.find(item => item.id === syncPanelId);
+  if (entry) renderSyncDiagnostics(entry, catalogEntries().find(item => item.libraryId === syncPanelId)?.library);
+}
+byId('sync-health-filter').addEventListener('change', filterHealthRows);
+byId('sync-health-search').addEventListener('input', filterHealthRows);
+byId('sync-health-copy').addEventListener('click', async () => {
+  const library = catalogEntries().find(item => item.libraryId === syncPanelId)?.library;
+  const lines = window.syncHealthTools.problems(healthMatches(syncHealthSummary(library)));
+  if (!lines.length) return;
+  try {
+    await navigator.clipboard.writeText(lines.join('\r\n'));
+    byId('sync-health-filter-note').textContent = `已复制 ${lines.length} 项原件异常。`;
+  } catch { byId('sync-health-filter-note').textContent = '无法写入剪贴板，请重试。'; }
+});
 byId('sync-health-run').addEventListener('click', async () => {
   const id = syncPanelId;
   if (syncPanelBusy || syncHealthChecking || !id) return;

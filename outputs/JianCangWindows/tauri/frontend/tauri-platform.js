@@ -413,7 +413,10 @@
       ...(options?.stack ? [
         menuItem(options.stack.expanded ? '收起这组' : '展开这组（' + options.stack.count + '）', 'stack-toggle'),
         menuItem('选中整组（' + options.stack.count + '）', 'stack-select'),
-        menuItem('设为组封面', 'stack-cover'),
+        ...(!options.stack.cover ? [menuItem('设为组封面', 'stack-cover')] : []),
+        ...(options.stack.restore ? [menuItem('恢复首图封面', 'stack-first')] : []),
+        ...(options.stack.gaps?.length ? [menuItem('复制当前范围缺号 ' + options.stack.gaps.slice(0,3).join('、') +
+          (options.stack.gaps.length > 3 ? '…' : ''), 'stack-gaps')] : []),
         menuItem('从组中取出', 'stack-detach'),
       ] : []),
       ...(available && !trashed && defaultApplicationExtensions.has(extension)

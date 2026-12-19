@@ -107,6 +107,30 @@
       const key = keys.get(id), count = groups.get(key)?.length;
       return count > 1 ? { expanded: expanded.has(key), count } : null;
     }
+    function sequence(id) {
+      const key = keys.get(id);
+      const members = groups.get(key);
+      if (!members || members.length < 2) return;
+      const post = JSON.parse(key)[1];
+      if (!post.startsWith('xhs/') && !post.startsWith('dy/')) return;
+      const numbers = new Set();
+      for (const item of members) {
+        const ordinal = item.postPosition?.key === post ? item.postPosition.index : position(item.name, post);
+        if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > 200) return;
+        numbers.add(ordinal);
+      }
+      const gaps = [];
+      for (let i = 1, end = Math.max(...numbers); i < end; i++) if (!numbers.has(i)) gaps.push(i);
+      const first = numbers.has(1) ? inPostOrder(members, post)[0].id : null;
+      return { first, gaps };
+    }
+    function menuStatus(id) {
+      const state = status(id);
+      if (!state) return null;
+      const info = sequence(id);
+      return { ...state, cover: badges.has(id), gaps: info?.gaps || [],
+        restore: !!info?.first && info.first !== id && !badges.has(info.first) };
+    }
     function selectGroup(id) {
       const key = keys.get(id);
       if (!status(id)) return [];
@@ -120,6 +144,9 @@
       else if (type === 'stack-reveal') {
         if (expanded.has(key) || badges.has(id)) return false;
         expanded.add(key);
+      } else if (type === 'stack-first') {
+        const first = sequence(id)?.first;
+        return !!first && action(first, 'stack-cover');
       } else if (type === 'stack-cover') {
         covers.set(key, id);
         syncedCovers?.pin(key, groups.get(key).find(item => item.id === id));
@@ -140,7 +167,7 @@
       save();
       return true;
     }
-    return { project, selectGroup, badges, memberCovers, status, action, group, get enabled() { return enabled; },
+    return { project, selectGroup, badges, memberCovers, status, menuStatus, action, group, get enabled() { return enabled; },
       setEnabled(value) { enabled = value; expanded.clear(); save(); } };
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = { create, postKey, position, inPostOrder };

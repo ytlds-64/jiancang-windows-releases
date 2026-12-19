@@ -1,0 +1,7 @@
+#sync-write-affected .health-filters {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 6px;
+}
+.health-filters > input { min-width: 140px; flex: 1 1 180px; }
+.health-filters > select { width: auto; min-width: 100px; }
+#sync-health-filter-note { font-size: 14px; line-height: 1.5; color: var(--muted); margin-bottom: 8px; }
+#sync-write-affected-list li[data-issue="true"] span { color: var(--active-ink); }

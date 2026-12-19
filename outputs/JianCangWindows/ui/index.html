@@ -50,6 +50,8 @@
     <script src="./background-tasks.js" defer></script>
     <script src="./natural-image-search.js" defer></script>
     <script src="./library-diagnostics.js" defer></script>
+    <script src="./sync-health.js" defer></script>
+    <link rel="stylesheet" href="./sync-health.css">
     <script src="./smart-collections.js" defer></script>
     <script src="./smart-curation.js" defer></script>
     <script src="./visual-tools.js" defer></script>
@@ -538,6 +540,19 @@
         </details>
         <details id="sync-write-affected" class="sync-write-diagnostics" hidden>
           <summary id="sync-write-affected-count">需要处理的素材</summary>
+          <div class="health-filters">
+            <select id="sync-health-filter" aria-label="按原件状态筛选">
+              <option value="issues">异常</option><option value="missing">路径缺失</option>
+              <option value="mismatch">内容不符</option><option value="unreadable">不可读</option>
+              <option value="reconnected">已修复</option><option value="cloud">云端占位</option>
+              <option value="unchecked">待校验</option><option value="oversized">已跳过</option>
+              <option value="verified">已校验</option><option value="preview">预览待处理</option>
+              <option value="all">全部</option>
+            </select>
+            <input id="sync-health-search" type="search" placeholder="搜索文件名" aria-label="搜索文件名">
+            <button id="sync-health-copy" type="button" class="outline-button">复制问题清单</button>
+          </div>
+          <p id="sync-health-filter-note" role="status"></p>
           <ul id="sync-write-affected-list" class="sync-write-affected-list"></ul>
           <button id="sync-write-affected-more" type="button" class="outline-button" hidden>显示更多</button>
         </details>
