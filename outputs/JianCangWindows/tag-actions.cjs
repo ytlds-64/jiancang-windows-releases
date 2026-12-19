@@ -62,7 +62,7 @@ function tagChangePlan(assets, { action, from, to, revision }, currentRevision) 
 
 // Validate the complete preview against the writer's latest snapshot. Produce
 // additions only, without normalizing or replacing any existing tag spelling.
-function curationPlan(entries, assetFor, collectionFor) {
+function curationPlan(entries, assetFor, collectionFor, createFolder) {
   if (!Array.isArray(entries) || !entries.length || entries.length > 500) {
     throw new Error('请一次选择 1 到 500 项整理建议。');
   }
@@ -70,20 +70,32 @@ function curationPlan(entries, assetFor, collectionFor) {
     expected.every(item => typeof item === 'string') &&
     JSON.stringify([...current].sort()) === JSON.stringify([...expected].sort());
   const seen = new Set();
+  const created = new Map();
   const updates = [];
   for (const entry of entries) {
     const { id, expected, collection, addTags = [] } = entry ?? {};
     const asset = typeof id === 'string' && assetFor(id);
     if (!asset || asset.id !== id || asset.trashed || seen.has(id) || asset.name !== expected?.name ||
         asset.note !== expected?.note || !sameList(asset.tags, expected?.tags) ||
+        (expected && Object.hasOwn(expected, 'fileVersion') && expected.fileVersion !== (asset.fileVersion ?? null)) ||
         !sameList(asset.collectionIds, expected?.collectionIds)) {
       throw new Error('素材已变化或重复，请刷新智能整理后重试。');
     }
     seen.add(id);
     let collectionId = null;
-    if (collection != null) {
+    if (collection?.create === true) {
+      const name = collection.name;
+      if (!createFolder || typeof name !== 'string' || !validTarget(name) || name.trim() !== name ||
+          collection.id != null || asset.collectionIds.length || /[\/\\]/u.test(name)) {
+        throw new Error('新集合建议无效，请重新预览。');
+      }
+      const key = tagKey(name);
+      if (!created.has(key)) created.set(key, createFolder(name.normalize('NFC')));
+      collectionId = created.get(key);
+    } else if (collection != null) {
       const target = typeof collection.id === 'string' && collectionFor(collection.id);
-      if (!target || target.id !== collection.id || target.name !== collection.name) {
+      if (!target || target.id !== collection.id || target.name !== collection.name ||
+          (Object.hasOwn(collection, 'parentId') && collection.parentId !== (target.parentId ?? null))) {
         throw new Error('目标集合已变化，请刷新智能整理后重试。');
       }
       if (!asset.collectionIds.includes(target.id)) collectionId = target.id;

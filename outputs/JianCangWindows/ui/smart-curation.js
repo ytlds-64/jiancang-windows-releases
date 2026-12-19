@@ -173,6 +173,135 @@
     return results;
   }
 
+  // Model output is deliberately independent of the catalogue. Rebuild the
+  // ranking with today's folders, tagged examples and local decisions.
+  function assisted({ library, assets, collections, canFile, pathFor, tagsOnly = false, mode = 'hybrid',
+    features = new Map(), history = [] }) {
+    const own = assets.filter(a => a.sourceLibraryId === library && !a.trashed);
+    const folders = new Map(collections.filter(c => c.id.startsWith(library + ':')).map(c => [c.id, c]));
+    const rules = mode === 'ai' ? [] : recommendations(own, [...folders.values()], canFile, Infinity, tagsOnly);
+    if (mode === 'rules') return rules;
+    const local = new Map(rules.map(row => [row.asset.id, row]));
+    const examples = new Map(), paths = new Map(), names = new Map(), samples = new Map();
+    const signals = new Map(), themes = new Map(), preferred = new Map(), disliked = new Map();
+    const tagVotes = new Map(), rejected = new Map();
+    const words = values => [...new Set(values.filter(Boolean).map(tagKey).filter(Boolean))];
+    const vote = (index, term, id, value) => {
+      const map = bucket(index, term);
+      map.set(id, (map.get(id) || 0) + value);
+    };
+    for (const c of folders.values()) {
+      for (const token of words(pathFor(c).split(/[\s/、·,，_-]+/u).concat(c.name))) {
+        bucket(paths, token).set(c.id, tagKey(c.name) === token ? 8 : 3);
+      }
+      if (!c.parentId || c.parentId === 'library:' + library) names.set(tagKey(c.name), c.id);
+    }
+    const pending = [];
+    for (const a of own) {
+      const filed = a.collectionIds.length > 0;
+      const visual = features.get(a.id);
+      const existing = words(a.tags || []);
+      if (filed && existing.length) {
+        for (const id of a.collectionIds) {
+          if (!folders.has(id)) continue;
+          bump(samples, id);
+          for (const term of existing) bump(bucket(examples, term), id);
+        }
+      }
+      if (filed !== tagsOnly || filed && existing.length || !canFile(a)) continue;
+      if (!local.has(a.id) && a.kind !== 'image' && a.extension !== 'livp') continue;
+      const source = local.get(a.id);
+      const terms = words([visual?.topic, ...(visual?.tags || []), ...(mode === 'ai' ? [] : existing),
+        ...(source?.evidence || []), ...(tagsOnly && mode !== 'ai' ? a.collectionIds.map(id => 'folder:' + id) : [])]);
+      signals.set(a.id, terms);
+      pending.push(a);
+      if (filed) continue;
+      // Use an explicit subject, not a generic style such as "自然光", as a theme.
+      const topic = visual?.topic || (mode !== 'ai' && a.tags?.[0]);
+      if (!topic || [...topic].length < 2 || [...topic].length > 32 || /[\p{Cc}\p{Cs}/\\]/u.test(topic) ||
+          /^(图片|照片|素材|未分类|其他|未知|暂无|无主题)$/u.test(topic) || termsForStyle.has(tagKey(topic))) continue;
+      const key = tagKey(topic);
+      if (!themes.has(key)) themes.set(key, { id: 'theme:' + key, create: true, name: topic.trim(), count: 0 });
+      themes.get(key).count++;
+    }
+    const resolve = target => target?.id || (target?.name && (names.get(tagKey(target.name)) || 'theme:' + tagKey(target.name)));
+    for (const event of history) {
+      if (event?.library !== library || !Array.isArray(event.terms) ||
+          ![event.terms, event.tags || [], event.rejectedTags || []].every(items =>
+            Array.isArray(items) && items.every(term => typeof term === 'string')) ||
+          ![event.accepted, event.declined].every(item => !item || typeof item.id === 'string' || typeof item.name === 'string')) continue;
+      const yes = resolve(event.accepted), no = resolve(event.declined);
+      if (no) bucket(rejected, event.id).set(no, true);
+      if (yes) rejected.get(event.id)?.delete(yes);
+      for (const term of event.terms) {
+        if (yes) vote(preferred, term, yes, no ? 10 : 4);
+        if (no) vote(disliked, term, no, -9);
+        for (const tag of event.tags || []) vote(tagVotes, term, tag, 3);
+        for (const tag of event.rejectedTags || []) vote(tagVotes, term, tag, -5);
+      }
+    }
+    const result = [];
+    for (const asset of pending) {
+      const rule = local.get(asset.id), visual = features.get(asset.id);
+      const terms = signals.get(asset.id);
+      const ranked = new Map(), labels = new Map();
+      const add = (id, score, reason) => {
+        const folder = folders.get(id);
+        if (!folder || rejected.get(asset.id)?.has(id)) return;
+        if (!ranked.has(id)) ranked.set(id, { collection: folder, score: 0, reasons: new Set() });
+        const item = ranked.get(id);
+        item.score += score;
+        if (reason) item.reasons.add(reason);
+      };
+      const known = new Set(words(asset.tags || []));
+      const label = (name, score, source, count) => {
+        const key = tagKey(name);
+        if (known.has(key)) return;
+        const previous = labels.get(key);
+        labels.set(key, { name: previous?.name || name, score: score + (previous?.score || 0),
+          source: previous?.source || source, count: previous?.count ?? count });
+      };
+      if (rule && !tagsOnly) add(rule.collection.id, 6, (rule.evidenceSource === 'tags' ? '标签' : '名称或备注') +
+        '匹配「' + rule.evidence.join('、') + '」');
+      for (const term of terms) {
+        if (!tagsOnly && (mode !== 'ai' || visual)) {
+          for (const [id, weight] of paths.get(term) || []) add(id, weight, '路径含「' + term + '」');
+          for (const [id, n] of examples.get(term) || []) add(id, 2 + 5 * n / (samples.get(id) + 1),
+            '集合内 ' + n + ' 项标有「' + term + '」');
+          for (const [id, weight] of preferred.get(term) || []) add(id, Math.min(16, weight), '参考已采纳的选择');
+          for (const [id, weight] of disliked.get(term) || []) add(id, Math.max(-18, weight), '已按反馈降低排序');
+        }
+        for (const [tag, weight] of tagVotes.get(term) || []) label(tag, weight, '历史选择');
+      }
+      const topic = visual?.topic || (mode !== 'ai' && asset.tags?.[0]);
+      const theme = topic && themes.get(tagKey(topic));
+      if (!tagsOnly && theme?.count >= 2 && !names.has(tagKey(theme.name)) && !rejected.get(asset.id)?.has(theme.id)) {
+        const delta = terms.reduce((sum, term) => sum + (preferred.get(term)?.get(theme.id) || 0) +
+          (disliked.get(term)?.get(theme.id) || 0), 0);
+        ranked.set(theme.id, { collection: theme, score: 4 + delta,
+          reasons: new Set([theme.count + ' 项共享主题「' + theme.name + '」']) });
+      }
+      const candidates = [...ranked.values()].filter(item => item.score > 0)
+        .sort((a, b) => b.score - a.score || compareText(a.collection.id, b.collection.id));
+      const collection = tagsOnly ? rule?.collection || folders.get(asset.collectionIds.find(id => folders.has(id))) :
+        candidates[0]?.collection;
+      if (tagsOnly && !collection) continue;
+      if (rule && rule.collection === collection) {
+        for (const tag of rule.suggestions) label(tag.name, 2, '常用标签', tag.count);
+      }
+      for (const tag of visual?.tags || []) label(tag, 3, 'AI');
+      const suggestions = [...labels.values()].filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 8);
+      const reason = [visual?.reason && '画面 · ' + visual.reason,
+        tagsOnly ? rule && '参考集合内 ' + rule.samples + ' 份已标注素材' :
+          [...(candidates[0]?.reasons || [])].slice(0, 3).join('，')].filter(Boolean).join('　');
+      result.push({ asset, collection, suggestions, candidates, terms, visual, reason,
+        evidence: [...terms, ...(rule?.evidence || [])], samples: rule?.samples || 0 });
+    }
+    return result.sort((a, b) => Number(local.has(b.asset.id)) - Number(local.has(a.asset.id)) ||
+      compareText(b.asset.importedAt || '', a.asset.importedAt || '') || compareText(a.asset.id, b.asset.id));
+  }
+  const termsForStyle = new Set(Object.values(facets).flat().map(tagKey));
+
   // A strict, local-only preview comparison. With at most seven differing bits one byte must match.
   function hasSimilar(imported, records) {
     const bins = new Map();
@@ -210,7 +339,7 @@
     return false;
   }
 
-  const api = { facets, normalize, matches, merges, recommendations, hasSimilar };
+  const api = { facets, normalize, matches, merges, recommendations, assisted, hasSimilar };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.jianCangCuration = api;
 })();

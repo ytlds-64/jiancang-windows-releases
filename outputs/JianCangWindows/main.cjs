@@ -2812,6 +2812,10 @@ function handleFeatureActions() {
       return { ok: true };
     });
   });
+  feature('curation:cache', (id, references) => requireSuggestions().curationCache(id, references));
+  feature('curation:analyse', (request) => requireSuggestions().analyseCuration(request));
+  feature('curation:cancel', (requestId) => requireSuggestions().cancelCuration(requestId));
+  feature('curation:clear', (id) => requireSuggestions().clearCuration(id));
   feature('suggestion:settings', () => requireSuggestions().getSettings());
   feature('natural-search:start', (query, references, profile) => {
     if (!Array.isArray(references) || references.length > maximumNaturalSearchImages) {

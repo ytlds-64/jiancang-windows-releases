@@ -338,3 +338,32 @@
   .curation-list { min-height: 150px; }
   .curation-controls p { display: none; }
 }
+
+/* Smart curation shares the standard dialog palette and keyboard focus rings. */
+#curation-dialog { width: min(95vw, 980px); height: min(94dvh, 850px); }
+.curation-ai, .curation-edit { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.curation-ai { grid-column: 1 / -1; flex-wrap: wrap; }
+.curation-ai select:last-of-type { margin-left: auto; max-width: 200px; }
+.curation-ai select, .curation-edit input, .curation-detail select {
+  padding: 5px 8px; border-radius: 8px; border: 1px solid var(--dialog-rule);
+  color: var(--ink); background: var(--dialog-field); min-height: 32px; min-width: 0; font: inherit;
+}
+.curation-detail select { width: 100%; color: var(--active-ink); }
+.curation-detail { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.curation-detail small { line-height: 1.45; white-space: normal; overflow-wrap: anywhere; }
+.curation-detail span { white-space: normal; overflow-wrap: anywhere; }
+.curation-edit { width: 100%; }
+.curation-edit input { flex: 1; width: 80px; }
+.curation-edit .tool-button { flex: none; padding: 4px 8px; }
+.curation-ai .tool-button, .curation-ai .outline-button { padding: 5px 10px; min-height: 32px; }
+.curation-confirm { width: min(92vw, 495px); padding: 22px; text-align: right; }
+.curation-confirm h2 { font-size: 18px; margin: 0; }
+.curation-confirm h2, .curation-confirm p { text-align: left; }
+.curation-confirm p { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.65; margin: 15px 0 22px; }
+.curation-confirm button + button { margin-left: 10px; }
+@media (max-height: 650px) {
+  #curation-dialog .curation-controls { gap: 5px; padding-top: 6px; }
+  #curation-dialog .curation-controls p { display: none; }
+  .curation-footer { padding-block: 7px; }
+  .curation-bar { padding-block: 4px; }
+}

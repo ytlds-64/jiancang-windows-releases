@@ -324,14 +324,19 @@ function mutationFor(state, command) {
     }
     case 'applySuggestion': return applySuggestion(state, command);
     case 'applyCuration': {
-      const updates = curationPlan(command.entries, id => state.assets.get(id), id => state.collections.get(id));
+      const births = [];
+      const updates = curationPlan(command.entries, id => state.assets.get(id), id => state.collections.get(id), name => {
+        const { changes, result } = changeCollection(state, { action: 'createCollection', name });
+        births.push(...changes);
+        return result.id;
+      });
       const changes = updates.map(({ asset, tags, collectionId }) => {
         const delta = {};
         for (const tag of tags) delta['tag:' + tag] = flag(true);
         if (collectionId) delta['member:' + collectionId] = flag(true);
         return assetChange(state, asset.id, delta);
       });
-      return { changes, result: { count: changes.length } };
+      return { changes: [...births, ...changes], result: { count: changes.length } };
     }
     case 'planRename': case 'rename': return renameAssets(state, command);
     case 'createCollection': case 'editCollection': case 'deleteCollection': return changeCollection(state, command);
@@ -348,6 +353,10 @@ const historyTypes = new Map([
 function historyPayload(state, changes, versionFor) {
   const changesets = [];
   for (const { kind, id, operationId, changes: fields } of changes) {
+    if (kind === 'collection' && fields.life?.bool?._0 === true && !state.entities.collection.has(id)) {
+      changesets.push({ kind, id, birth: { operationId, fields }, fields: [] });
+      continue;
+    }
     const deltas = [];
     for (const [field, wireValue] of Object.entries(fields)) {
       const before = historyField(state, kind, id, field);
@@ -366,7 +375,33 @@ function historyPayload(state, changes, versionFor) {
 
 function historyMutation(state, groups, undo, versionFor) {
   const changes = [];
-  for (const { kind, id, fields } of groups) {
+  const newFolders = new Set(groups.filter(group => group.birth).map(group => group.id));
+  if (newFolders.size) {
+    // Never remove a folder that acquired other members or children on a second device.
+    const members = new Set(groups.flatMap(group => group.fields.filter(f => f.field.startsWith('member:'))
+      .map(f => group.id + ':' + f.field.slice(7))));
+    for (const asset of state.assets.values()) {
+      for (const folder of asset.collectionIds) {
+        if (newFolders.has(folder) && !members.has(asset.id + ':' + folder)) return null;
+      }
+    }
+    for (const folder of state.collections.values()) if (newFolders.has(folder.parentId)) return null;
+  }
+  for (const { kind, id, fields, birth } of groups) {
+    if (birth) {
+      const registers = state.entities.collection.get(id)?.registers;
+      if (!registers || state.collections.has(id) !== undo || registers.size !== Object.keys(birth.fields).length) return null;
+      const tombstone = 'undo:' + birth.operationId;
+      for (const [key, versions] of registers) {
+        const expected = !undo && key === 'life' ? tombstone : birth.operationId;
+        if (versions.length !== 1 || versionFor(versions[0].operation.id, key) !== expected) return null;
+      }
+      if (!undo && [...state.collections.values()].some(item => !item.parentId &&
+          folded(item.name) === folded(birth.fields.name.string._0))) return null;
+      changes.push({ kind, id, changes: undo ? { life: flag(false) } : birth.fields,
+        historyAliases: undo ? { life: tombstone } : Object.fromEntries(Object.keys(birth.fields).map(k => [k, birth.operationId])) });
+      continue;
+    }
     const delta = {};
     const historyAliases = {};
     for (const { field, before, after, prior, next } of fields) {
@@ -375,7 +410,7 @@ function historyMutation(state, groups, undo, versionFor) {
       const value = undo ? before : after;
       if (!latest || latest.conflict || latest.value !== expected ||
           versionFor(latest.operation, field) !== (undo ? next : prior)) return null;
-      if (value === true && field.startsWith('member:') && !state.collections.has(field.slice(7))) return null;
+      if (value === true && field.startsWith('member:') && !state.collections.has(field.slice(7)) && !newFolders.has(field.slice(7))) return null;
       const type = field.startsWith('tag:') || field.startsWith('member:') ? 'bool' : historyTypes.get(field);
       if (!type) return null;
       delta[field] = value === null ? nullValue() : encoded(type, value);

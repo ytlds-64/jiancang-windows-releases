@@ -844,7 +844,10 @@ function mutateLocalLibrary(root, command) {
       }
       case 'applySuggestion': result = applySuggestion(manifest, command, changes); break;
       case 'applyCuration': {
-        const updates = curationPlan(command.entries, id => manifest.assets[id], id => manifest.collections[id]);
+        const updates = curationPlan(command.entries, id => manifest.assets[id], id => manifest.collections[id], name => {
+          if (matchingCollection(manifest, name, null)) throw new Error('已有同名集合，请重新预览。');
+          return createCollection(manifest, changes, name, null);
+        });
         for (const { asset, tags, collectionId } of updates) {
           changes.assets.push([asset.id, asset]);
           manifest.assets[asset.id] = { ...asset, tags: [...asset.tags, ...tags],

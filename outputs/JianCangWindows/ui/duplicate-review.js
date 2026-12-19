@@ -423,6 +423,30 @@
       footer.replaceChildren();
     }
 
+    async function showCachedTags(grid, members) {
+      if (!bridge.curationCache) return;
+      const byLibrary = new Map();
+      for (const ref of members) {
+        if (!byLibrary.has(ref.registrationId)) byLibrary.set(ref.registrationId, []);
+        byLibrary.get(ref.registrationId).push({ registrationId: ref.registrationId, id: ref.assetId, revision: ref.revision });
+      }
+      const captions = new Map([...grid.querySelectorAll('.duplicate-card')].map(card =>
+        [card.dataset.duplicateAsset, card.querySelector('.duplicate-caption')]));
+      for (const [owner, refs] of byLibrary) {
+        for (let i = 0; i < refs.length; i += 100) {
+          if (!grid.isConnected) return;
+          const result = await bridge.curationCache(owner, refs.slice(i, i + 100));
+          if (!grid.isConnected) return;
+          for (const { id, features } of result.items || []) {
+            if (!features.tags.length) continue;
+            const label = element('p', 'duplicate-file-meta', 'AI 缓存 · ' + features.tags.slice(0, 4).join('、'));
+            label.title = features.tags.join('、');
+            captions.get(owner + ':' + id)?.append(label);
+          }
+        }
+      }
+    }
+
     function render() {
       const groups = snapshot?.groups || [];
       refreshFilters(groups);
@@ -449,6 +473,10 @@
       grid.append(...group.members.slice(0, cardsVisible).map(ref => itemCard(ref, group)));
       if (cardsVisible < group.members.length) grid.append(button('显示更多素材', 'outline-button duplicate-show-more', () => { cardsVisible += 72; render(); }));
       cards.replaceChildren(grid);
+      if (group.kind === 'similar-image' || group.kind === 'same-preview') {
+        // An optional annotation only. The scan and group membership never use AI results.
+        void showCachedTags(grid, group.members.slice(0, cardsVisible)).catch(() => {});
+      }
       updateFooter(group);
     }
 

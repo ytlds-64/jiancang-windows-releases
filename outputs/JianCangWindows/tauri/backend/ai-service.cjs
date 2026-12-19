@@ -91,7 +91,7 @@ class AIService {
   }
 
   static handles(name) {
-    return name.startsWith('suggestion:') || name.startsWith('natural-search:');
+    return name.startsWith('curation:') || name.startsWith('suggestion:') || name.startsWith('natural-search:');
   }
 
   initialize() {
@@ -180,6 +180,10 @@ class AIService {
   command(name, args = []) {
     const [first, second, third] = args;
     switch (name) {
+      case 'curation:cache': return this.suggestions.curationCache(first, second);
+      case 'curation:analyse': return this.suggestions.analyseCuration(first);
+      case 'curation:cancel': return this.suggestions.cancelCuration(first);
+      case 'curation:clear': return this.suggestions.clearCuration(first);
       case 'suggestion:settings': return this.suggestions.getSettings();
       case 'suggestion:local-models': return this.suggestions.listLocalModels(first);
       case 'suggestion:save-settings': return this.suggestions.saveSettings(first);

@@ -308,17 +308,24 @@ async function applyCuration(rows) {
   const prefix = id + ':';
   const entries = rows.map(({ asset, collection, tags }) => {
     const current = assetById.get(asset.id);
+    const existing = collection && !collection.create;
+    const target = existing && directories.get(collection.id);
     if (!current || current.trashed || !writableAsset(current) || asset.sourceLibraryId !== id ||
         current.sourceLibraryId !== id || current.sourceAssetId !== asset.sourceAssetId ||
-        !collection.id.startsWith(prefix) || directories.get(collection.id)?.name !== collection.name ||
+        assetContentRevision(current) !== assetContentRevision(asset) ||
+        (existing && (!collection.id.startsWith(prefix) || target?.name !== collection.name || target.parentId !== collection.parentId)) ||
         asset.collectionIds.some(folder => !folder.startsWith(prefix)) ||
-        (asset.collectionIds.length && (!asset.collectionIds.includes(collection.id) || !tags.length))) {
+        (!collection && !tags.length) ||
+        (asset.collectionIds.length && (!asset.collectionIds.includes(collection?.id) || !tags.length))) {
       throw new Error('素材或集合已变化，请重新打开智能整理。');
     }
     // The writer validates the original preview snapshot before making any changes.
     return { id: asset.sourceAssetId, expected: { name: asset.name, note: asset.note, tags: asset.tags,
+      fileVersion: asset.fileVersion ?? null,
       collectionIds: asset.collectionIds.map(folder => folder.slice(prefix.length)) },
-      collection: { id: collection.id.slice(prefix.length), name: collection.name }, addTags: tags };
+      collection: !collection ? null : collection.create ? { create: true, name: collection.name } :
+        { id: collection.id.slice(prefix.length), name: collection.name,
+          parentId: collection.parentId?.startsWith(prefix) ? collection.parentId.slice(prefix.length) : null }, addTags: tags };
   });
   const result = await mutateLocal(id, { action: 'applyCuration', entries });
   if (!result?.ok) throw new Error(result?.message || '应用整理建议失败，请重试。');
@@ -332,7 +339,7 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
   getCollections: () => browseCatalog?.collections || [], canFile: writableAsset,
   thumbnailURL: asset => assetURL('thumbnail', asset),
   libraryLabel: asset => libraryName(state.libraries.find(entry => entry.id === asset.sourceLibraryId)),
-  collectionFullPath, applyCuration, canUndoCuration, undoCuration,
+  collectionFullPath, applyCuration, canUndoCuration, undoCuration, openAISettings: suggestionTools.settings,
   onChange({ refresh = false } = {}) {
     selectionKey = '';
     if (!refresh) resetGallery();

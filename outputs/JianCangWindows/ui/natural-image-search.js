@@ -129,7 +129,7 @@
       else {
         const host = new URL(profile.endpoint).hostname;
         const recipient = ['127.0.0.1', '[::1]'].includes(host) ? profile.label : `外部服务 ${profile.label}`;
-        disclosure.textContent = `开始后，会向 ${recipient}（${profile.model}）发送查找描述、图片画面摘要，以及本组最多 ${photos.length} 张尚无摘要的缩略图。摘要保存在本机供下次使用。`;
+        disclosure.textContent = `开始后，会向 ${recipient}（${profile.model}）发送查找描述、画面摘要（可复用该模型生成的标题、标签和备注），以及本组最多 ${photos.length} 张尚无摘要的缩略图。摘要保存在本机供下次使用。`;
       }
       progress.hidden = !running;
       progress.max = job?.total || 1;

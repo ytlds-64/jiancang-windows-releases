@@ -92,7 +92,9 @@ class NaturalImageSearch {
           job.skipped++;
         } else {
           const key = captionKey(profile, reference);
-          let description = find.get(key)?.description;
+          // Read through without copying suggestions into the captions DB, so
+          // clearing a curation cache or discarding a batch takes effect immediately.
+          let description = service.cachedDescription?.(reference) || find.get(key)?.description;
           if (description) job.cached++;
           else if (consecutiveFailures < 3) {
             serviceSignal = AbortSignal.any([signal, AbortSignal.timeout(service.timeout)]);

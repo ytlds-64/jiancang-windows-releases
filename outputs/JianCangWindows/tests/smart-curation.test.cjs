@@ -122,3 +122,49 @@ test('tag completion uses stronger evidence across memberships regardless of the
   ], folders, writable, 100, true);
   assert.deepEqual(rows.map(r => r.suggestions[0].name), ['人像', '人像']);
 });
+
+test('hybrid ranks local evidence, visual features, hierarchy and corrections only within the active library', () => {
+  const asset = { sourceLibraryId: 'a', id: 'a:1', kind: 'image', tags: ['已有'], collectionIds: [] };
+  const sample = { ...asset, id: 'a:2', tags: ['已有', '海浪'], collectionIds: ['a:one'] };
+  const other = { ...sample, id: 'b:3', sourceLibraryId: 'b', collectionIds: ['b:one'] };
+  const folders = [{ id: 'a:one', name: '海边' }, { id: 'a:two', name: '海浪' },
+    { id: 'a:three', name: '旅行' }, { id: 'b:one', name: '海边' }];
+  const config = { library: 'a', mode: 'hybrid', collections: folders, assets: [asset, sample, other],
+    canFile: () => true, pathFor: folder => '摄影 / ' + folder.name };
+  assert.equal(smart.assisted(config)[0].collection.id, 'a:one');
+  assert.equal(smart.assisted({ ...config, mode: 'ai' })[0].collection, undefined);
+  const features = new Map([[asset.id, { topic: '海岸', tags: ['海浪', '摄影', '已有'], reason: '潮水涌向沙地' }]]);
+  const [row] = smart.assisted({ ...config, features });
+  assert.match(row.reason, /潮水涌向沙地/);
+  assert.ok(row.candidates.some(option => [...option.reasons].some(reason => reason.includes('路径'))));
+  assert.ok(row.candidates.some(option => [...option.reasons].some(reason => reason.includes('集合内 1 项'))));
+  assert.ok(!row.suggestions.some(tag => tag.name === '已有'));
+  const correction = { library: 'a', id: asset.id, accepted: folders[2], declined: row.collection,
+    terms: ['海浪', '海岸'], tags: ['海风'] };
+  const [adjusted] = smart.assisted({ ...config, features, history: [correction] });
+  assert.equal(adjusted.collection.id, 'a:three');
+  assert.equal(adjusted.suggestions[0].name, '海风');
+  assert.ok(!adjusted.candidates.some(c => c.collection === row.collection));
+  assert.equal(smart.assisted({ ...config, features, history: [{ ...correction, library: 'b' }] })[0].collection.id,
+    row.collection.id);
+  const accepted = { ...correction, declined: null, terms: ['海浪', '海岸', '摄影', '已有'] };
+  assert.ok(smart.assisted({ ...config, features, history: [accepted] })[0].candidates.some(c => c.collection.id === 'a:three'));
+  assert.equal(smart.assisted({ ...config, mode: 'rules', features, history: [correction] })[0].collection.id, 'a:one');
+});
+
+test('topics propose a new folder only for repeated subjects and avoid duplicate roots, trash and unrelated libraries', () => {
+  const image = { sourceLibraryId: 'a', kind: 'image', tags: [], collectionIds: [] };
+  const assets = [{ ...image, id: 'a:1' }, { ...image, id: 'a:2' }, { ...image, id: 'a:3', trashed: true },
+    { ...image, id: 'b:1', sourceLibraryId: 'b' }];
+  const features = new Map(assets.map(asset => [asset.id, { topic: '海岸日落', tags: ['橙色'], reason: '海面日落' }]));
+  const config = { library: 'a', assets, features, collections: [], pathFor: c => c.name, canFile: () => true, mode: 'ai' };
+  const pending = smart.assisted(config);
+  assert.equal(pending.length, 2);
+  assert.deepEqual(pending[0].collection, { id: 'theme:海岸日落', create: true, name: '海岸日落', count: 2 });
+  assert.equal(smart.assisted({ ...config, assets: assets.slice(1) })[0].collection, undefined);
+  assert.equal(smart.assisted({ ...config, collections: [{ id: 'a:c', name: '海岸日落' }] })[0].collection.id, 'a:c');
+  const history = [{ id: 'a:1', library: 'a', terms: ['海岸日落'], declined: { name: '海岸日落' }, rejectedTags: ['橙色'] }];
+  const [declined] = smart.assisted({ ...config, history });
+  assert.equal(declined.collection, undefined);
+  assert.equal(declined.suggestions.length, 0);
+});

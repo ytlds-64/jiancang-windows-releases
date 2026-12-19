@@ -128,10 +128,12 @@ test('retries transient suggestion thumbnails before calling the model and prese
   const search = await complete(() => call('natural-search:status'), status => status?.phase === 'completed');
   assert.equal(search.results[0].reference.assetId, assetId);
   assert.equal(search.results[0].score, 95);
-  assert.deepEqual(thumbnails, [640, 640, 640, 384]);
+  assert.equal(search.cached, 1);
+  assert.match(search.results[0].description, /窗边的工作台.*木桌、斜射光.*阳光照到木桌上/);
+  assert.deepEqual(thumbnails, [640, 640, 640]);
   assert.deepEqual(requestsDuringSuggestionRaster, [1, 1, 1]);
   assert.ok(requests.every(item => item.authorization === `Bearer ${fixtureKey}`));
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 3);
   assert.ok(!JSON.stringify(requests.map(item => item.payload)).includes('IMG_43210'));
   assert.ok(!JSON.stringify({ settings, changes }).includes(fixtureKey));
   assert.ok(changes.some(item => item.name === 'suggestion:changed') && changes.some(item => item.name === 'natural-search:changed'));
@@ -141,8 +143,8 @@ test('retries transient suggestion thumbnails before calling the model and prese
   const failed = await complete(() => call('suggestion:batch'), batch => batch?.tasks[0]?.state === 'failed');
   assert.match(failed.tasks[0].error, /无法解码.*JPEG 或 PNG/);
   assert.doesNotMatch(failed.tasks[0].error, /private fixture/);
-  assert.deepEqual(requestsDuringSuggestionRaster, [1, 1, 1, 4]);
-  assert.equal(requests.length, 4);
+  assert.deepEqual(requestsDuringSuggestionRaster, [1, 1, 1, 3]);
+  assert.equal(requests.length, 3);
 
   rasterFailures.push('VISUAL_SOURCE_UNAVAILABLE');
   const controller = new AbortController();
@@ -151,7 +153,7 @@ test('retries transient suggestion thumbnails before calling the model and prese
   await delay(10);
   controller.abort();
   await cancelled;
-  assert.deepEqual(requestsDuringSuggestionRaster, [1, 1, 1, 4, 4]);
+  assert.deepEqual(requestsDuringSuggestionRaster, [1, 1, 1, 3, 3]);
 });
 
 test('writes manually selected tags through Eagle and synchronizes approved format-6 metadata', async t => {
@@ -232,4 +234,78 @@ test('retains a Windows API key using the current user DPAPI across restarts', {
   assert.equal(typeof (await second.suggestions.openVisualSearch(settings)).describe, 'function');
   first.close();
   second.close();
+});
+
+test('curation needs explicit per-profile consent, sends only the thumbnail, isolates cache and cancels', async t => {
+  const { root, cleanups } = await temporary(t);
+  const { randomUUID } = require('node:crypto');
+  const requests = [];
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks));
+    requests.push(payload);
+    if (payload.model === 'slow') return;
+    const features = payload.model === 'broken' ? {} : { topic: '海滩', tags: ['椰树', '椰树', '夏日'], reason: '沙滩上的椰树' };
+    response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(features) } }] }));
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  cleanups.push(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const endpoint = 'http://127.0.0.1:' + server.address().port;
+  let revision = 'initial', raster = 0;
+  const registrationId = randomUUID(), other = randomUUID();
+  const ref = () => ({ id: 'a'.repeat(64), registrationId, revision });
+  const open = async () => {
+    const ai = new AIService({ profile: root, shutdown: new AbortController() }, {}, { safeStorage });
+    ai.suggestions.getAsset = () => ({ revision, writable: true, name: '隐私名称', note: '隐私备注', tags: ['隐私标签'] });
+    ai.suggestions.getImage = () => { raster++; return { bytes: png, type: 'image/png' }; };
+    await ai.initialize();
+    return ai;
+  };
+  let ai = await open();
+  cleanups.push(() => ai.close());
+  const save = (model, address = endpoint) => ai.command('suggestion:save-settings', [{ provider: 'lmstudio', endpoint: address, model }]);
+  const cache = (owner = registrationId) => ai.command('curation:cache', [owner, [{ ...ref(), registrationId: owner }]]);
+  const analyse = input => ai.command('curation:analyse', [{ reference: ref(), requestId: randomUUID(), ...input }]);
+  await save('modelA');
+  const { profile, items } = await cache();
+  assert.deepEqual(items, []);
+  await assert.rejects(analyse({ profile }), /请先确认/);
+  await assert.rejects(analyse({ profile: { ...profile, model: 'modelB' }, confirmed: true }), /重新确认/);
+  await assert.rejects(analyse({ profile, confirmed: true, reference: { ...ref(), revision: 'stale' } }), /图片已变化/);
+  assert.equal(requests.length, 0);
+  assert.equal(raster, 0);
+  const first = await analyse({ profile, confirmed: true });
+  assert.deepEqual(first.features.tags, ['椰树', '夏日']);
+  assert.ok(!/隐私(名称|备注|标签)/.test(JSON.stringify(requests)));
+  assert.match(requests[0].messages[1].content[1].image_url.url, /^data:image\/png;base64,/);
+  await ai.close();
+  ai = await open();
+  assert.equal((await analyse({ profile, confirmed: true })).cached, true);
+  const search = await ai.suggestions.openVisualSearch(profile);
+  assert.match(search.cachedDescription({ registrationId, assetId: ref().id, revision }), /海滩.*椰树、夏日.*沙滩上的椰树/);
+  assert.equal(search.cachedDescription({ registrationId: other, assetId: ref().id, revision }), null);
+  assert.equal(search.cachedDescription({ registrationId, assetId: ref().id, revision: 'changed' }), null);
+  assert.equal(requests.length, 1);
+  assert.equal(raster, 1);
+  assert.deepEqual((await cache(other)).items, []);
+  await save('modelA', 'http://127.0.0.1:1');
+  assert.deepEqual((await cache()).items, []);
+  await save('modelB');
+  assert.deepEqual((await cache()).items, []);
+  await save('modelA');
+  revision = 'changed';
+  assert.deepEqual((await cache()).items, []);
+  await analyse({ profile, confirmed: true });
+  assert.equal(requests.length, 2);
+  assert.equal((await ai.command('curation:clear', [other])).count, 0);
+  assert.equal((await ai.command('curation:clear', [registrationId])).count, 1);
+  assert.deepEqual((await cache()).items, []);
+  await assert.rejects(analyse({ profile: await save('broken'), confirmed: true }), /未返回完整/);
+  const requestId = randomUUID();
+  const stopped = assert.rejects(analyse({ profile: await save('slow'), confirmed: true, requestId }), /已停止/);
+  await complete(() => requests.length, length => length === 4);
+  ai.command('curation:cancel', [requestId]);
+  await stopped;
+  assert.deepEqual((await cache()).items, []);
 });
