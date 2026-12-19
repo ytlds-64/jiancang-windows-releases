@@ -80,7 +80,7 @@
       checking: '正在检查更新…', current: '已是最新版本。', available: `见藏 ${next.updateVersion} 可以更新。`,
       downloading: next.totalBytes && next.bytes >= next.totalBytes ? '正在校验更新包…' : `正在${transfer} ${next.updateVersion}…`,
       launching: next.autoReopen
-        ? '正在安装更新，安装成功后将重新打开见藏。'
+        ? '正在后台安装更新，完成后将自动重启见藏。'
         : '正在安装更新，请按安装程序的提示操作。',
     };
     showVersion(next.version);

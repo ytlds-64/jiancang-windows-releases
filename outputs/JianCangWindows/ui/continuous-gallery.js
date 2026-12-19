@@ -131,7 +131,7 @@
     let mediaLayoutTimer;
     const ratios = new Map();
     const cards = new Map();
-    const departing = new Set();
+    const departing = new Map();
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     // The renderer preserves its own viewport anchor during size changes.
     scroller.style.overflowAnchor = 'none';
@@ -165,7 +165,14 @@
       element.remove();
     }
 
-    function exit(element) {
+    function stackFrame(box, cover) {
+      const dx = cover.left - box.left + (cover.width - box.width) / 2;
+      const dy = cover.top - box.top + (cover.height - box.height) / 2;
+      const scale = 0.8 * Math.min(1, cover.width / box.width, cover.height / box.height);
+      return { opacity: 0, transform: `translate(${dx}px, ${dy}px) scale(${scale})` };
+    }
+
+    function exit(element, id, folded) {
       setCardVisible?.(element, false);
       element.inert = true;
       element.tabIndex = -1;
@@ -174,20 +181,19 @@
       element.classList.add('asset-card-departing');
       element.style.zIndex = '1';
       element.style.pointerEvents = 'none';
-      departing.add(element);
+      departing.set(element, id);
       const animation = element.animate([
-        { opacity: 1 },
-        { opacity: 0, transform: 'scale(.94)' },
-      ], { duration: 145, easing: 'ease-in', fill: 'forwards' });
+        { opacity: 1, transform: 'none' },
+        folded || { opacity: 0, transform: 'scale(.94)' },
+      ], { duration: folded ? motionDuration : 145, easing: folded ? 'cubic-bezier(.22,.78,.26,1)' : 'ease-in', fill: 'forwards' });
       const cleanup = () => {
-        departing.delete(element);
-        removeCard(element);
+        if (departing.delete(element)) removeCard(element);
       };
       animation.onfinish = cleanup;
       animation.oncancel = cleanup;
     }
 
-    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false) {
+    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers) {
       const current = viewport();
       const margin = bound(scroller.clientHeight * 0.65, 280, 820);
       const required = inRange(layout.lanes, current.top - margin, current.bottom + margin);
@@ -196,12 +202,34 @@
       if (focusedTile && !required.includes(focusedTile)) required.push(focusedTile);
       required.sort((a, b) => a.index - b.index);
       const keep = new Set(required.map(tile => tile.asset.id));
+      const origin = previousBoxes && stackCovers?.size ? gallery.getBoundingClientRect() : null;
+
+      // Reverse an unfinished fold from the member's current position, without a duplicate.
+      if (origin) {
+        for (const [element, id] of departing) {
+          if (!keep.has(id) || !stackCovers.has(id)) continue;
+          previousBoxes.set(id, element.getBoundingClientRect());
+          departing.delete(element);
+          removeCard(element);
+        }
+      }
 
       for (const [id, card] of cards) {
         if (keep.has(id)) continue;
         cards.delete(id);
-        if (previousBoxes?.has(id) && !layout.tiles.has(id)) exit(card.element);
-        else removeCard(card.element);
+        if (previousBoxes?.has(id) && !layout.tiles.has(id)) {
+          const cover = origin && layout.tiles.get(stackCovers.get(id));
+          let folded;
+          if (cover && cover.bottom >= current.top && cover.y <= current.bottom) {
+            const box = previousBoxes.get(id);
+            // The retained scroll anchor may have moved the whole gallery.
+            card.element.style.left = `${box.left - origin.left}px`;
+            card.element.style.top = `${box.top - origin.top}px`;
+            folded = stackFrame(box, { left: origin.left + cover.x, top: origin.top + cover.y,
+              width: cover.width, height: cover.bottom - cover.y });
+          }
+          exit(card.element, id, folded);
+        } else removeCard(card.element);
       }
 
       // Walk in catalog order so tab traversal follows the actual list.
@@ -254,8 +282,9 @@
         if (!previous || switchingMode) {
           if (replacing || switchingMode) {
             card.motion?.cancel();
-            card.motion = card.element.animate([{ opacity: 0 }, { opacity: 1 }], {
-              duration: motionDuration - 30, easing: 'ease-out',
+            const cover = origin && previousBoxes.get(stackCovers.get(id));
+            card.motion = card.element.animate([cover ? stackFrame(box, cover) : { opacity: 0 }, { opacity: 1, transform: 'none' }], {
+              duration: cover ? motionDuration : motionDuration - 30, easing: cover ? 'cubic-bezier(.22,.78,.26,1)' : 'ease-out',
             });
           }
           continue;
@@ -276,7 +305,7 @@
       }
     }
 
-    function recalculate({ animate = false, replacing = false, preserveViewport = false, resizePanels } = {}) {
+    function recalculate({ animate = false, replacing = false, preserveViewport = false, resizePanels, stackCovers } = {}) {
       const previous = viewport();
       const useMotion = animate && !reducedMotion.matches && scroller.clientHeight > 0 &&
         getComputedStyle(scroller).visibility === 'visible';
@@ -305,7 +334,7 @@
       }
       for (const card of cards.values()) card.motion?.cancel();
       if (!useMotion) {
-        for (const element of departing) removeCard(element);
+        for (const element of departing.keys()) removeCard(element);
         departing.clear();
       }
 
@@ -328,7 +357,7 @@
         scroller.scrollTop += target.y + safeOffset - viewport().top;
         break;
       }
-      updateViewport(boxes, replacing || Boolean(resizePanels), switchingMode);
+      updateViewport(boxes, replacing || Boolean(resizePanels), switchingMode, stackCovers);
     }
 
     function schedule(needsLayout = false, animate = false, preserveViewport = false) {
@@ -459,7 +488,7 @@
     return {
       refreshVisibility,
       render(nextAssets, nextOptions = {}) {
-        const { animate = false, preserveViewport = false, ...rest } = nextOptions;
+        const { animate = false, preserveViewport = false, stackCovers, ...rest } = nextOptions;
         const sameLayout = !dirtyLayout && width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&
           (rest.layout ?? options.layout) === options.layout && (rest.tileSize ?? options.tileSize) === options.tileSize &&
           (rest.captions ?? options.captions) === options.captions && assets.length === nextAssets.length &&
@@ -474,7 +503,7 @@
           updateViewport();
           return;
         }
-        recalculate({ animate, replacing: true, preserveViewport });
+        recalculate({ animate, replacing: true, preserveViewport, stackCovers });
       },
       setSelection(id) {
         if (options.selectedId === id) return;

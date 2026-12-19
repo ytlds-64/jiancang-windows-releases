@@ -11,11 +11,11 @@ const { createWindowsUpdateRequest } = require('./update-network.cjs');
 const releaseRepository = 'https://github.com/ytlds-64/jiancang-windows-releases';
 const windowsRequest = process.platform === 'win32' ? createWindowsUpdateRequest() : null;
 const installStages = new Map([
-  ['installing', '安装尚未确认完成。可检查安装窗口，或重新发起更新。'],
+  ['installing', '尚未确认后台安装完成。若版本未变，可重新检查更新。'],
   ['installed', '更新已安装，尚未确认新版自动打开。'],
   ['reopened', '更新已安装，新版已自动打开。'],
   ['webview-missing', '缺少 Microsoft Edge WebView2 Runtime。安装运行时后可重试。'],
-  ['install-failed', '安装失败。请查看安装程序详情，关闭正在运行的见藏后重试。'],
+  ['install-failed', '后台安装失败。可重试安装，或从发布页下载安装包。'],
   ['newer-installed', '系统中已有更高版本。请检查当前打开的是哪份见藏。'],
   ['cancelled', '已取消安装，可以重试。'],
   ['restart-failed', '更新已安装，自动打开失败。请从开始菜单启动见藏。'],
@@ -51,9 +51,13 @@ async function readInstallReceipt(file) {
   } catch { return null; }
 }
 
+function installerArguments(attempt) {
+  return normalizeAttempt(attempt) ? ['/S', `/ONLINEUPDATE=${attempt}`] : [];
+}
+
 async function launchInstaller(file, _release, attempt) {
   if (process.platform !== 'win32') throw new Error('请在 Windows 上运行见藏安装程序。');
-  const args = attempt ? [`/ONLINEUPDATE=${attempt}`] : [];
+  const args = installerArguments(attempt);
   const child = spawn(file, args, { cwd: path.dirname(file), detached: true, stdio: 'ignore' });
   const completion = new Promise(resolve => child.once('exit', resolve));
   await new Promise((resolve, reject) => {
@@ -219,4 +223,4 @@ class UpdateService {
   }
 }
 
-module.exports = { UpdateService };
+module.exports = { UpdateService, installerArguments };

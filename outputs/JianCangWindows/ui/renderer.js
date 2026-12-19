@@ -134,10 +134,13 @@ const stackOption = document.getElementById('post-stack-enabled');
 stackOption.checked = photoStacks.enabled;
 stackOption.addEventListener('change', () => {
   photoStacks.setEnabled(stackOption.checked);
-  renderGallery({ animate: false, preserveViewport: true });
+  renderGallery({ animateStacks: true, preserveViewport: true });
 });
 function changeStack(id, type) {
-  if (photoStacks.action(id, type)) renderGallery({ animate: false, preserveViewport: true });
+  if (photoStacks.action(id, type)) {
+    const toggle = type === 'stack-toggle';
+    renderGallery({ animate: toggle, animateStacks: toggle, preserveViewport: true });
+  }
 }
 let visibleImports = [];
 let importPreviewFrame = 0;
@@ -3040,12 +3043,15 @@ function galleryTitle() {
   title.title = [breadcrumbs.textContent, title.textContent].filter(Boolean).join(' / ');
 }
 
-function renderGallery({ animate = true, preserveViewport = false } = {}) {
+function renderGallery({ animate = true, preserveViewport = false, animateStacks = false } = {}) {
   if (!browseCatalog) return;
   cancelMarquee();
   galleryTitle();
   byId('sort-select').querySelector('option[value="recent"]').textContent = section === 'recent' ? '最近查看' : '最近添加';
+  // Switching grouping off clears its projection. Capture those covers first.
+  let stackCovers = animateStacks && !photoStacks.enabled ? photoStacks.memberCovers() : null;
   visibleAssets = photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
+  if (animateStacks && photoStacks.enabled) stackCovers = photoStacks.memberCovers();
   visiblePositions.clear();
   visibleAssets.forEach((asset, index) => visiblePositions.set(asset.id, index));
   if (batchMode) {
@@ -3072,7 +3078,7 @@ function renderGallery({ animate = true, preserveViewport = false } = {}) {
     } else closeViewer({ restore: false });
   }
   if (selectedId && !visiblePositions.has(selectedId)) selectedId = null;
-  renderGalleryGrid({ animate, preserveViewport });
+  renderGalleryGrid({ animate, preserveViewport, stackCovers });
   updateAssetListControls();
   updateBatchActions();
   const inStash = section === 'stash';
@@ -3093,7 +3099,7 @@ function scheduleImportPreviews() {
   });
 }
 
-function renderGalleryGrid({ animate = false, preserveViewport = false, importsOnly = false } = {}) {
+function renderGalleryGrid({ animate = false, preserveViewport = false, importsOnly = false, stackCovers } = {}) {
   if (importPreviewFrame) {
     cancelAnimationFrame(importPreviewFrame);
     importPreviewFrame = 0;
@@ -3106,7 +3112,7 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
   const presented = importing.length ? [...importing, ...visibleAssets] : visibleAssets;
   const layout = galleryLayout();
   syncGalleryLayout(layout);
-  continuous.render(presented, { ...layout, selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport });
+  continuous.render(presented, { ...layout, selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport, stackCovers });
   const inStash = section === 'stash';
   const unavailable = inStash ? [...selectionStash].filter(id => {
     const asset = assetById.get(id);

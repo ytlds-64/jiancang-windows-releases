@@ -9,7 +9,31 @@ const path = require('node:path');
 const test = require('node:test');
 const { candidateManifestName, candidateReleaseFormat, manifestName, readManifest,
   releaseMessage, stableReleaseFormat, updateFileName } = require('../../windows-update.cjs');
-const { UpdateService } = require('./update-service.cjs');
+const { UpdateService, installerArguments } = require('./update-service.cjs');
+
+test('production setup silences older updaters without /S only after recognizing the installed copy and download path', async () => {
+  // The NSIS script also runs when a user double-clicks Setup outside the update cache.
+  const setup = (await fs.readFile(path.join(__dirname, '..', 'Candidate-Setup.nsi'), 'utf8')).replace(/\r/g, '');
+  const init = setup.match(/Function \.onInit\n([\s\S]+?)FunctionEnd/)[1];
+  const detect = setup.match(/Function DetectOnlineUpdate\n([\s\S]+?)FunctionEnd/)[1];
+  assert.match(init, /!ifdef PRODUCTION\s+Call DetectOnlineUpdate[\s\S]*?\$\{If\} \$OnlineUpdate == 1\s+SetSilent silent\s+\$\{EndIf\}\s+!insertmacro CheckProductionSetup setup_busy\s+!insertmacro WriteUpdateReceipt "installing"/);
+  assert.equal((setup.match(/SetSilent silent/g) || []).length, 1);
+  const gate = detect.match(/^([\s\S]+?)update:\s+StrCpy \$OnlineUpdate 1/)[1];
+  assert.ok(gate.includes('IfFileExists "$INSTDIR\\jiancang-tauri.exe" 0 done'));
+  assert.ok(gate.includes('StrCmp $0 "JianCang-Windows-${RELEASE_VERSION}-x64-Setup.exe" 0 done'));
+  assert.match(gate, /\$\{GetParent\} "\$EXEDIR" \$0\s+GetFullPathName \$1 "\$\{UPDATE_CACHE\}"\s+StrCmp \$0 \$1 0 done/);
+  assert.match(gate, /StrCmp \$1 "download-" 0 done\s+StrLen \$1 \$0\s+StrCmp \$1 15 update\s+StrCmp \$1 73 update done/);
+  assert.doesNotMatch(gate, /GetOptions|GetParameters/);
+  assert.match(setup, /installed:\s+SetOutPath "\$INSTDIR"\s+\$\{If\} \$OnlineUpdate == 1\s+Call LaunchOnlineUpdate/);
+});
+
+test('only valid production update attempts receive the silent switch and a reopen token', () => {
+  const attempt = '01ab'.repeat(8);
+  assert.deepEqual(installerArguments(attempt), ['/S', `/ONLINEUPDATE=${attempt}`]);
+  for (const invalid of [undefined, '', '0'.repeat(31), 'g'.repeat(32)]) {
+    assert.deepEqual(installerArguments(invalid), []);
+  }
+});
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-tauri-update-'));
@@ -55,7 +79,8 @@ test('checks only the separately signed candidate installer and preserves the ch
   let handedOff;
   let installerClosed;
   const reopened = new UpdateService(profile, { ...options, onChange: event => events.emit(`update:${event.phase}`, event),
-    async launch(file, descriptor) {
+    async launch(file, descriptor, attempt) {
+      assert.deepEqual(installerArguments(attempt), []);
       assert.equal(path.basename(file), candidate.file);
       assert.deepEqual(await fs.readFile(file), bytes);
       assert.equal(descriptor.sha256, candidate.sha256);
@@ -114,7 +139,13 @@ test('reports the installer exit reason and records the new gallery reopening ac
   const old = new UpdateService(profile, {
     ...options,
     onChange: next => events.emit(`update:${next.phase}`, next),
-    async launch() { return { completion: new Promise(resolve => { finish = resolve; }) }; },
+    async launch(file, descriptor, attempt) {
+      assert.equal(path.dirname(path.dirname(file)), path.dirname(receipt));
+      assert.match(path.basename(path.dirname(file)), /^download-[a-zA-Z0-9]{6}$/);
+      assert.equal(path.basename(file), descriptor.file);
+      assert.deepEqual(installerArguments(attempt), ['/S', `/ONLINEUPDATE=${attempt}`]);
+      return { completion: new Promise(resolve => { finish = resolve; }) };
+    },
   });
   t.after(() => old.close());
   await old.initialize();
@@ -171,6 +202,10 @@ test('a stale success receipt cannot confirm this attempt, and a failed installe
     onChange: next => events.emit(next.phase, next),
     async launch(file, descriptor, attempt) {
       assert.equal(descriptor.version, release.version);
+      assert.equal(path.dirname(path.dirname(file)), path.dirname(receipt));
+      assert.match(path.basename(path.dirname(file)), /^download-[a-f0-9]{64}$/);
+      assert.equal(path.basename(file), descriptor.file);
+      assert.deepEqual(installerArguments(attempt), ['/S', `/ONLINEUPDATE=${attempt}`]);
       assert.deepEqual(await fs.readFile(file), bytes);
       assert.match(attempt, /^[a-f0-9]{32}$/);
       attempts.push(attempt);
@@ -216,6 +251,10 @@ test('a stale success receipt cannot confirm this attempt, and a failed installe
   const [success] = await settled;
   assert.equal(success.lastInstall.stage, 'reopened');
   assert.equal(await fs.readFile(receipt, 'utf8'), `${release.version}|reopened|${attempt}`);
+  const next = new UpdateService(profile, { ...options, version: release.version });
+  t.after(() => next.close());
+  await next.initialize();
+  assert.equal(next.status().lastInstall.stage, 'reopened');
   assert.equal(downloads, 1);
 });
 

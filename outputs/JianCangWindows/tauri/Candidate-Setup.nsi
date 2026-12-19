@@ -107,8 +107,13 @@ Function .onInit
   ${EndIf}
 
   !ifdef PRODUCTION
-    !insertmacro CheckProductionSetup setup_busy
     Call DetectOnlineUpdate
+    ; Older clients launch without /S. Skip the progress UI as well as
+    ; the wizard pages, only after the installed copy and cache path match.
+    ${If} $OnlineUpdate == 1
+      SetSilent silent
+    ${EndIf}
+    !insertmacro CheckProductionSetup setup_busy
     !insertmacro WriteUpdateReceipt "installing"
   !endif
   SetRegView 32
@@ -163,8 +168,8 @@ Function WriteUpdateReceipt
 FunctionEnd
 
 Function DetectOnlineUpdate
-  ; Previous stable versions run the verified installer from a private download
-  ; directory and do not pass an update argument.
+  ; Older stable clients may omit the attempt id or the silent switch.
+  ; The installer path, not a command-line switch, selects online mode.
   IfFileExists "$INSTDIR\jiancang-tauri.exe" 0 done
   ${GetFileName} "$EXEPATH" $0
   StrCmp $0 "JianCang-Windows-${RELEASE_VERSION}-x64-Setup.exe" 0 done

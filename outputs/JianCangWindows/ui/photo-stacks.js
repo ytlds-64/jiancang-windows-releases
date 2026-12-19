@@ -72,6 +72,16 @@
       }
       return result;
     }
+    // Use the actual projected cover, including a manually selected cover.
+    function memberCovers() {
+      const result = new Map();
+      for (const cover of badges.keys()) {
+        for (const member of groups.get(keys.get(cover))) {
+          if (member.id !== cover) result.set(member.id, cover);
+        }
+      }
+      return result;
+    }
     function status(id) {
       const key = keys.get(id), count = groups.get(key)?.length;
       return count > 1 ? { expanded: expanded.has(key), count } : null;
@@ -99,7 +109,7 @@
       save();
       return true;
     }
-    return { project, badges, status, action, group, get enabled() { return enabled; },
+    return { project, badges, memberCovers, status, action, group, get enabled() { return enabled; },
       setEnabled(value) { enabled = value; expanded.clear(); save(); } };
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = { create, postKey };
