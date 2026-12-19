@@ -97,6 +97,7 @@
     let limit = pageSize;
     let sourceAssets = null;
     let tags = [];
+    let mergeTargets = new Map();
 
     function showTag(id, name) {
       dialog.close();
@@ -115,7 +116,9 @@
       row.append(name, count);
       if (entry.writable) {
         const actions = element('td', 'tag-actions-cell');
-        const rename = button('改名或合并', 'tag-row-action', () => edit(record.name, entry, false));
+        const target = mergeTargets.get(record.name);
+        const rename = button(target ? '合并建议' : '改名或合并', 'tag-row-action', () => edit(record.name, entry, false, target));
+        if (target) rename.title = '建议合并到「' + target + '」，点击预览或改名';
         rename.setAttribute('aria-label', `改名或合并「${record.name}」`);
         const remove = button('删除', 'tag-row-action tag-danger-text', () => edit(record.name, entry, true));
         remove.setAttribute('aria-label', `删除标签「${record.name}」`);
@@ -143,6 +146,7 @@
       if (sourceAssets !== nextAssets) {
         sourceAssets = nextAssets;
         tags = collectTags(nextAssets);
+        mergeTargets = window.jianCangCuration?.merges(tags) || new Map();
       }
       const query = tagKey(search.value);
       const matching = tags.filter(tag => !query || tagKey(tag.name).includes(query));
@@ -160,7 +164,7 @@
       summary.textContent = !entry ? '' : `${matching.length.toLocaleString('zh-CN')} 个标签${entry.writable ? '' : ' · 只读库可按标签筛选'}`;
     }
 
-    function edit(from, entry, removing) {
+    function edit(from, entry, removing, suggested = from) {
       const review = element('dialog', 'tag-manager-review');
       let working = false;
       let plan = null;
@@ -174,7 +178,7 @@
       if (!removing) {
         const field = element('label', 'tag-manager-field', '新标签名称');
         target.type = 'text';
-        target.value = from;
+        target.value = suggested;
         target.maxLength = 256;
         target.setAttribute('list', 'tag-merge-options');
         const names = element('datalist');

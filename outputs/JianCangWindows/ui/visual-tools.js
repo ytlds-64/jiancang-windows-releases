@@ -1,6 +1,7 @@
 'use strict';
 
 (() => {
+  const smart = window.jianCangCuration;
   const shades = [
     ['red', '红', '#cf514e'], ['orange', '橙', '#e18845'], ['yellow', '黄', '#ddba4b'], ['green', '绿', '#63a56e'],
     ['cyan', '青', '#55adb1'], ['blue', '蓝', '#517ec6'], ['purple', '紫', '#8e6eb9'], ['pink', '粉', '#ca6a9f'],
@@ -38,7 +39,9 @@
     const tolerance = tolerances.some(([option]) => option === value?.tolerance) ? value.tolerance : 'standard';
     const ocrMode = textModes.some(([mode]) => mode === value?.ocrMode) ? value.ocrMode : 'phrase';
     const ocr = typeof value?.ocr === 'string' && ocrMode !== 'present' && ocrMode !== 'absent' ? value.ocr.trim().slice(0, 256) : '';
+    const facets = smart?.normalize(value?.facets) || {};
     return { color: reference || colors[0] || '', ocr,
+      ...(Object.keys(facets).length && { facets }),
       ...(colors.length > 1 && { colors }),
       ...(colors.length && colorMatch !== 'primary' && { colorMatch }),
       ...(reference && tolerance !== 'standard' && { tolerance }),
@@ -108,7 +111,8 @@
     return { label, select };
   }
 
-  window.createJianCangVisualTools = ({ bridge, glyph, getAssets, getAllAssets, refFor, notify, onChange }) => {
+  window.createJianCangVisualTools = ({ bridge, glyph, getAssets, getAllAssets, refFor, notify, onChange,
+    getCollections, canFile, fileAsset }) => {
     let records = new Map();
     let failedRecords = new Map();
     let recordsReady = Promise.resolve();
@@ -191,7 +195,51 @@
     text.container.append(ocrFields);
     header.append(heading, total, dismiss);
     actions.append(clear, stop, apply, retryComparison);
-    body.append(scope, status, progress, colors.container, text.container, issue);
+    const facetGroup = element('div', { class: 'visual-section curation-facets', role: 'group',
+      'aria-label': '同时匹配名称、标签和备注的条件' });
+    const selectors = Object.entries(smart?.facets || {}).map(([key, values], index) => {
+      const control = choice(key, [['', '不限'], ...values.map(value => [value, value])], 'photo-facet-' + index);
+      facetGroup.append(control.label);
+      return [key, control.select];
+    });
+    const organize = element('details', { class: 'curation-tools' });
+    const summary = element('summary', {}, '智能整理 · 推荐集合与导入分析');
+    const toggle = element('input', { type: 'checkbox' });
+    const setting = 'jiancang.curation.analyzeImports.v1';
+    toggle.checked = true;
+    try { toggle.checked = localStorage.getItem(setting) !== 'off'; } catch {}
+    toggle.addEventListener('change', () => {
+      try { localStorage.setItem(setting, toggle.checked ? 'on' : 'off'); } catch {}
+      if (!toggle.checked) importQueue.clear();
+    });
+    const settingLabel = element('label');
+    settingLabel.append(toggle, document.createTextNode('导入后在本机分析新图片，发现相似项时提醒'));
+    const origins = element('p', {}, '根据相同标签推荐已有集合。近义标签可在「标签管理」中预览并确认合并。');
+    const suggestions = element('div', { class: 'curation-list' });
+    organize.append(summary, settingLabel, origins, suggestions);
+    function showSuggestions() {
+      if (!organize.open || !smart || !getCollections) return;
+      const rows = smart.recommendations(getAllAssets(), getCollections(), canFile);
+      suggestions.replaceChildren();
+      if (!rows.length) suggestions.append(element('p', {}, '暂无匹配的未分类素材'));
+      for (const { asset, collection, evidence } of rows) {
+        const row = element('div');
+        const name = element('span', {}, asset.name);
+        const add = button('加入「' + collection.name + '」');
+        name.title = asset.name;
+        add.title = collection.name;
+        add.addEventListener('click', async () => {
+          add.disabled = true;
+          try { await fileAsset(asset, collection); showSuggestions(); }
+          catch (error) { errors(error.message); add.disabled = false; }
+        });
+        name.append(element('small', {}, evidence.join('、')));
+        row.append(name, add);
+        suggestions.append(row);
+      }
+    }
+    organize.addEventListener('toggle', showSuggestions);
+    body.append(scope, status, progress, colors.container, text.container, facetGroup, organize, issue);
     dialog.append(header, body, actions);
     document.body.append(dialog);
     trigger.addEventListener('click', () => void open());
@@ -262,6 +310,8 @@
       stop.hidden = !running || (!seed && untilStarted);
       clear.hidden = apply.hidden = colors.container.hidden = text.container.hidden = !!seed;
       retryComparison.hidden = !seed || running;
+      facetGroup.hidden = !!seed || !selectors.length;
+      organize.hidden = !!seed || !smart || !getCollections;
     }
 
     function selectColors(values) {
@@ -300,8 +350,11 @@
       if (similar) add(`相似图片 · ${similar.name}`, () => {
         similar = null; renderChips(); onChange();
       });
-      if (filter.color) add(colorLabel(filter), () => updateFilters({ ocr: filter.ocr, ocrMode: filter.ocrMode }));
+      if (filter.color) add(colorLabel(filter), () => updateFilters({ ocr: filter.ocr, ocrMode: filter.ocrMode, facets: filter.facets }));
       if (textLabel(filter)) add(`图片文字 · ${textLabel(filter)}`, () => updateFilters({ ...filter, ocr: '', ocrMode: 'phrase' }));
+      for (const [key, value] of Object.entries(filter.facets || {})) {
+        add(key + ' · ' + value, () => updateFilters({ ...filter, facets: { ...filter.facets, [key]: '' } }));
+      }
       chips.replaceChildren(...items);
       chips.hidden = items.length === 0;
     }
@@ -333,7 +386,52 @@
       if (changed) onChange({ refresh: true });
     }
 
+    const startedAt = Date.now();
+    const importQueue = new Map();
+    const checkedImports = new Set();
+    let backgroundJob = null;
+    let importTimer;
+    function scheduleAnalysis() {
+      if (!importQueue.size || importTimer || backgroundJob) return;
+      importTimer = setTimeout(() => {
+        importTimer = null;
+        void analyzeImports();
+      }, 1100);
+    }
+    async function analyzeImports() {
+      await waitForRecords();
+      if (!toggle.checked || !importQueue.size || backgroundJob) return;
+      if (dialog.open || untilStarted || job?.status === 'running') { scheduleAnalysis(); return; }
+      const batch = [];
+      for (const [id, asset] of importQueue) {
+        importQueue.delete(id);
+        checkedImports.add(id);
+        if (!hasResult(asset, false)) batch.push(asset);
+        if (batch.length >= 32) break;
+      }
+      if (!batch.length) return;
+      untilStarted = true;
+      try {
+        const started = await bridge.startVisual(batch.map(refFor), false, false);
+        if (!started?.jobId || started.ok === false) return;
+        backgroundJob = { id: started.jobId, batch };
+        await consume(await bridge.visualStatus() || started);
+      } catch { backgroundJob = null; }
+      finally { untilStarted = false; showState(); scheduleAnalysis(); }
+    }
+
     function refresh(assets) {
+      if (smart && toggle.checked && getCollections) {
+        importQueue.clear();
+        for (const asset of assets) {
+          if (asset.kind === 'image' && !asset.trashed && asset.available &&
+              (asset.sourceKind === 'local' || asset.sourceKind === 'jiancang') &&
+              !checkedImports.has(asset.id) && Date.parse(asset.importedAt) >= startedAt) {
+            importQueue.set(asset.id, asset);
+          }
+        }
+        scheduleAnalysis();
+      }
       recordsReady = loadRecords(assets, ++recordRequest);
       return recordsReady;
     }
@@ -443,7 +541,16 @@
       const pending = followUp?.jobId === next.jobId ? followUp : null;
       if (pending) followUp = null;
       const changed = previous?.status === 'running' || previous?.jobId !== next.jobId;
-      if (changed || pending) await refresh(getAllAssets());
+      const imported = backgroundJob?.id === next.jobId ? backgroundJob.batch : null;
+      if (imported) backgroundJob = null;
+      if (changed || pending || imported) await refresh(getAllAssets());
+      if (imported && toggle.checked && next.status === 'completed') {
+        const incoming = new Set(imported.map(cachedRecord).filter(Boolean));
+        if (incoming.size && smart.hasSimilar(incoming, records.values())) {
+          notify('新导入的图片中发现相似素材，可在「重复素材整理」中查看。');
+        }
+      }
+      scheduleAnalysis();
       if (next.status === 'completed' && pending) await pending.complete(next);
       startPendingComparison();
     }
@@ -462,6 +569,8 @@
       tolerance.select.value = filter.tolerance || 'standard';
       ocrMode.select.value = filter.ocrMode || 'phrase';
       ocr.value = filter.ocr;
+      for (const [key, control] of selectors) control.value = filter.facets?.[key] || '';
+      showSuggestions();
       showState();
       if (sourceColor) hex.focus();
       try {
@@ -490,7 +599,8 @@
     }
 
     function readSelection() {
-      return normalizeFilters({ color: hexColor(hex.value), colors: [...selectedShades], colorMatch: colorMatch.select.value,
+      const facets = Object.fromEntries(selectors.map(([key, control]) => [key, control.value]));
+      return normalizeFilters({ facets, color: hexColor(hex.value), colors: [...selectedShades], colorMatch: colorMatch.select.value,
         tolerance: tolerance.select.value, ocr: ocr.value, ocrMode: ocrMode.select.value });
     }
 
@@ -589,15 +699,17 @@
       openColor: color => open(null, color),
       describe(value) {
         const rule = normalizeFilters(value);
-        return [['配色', colorLabel(rule)], ['图片文字', textLabel(rule)]].filter(([, label]) => label);
+        return [['配色', colorLabel(rule)], ['图片文字', textLabel(rule)], ...Object.entries(rule.facets || {})].filter(([, label]) => label);
       },
       snapshot: () => ({ ...filter }),
       record: cachedRecord,
       clearsSimilarity: () => { if (similar) { similar = null; renderChips(); } },
-      get active() { return !!(colorTest || textTest || similar); },
+      get active() { return !!(colorTest || textTest || similar || filter.facets); },
       get comparison() { return similar; },
       matches(asset) {
         if (similar) return similar.ranks.has(asset.id);
+        if (filter.facets && ((asset.kind !== 'image' && asset.extension !== 'livp') ||
+            !smart.matches(asset, filter.facets))) return false;
         if (!colorTest && !textTest) return true;
         const row = cachedRecord(asset);
         return !!row && (!colorTest || colorTest(row)) && (!textTest || textTest(row));

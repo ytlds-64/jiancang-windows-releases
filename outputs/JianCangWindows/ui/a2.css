@@ -153,11 +153,12 @@ body .brand { gap: 9px; font-size: 19px; letter-spacing: .03em; padding: 0; }
 .inspector-editor .inspector-note-text { color: var(--muted) !important; margin: 0; font-size: var(--inspector-text-size); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inspector-editor .a2-edit-note { justify-self: end; z-index: 1; color: var(--accent); margin: 6px 0 -36px; }
 .a2-edit-note svg { width: 16px; height: 16px; }
-.inspector-editor .inspector-palette { align-items: center; gap: 6px; }
+.inspector-editor .inspector-palette { align-items: center; flex-wrap: nowrap; gap: 5px; }
+.inspector-editor .inspector-palette-copy { flex: 0 0 auto; white-space: nowrap; }
 .inspector-editor .inspector-palette-copy { order: -1; margin: 0 auto 0 0; padding: 0; font-size: var(--inspector-text-size); font-weight: 550; color: var(--ink); }
 
 .inspector-editor .inspector-palette-copy svg { display: none; }
-.inspector-editor .inspector-swatch { width: clamp(21px, 2.7vw, 37px); height: auto; aspect-ratio: 1; border-radius: 8px; }
+.inspector-editor .inspector-swatch { min-width: 0; flex: 0 1 37px; width: clamp(21px, 2.7vw, 37px); height: auto; aspect-ratio: 1; border-radius: 8px; }
 .a2-rate { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .a2-rate > span { margin-right: auto; }
 .a2-rate dd { margin: 0; }
@@ -225,3 +226,12 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
   .workspace .preview-panel { position: static; grid-area: 1 / 3; width: 100%; box-shadow: none; }
   .workspace .preview-head .preview-head-actions #close-preview-button { display: inline-flex; }
 }
+
+.post-stack-option input { width: 17px; height: 17px; accent-color: var(--accent); }
+.asset-picture .post-stack-count {
+  position: absolute; z-index: 4; left: 6px; top: 6px; display: inline-flex;
+  min-width: 34px; height: 24px; padding: 0 6px; align-items: center; justify-content: center;
+  font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; border-radius: 7px;
+  background: rgb(26 22 20 / 78%); color: white; cursor: pointer; pointer-events: auto;
+}
+.asset-picture .post-stack-count:hover { background: #24211e; }

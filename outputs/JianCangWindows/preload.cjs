@@ -87,6 +87,7 @@ contextBridge.exposeInMainWorld('jiancang', {
   restoreLocalBackupSnapshot: (name, token, snapshotId) => ipcRenderer.invoke('local-backup:restore-snapshot', name, token, snapshotId),
   cancelLocalBackup: () => ipcRenderer.invoke('local-backup:cancel'),
   onLocalBackupProgress: listener => onChange('local-backup:progress', listener),
+  offlineProjects: (action, detail) => ipcRenderer.invoke('storage:offline-projects', action, detail),
   storageStatus: () => ipcRenderer.invoke('storage:status'),
   clearThumbnailStorage: () => ipcRenderer.invoke('storage:clear-thumbnails'),
   cloudOriginalStatus: (id, query) => ipcRenderer.invoke('cloud-originals:status', id, query),

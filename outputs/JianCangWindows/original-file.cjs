@@ -15,24 +15,29 @@ const maxVerifiedPaths = 256;
 const run = promisify(execFile);
 
 async function localFileAvailability(files, signal) {
-  if (process.platform !== 'win32') return files.map(() => true);
+  const attributes = await localFileAttributes(files, signal);
+  return attributes.map(value => value !== null && (value & 0x441000) === 0);
+}
+
+async function localFileAttributes(files, signal) {
+  if (process.platform !== 'win32') return files.map(() => 0);
   const windows = process.env.SystemRoot;
-  if (!windows || !path.isAbsolute(windows)) return files.map(() => false);
+  if (!windows || !path.isAbsolute(windows)) return files.map(() => null);
   // Cloud Files can report the full logical size before downloading anything.
   // Check offline/recall flags without opening a data handle. Pass filenames as
   // encoded JSON on stdin, so filenames stay outside the PowerShell program.
   const shell = path.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = '$json=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine())); ' +
     'foreach ($file in (ConvertFrom-Json -InputObject $json)) { ' +
-    'try { if (([int][IO.File]::GetAttributes($file) -band 0x441000) -eq 0) { "1" } else { "0" } } catch { "0" } }';
+    'try { [int][IO.File]::GetAttributes($file) } catch { "-" } }';
   const encoded = Buffer.from(script, 'utf16le').toString('base64');
   const task = run(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-    { signal, timeout: 3000, windowsHide: true, maxBuffer: 4096 });
+    { signal, timeout: 3000, windowsHide: true, maxBuffer: 4096 + 16 * files.length });
   task.child.stdin?.on('error', () => {});
   task.child.stdin?.end(Buffer.from(JSON.stringify(files), 'utf8').toString('base64') + '\n');
   const { stdout } = await task;
   const flags = stdout.trim().split(/\r?\n/);
-  return files.map((_, index) => flags.length === files.length && flags[index] === '1');
+  return files.map((_, index) => flags.length === files.length && /^\d+$/.test(flags[index]) ? Number(flags[index]) : null);
 }
 
 function isWithin(root, candidate) {
@@ -306,4 +311,4 @@ function exportFilename(name, extension) {
 }
 
 module.exports = { isWithin, openContainedFile, openOriginal, openVerifiedOriginal, readStableBytes, readStablePrefix, exportVerified, exportReadOnly, exportCapturedFrame, validateExportTarget,
-  withVerifiedThumbnailFile, withReadOnlyThumbnailFile, parseByteRange, exportFilename, hashOriginalCandidate, localFileAvailability };
+  withVerifiedThumbnailFile, withReadOnlyThumbnailFile, parseByteRange, exportFilename, hashOriginalCandidate, localFileAvailability, localFileAttributes };

@@ -4,6 +4,7 @@ const { fork } = require('node:child_process');
 const path = require('node:path');
 const { spreadsheetCell } = require('../../asset-clipboard.cjs');
 const { createCloudOriginalReader } = require('../../cloud-original-process.cjs');
+const { OfflineProjects } = require('./offline-projects.cjs');
 const { CloudOriginalQueue } = require('../../cloud-original-queue.cjs');
 
 const cloudKinds = new Set(['jiancang', 'eagle']);
@@ -38,6 +39,7 @@ class CloudService {
     this.library = library;
     this.thumbnailCache = thumbnailCache;
     this.onChange = onChange;
+    this.projects = new OfflineProjects(this, readOriginal);
     this.#queue = new CloudOriginalQueue({
       directory: path.join(library.profile, 'cloud-originals-v1'),
       resolve: (reference, options) => this.resolve(reference, options),
@@ -47,7 +49,7 @@ class CloudService {
   }
 
   static handles(name) {
-    return name.startsWith('cloud-originals:') || name === 'storage:status' || name === 'storage:clear-thumbnails';
+    return name === 'storage:offline-projects' || name.startsWith('cloud-originals:') || name === 'storage:status' || name === 'storage:clear-thumbnails';
   }
 
   async initialize() {
@@ -70,7 +72,7 @@ class CloudService {
     this.#closed = true;
     this.#ready = false;
     this.#refreshAfterDownload.clear();
-    return this.#queue.close();
+    return Promise.all([this.#queue.close(), this.projects.close()]);
   }
 
   discard(id) {
@@ -204,6 +206,7 @@ class CloudService {
   command(name, [id, detail] = []) {
     if (name === 'storage:status' || name === 'storage:clear-thumbnails') return this.storage(name === 'storage:clear-thumbnails');
     if (!this.#ready) throw new Error('无法打开原件取回队列，请重启见藏。');
+    if (name === 'storage:offline-projects') return this.projects.command(id, detail);
     this.entry(id);
     switch (name) {
       case 'cloud-originals:status': return { ok: true, ...this.#queue.status(id, detail ?? {}) };

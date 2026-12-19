@@ -70,6 +70,14 @@
     const notice = element('p', 'storage-notice');
     notice.hidden = true;
     notice.setAttribute('role', 'status');
+    if (window.jiancangTauriPlatform && bridge.offlineProjects && window.createOfflineProjects) {
+      const projects = window.createOfflineProjects({ bridge, element, button, formatBytes });
+      const group = element('section', 'storage-cache');
+      const label = element('div', 'storage-cache-info');
+      label.append(element('h3', '', '项目离线'), element('p', 'storage-detail', '在本机持续保留集合、选片清单或灵感板的原件。'));
+      group.append(label, button('管理离线项目', 'outline-button', projects.open));
+      body.append(group);
+    }
     body.append(cache, libraries, notice);
     dialog.append(header, body);
 

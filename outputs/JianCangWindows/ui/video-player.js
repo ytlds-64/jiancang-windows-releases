@@ -48,6 +48,9 @@
     return positionsByKey.get(storageKey);
   }
 
+  window.jianCangVideoTime = id => readPositions('jiancang.video.positions.v1').get(id) || 0;
+  window.setJianCangVideoTime = (id, seconds) => storePosition('jiancang.video.positions.v1', id, seconds);
+
   function storePosition(storageKey, key, seconds) {
     const positions = readPositions(storageKey);
     if (positions.get(key) === seconds || (!seconds && !positions.has(key))) return;
@@ -757,7 +760,7 @@
     signal.addEventListener('abort', hide, { once: true });
   }
 
-  function createMediaPlayer(media, { poster, autoplay = true, resourceKey, saveFrame, saveNotes, noteSync, audio, fetchSeekFrame } = {}) {
+  function createMediaPlayer(media, { poster, autoplay = true, resourceKey, saveFrame, saveNotes, noteSync, audio, fetchSeekFrame, onPosition } = {}) {
     const controller = new AbortController();
     const { signal } = controller;
     const element = makeElement('div', 'desktop-video-player');
@@ -883,6 +886,7 @@
       const remaining = length - seconds;
       const next = media.ended || remaining <= Math.min(0.6, length * 0.08) ? 0 : Math.round(seconds * 20) / 20;
       storePosition(storageKey, resourceKey, next);
+      onPosition?.(resourceKey, next);
     }
 
     function restorePosition() {

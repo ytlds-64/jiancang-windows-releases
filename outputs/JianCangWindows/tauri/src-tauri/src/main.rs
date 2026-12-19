@@ -666,6 +666,7 @@ async fn library_command(
         | "edit:upload-begin"
         | "edit:upload-append"
         | "edit:upload-discard"
+        | "storage:offline-projects"
         | "storage:status"
         | "storage:clear-thumbnails"
         | "cloud-originals:status"

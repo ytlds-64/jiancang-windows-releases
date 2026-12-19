@@ -128,6 +128,17 @@ let restoreFocus = null;
 let busy = false;
 let toastTimer;
 let visibleAssets = [];
+const visiblePositions = new Map();
+const photoStacks = window.createJianCangPhotoStacks(localStorage, message => showToast(message));
+const stackOption = document.getElementById('post-stack-enabled');
+stackOption.checked = photoStacks.enabled;
+stackOption.addEventListener('change', () => {
+  photoStacks.setEnabled(stackOption.checked);
+  renderGallery({ animate: false, preserveViewport: true });
+});
+function changeStack(id, type) {
+  if (photoStacks.action(id, type)) renderGallery({ animate: false, preserveViewport: true });
+}
 let visibleImports = [];
 let importPreviewFrame = 0;
 let previewableAssets = [];
@@ -215,7 +226,13 @@ const boards = window.createJianCangProjectBoards({ getAssets: () => visibleAsse
   getImage: asset => assetURL('board-image', asset), exportBoard: bridge.exportBoard,
   getLibraries: () => state.libraries, importProject: bridge.importBoardProject, bridge,
   exportOriginals: board => exportTools.openBoard(board), notify: showToast });
+const browseHandoff = window.createBrowseHandoff({
+  bridge, view: captureView, notify: showToast, resume: resumeHandoff,
+  getLibraries: () => state.libraries.filter(entry => entry.kind === 'jiancang' && entry.status === 'available' && entry.format === 6 && entry.libraryId),
+  getAsset: (registrationId, id) => boardAsset({ registrationId, id }),
+});
 const pickingShortlists = window.createJianCangPickingShortlists({
+  handoff: browseHandoff,
   bridge,
   libraries: () => state.libraries.filter(entry => entry.kind === 'jiancang' && entry.status === 'available' && entry.format === 6),
   getAsset: (registrationId, id) => boardAsset({ registrationId, id }),
@@ -264,6 +281,19 @@ const readingDiagnostics = window.createJianCangLibraryDiagnostics({ dialog: war
 });
 const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
+  getCollections: () => browseCatalog?.collections || [], canFile: writableAsset,
+  async fileAsset(asset, collection) {
+    const prefix = asset.sourceLibraryId + ':';
+    const current = browseCatalog?.assets.find(item => item.id === asset.id);
+    if (!current || current.trashed || current.collectionIds.length || !writableAsset(current) ||
+        !collection.id.startsWith(prefix) || !browseCatalog.collections.some(item => item.id === collection.id)) {
+      throw new Error('素材或集合已变化，请重新打开智能整理。');
+    }
+    const result = await mutateLocal(current.sourceLibraryId, { action: 'edit',
+      ids: [current.sourceAssetId], addCollectionIds: [collection.id.slice(prefix.length)] });
+    if (!result?.ok) throw new Error(result?.message || '加入集合失败，请重试。');
+    if (result.state) setState(result.state);
+  },
   onChange({ refresh = false } = {}) {
     selectionKey = '';
     if (!refresh) resetGallery();
@@ -489,6 +519,7 @@ function updateSelectionStash(assets, action) {
 
 function rememberView(asset) {
   if (asset.trashed) return;
+  browseHandoff.remember(asset);
   const isNew = !recentlyViewed.has(asset.id);
   recentlyViewed.delete(asset.id);
   lastViewTime = Math.max(lastViewTime + 1, Date.now());
@@ -2106,12 +2137,13 @@ async function showAssetMenu(asset, card, media, event) {
     const player = media && livePhotoPlayers.get(media);
     const live = player?.assetId === asset.id ? player : null;
     const action = await bridge.assetMenu(asset.sourceAssetId, asset.sourceLibraryId, {
-      anchor, ...(live && { liveLoop: livePhotoLoops.has(asset.id) }),
+      anchor, stack: photoStacks.status(asset.id), ...(live && { liveLoop: livePhotoLoops.has(asset.id) }),
       ...(asset.trashed && { purgeBusy: trashActionBusy() || trashWriteInProgress(asset.sourceLibraryId) }),
       ...(!asset.trashed && { stash: selectionStash.has(asset.id) ? 'remove' : 'add' }),
     });
     const current = assetById.get(asset.id);
     if (!current) return;
+    if (action?.startsWith('stack-')) { changeStack(current.id, action); return; }
     if (action === 'stash-add' || action === 'stash-remove') {
       updateSelectionStash([current], action === 'stash-add' ? 'add' : 'remove');
       return;
@@ -2212,6 +2244,37 @@ function openFoundCollection(item) {
   byId('collection-tree').querySelector('.is-current')?.scrollIntoView({ block: 'nearest' });
 }
 
+function resumeHandoff(source, position) {
+  const asset = boardAsset({ registrationId: source.id, id: position.assetID });
+  if (!asset) return showToast('素材尚未同步，稍后再试。');
+  recordNavigation();
+  if (scopeId !== source.id) void selectScope(source.id, { record: false });
+  assetSearch.close();
+  assetSearch.restore('');
+  assetFilters.reset({ notify: false });
+  visual.restore({}, false);
+  assetFilters.kind = position.kind || 'all';
+  assetFilters.restore({ aspect: position.orientation || '', rating: position.minimumRating ? String(position.minimumRating) : '' }, { notify: false });
+  const destination = position.collectionID && collectionKey(source.id, position.collectionID);
+  const useCollection = destination && asset.collectionIds.includes(destination) && directories.has(destination);
+  if (useCollection) revealCollectionAncestors(destination);
+  selectView(useCollection ? 'collection' : position.favoritesOnly && asset.favorite ? 'favorites' : 'all',
+    useCollection ? destination : null, { record: false });
+  changeStack(asset.id, 'stack-reveal');
+  let card = continuous.focus(asset.id);
+  if (!card) {
+    // Collection membership, ratings and orientation can change independently on another device.
+    assetFilters.reset({ notify: false });
+    selectView('all', null, { record: false });
+    changeStack(asset.id, 'stack-reveal');
+    card = continuous.focus(asset.id);
+  }
+  if (!card) return showToast('暂时找不到素材，请刷新素材库。');
+  if (asset.kind === 'video') window.setJianCangVideoTime(asset.id, position.seconds);
+  selectAsset(asset.id, card);
+  openViewer(asset, card);
+}
+
 function locateReadingAsset(libraryId, sourceId, destinationId) {
   const catalog = catalogEntries().find(entry => entry.libraryId === libraryId);
   const asset = catalog?.library.assets.find(item => item.id === sourceId);
@@ -2229,6 +2292,7 @@ function locateReadingAsset(libraryId, sourceId, destinationId) {
   if (destination) revealCollectionAncestors(destination.id);
   selectView(asset.trashed ? 'trash' : destination ? 'collection' : 'all', destination?.id ?? null, { record: false });
   const id = collectionKey(libraryId, sourceId);
+  changeStack(id, 'stack-reveal');
   const card = continuous.focus(id);
   if (!card) return { ok: false, message: '这个素材暂不可定位，请重新读取素材库。' };
   selectAsset(id, card);
@@ -2771,12 +2835,30 @@ function mountCardThumbnail(picture, asset, button) {
 
 function cardKey(asset, isList) {
   if (asset.importing) return JSON.stringify([asset.name, asset.sourceName, asset.extension]);
-  return JSON.stringify([asset.name, asset.sourceName, assetPreviewRevision(asset), asset.trashed, writableAsset(asset),
+  return JSON.stringify([asset.name, asset.sourceName, assetPreviewRevision(asset), asset.trashed, writableAsset(asset), photoStacks.badges.get(asset.id),
     isList ? [asset.importedAt, asset.rating] : scopeId === null && catalogEntries().length > 1]);
 }
 
 function updateCard(button, asset) {
   const picture = button.querySelector('.asset-picture');
+  const count = photoStacks.badges.get(asset.id);
+  let stack = picture?.querySelector('.post-stack-count');
+  if (picture && count && !stack) {
+    stack = node('span', 'post-stack-count');
+    stack.addEventListener('pointerdown', event => event.stopPropagation());
+    stack.addEventListener('dblclick', event => event.stopPropagation());
+    stack.addEventListener('click', event => {
+      event.stopPropagation();
+      if (!batchMode) changeStack(asset.id, 'stack-toggle');
+    });
+    picture.append(stack);
+  }
+  if (!count) stack?.remove();
+  else if (stack) {
+    stack.textContent = (count > 0 ? '▸ ' : '▾ ') + Math.abs(count);
+    stack.title = count > 0 ? '展开这组' : '收起这组';
+    stack.setAttribute('aria-label', stack.title + '，' + Math.abs(count) + ' 份素材');
+  }
   const badge = picture?.querySelector('.asset-favorite');
   if (!favoriteValue(asset)) { badge?.remove(); return; }
   if (!picture || badge) return;
@@ -2869,7 +2951,10 @@ function makeCard(asset, isList) {
   });
   button.addEventListener('dblclick', () => {
     const current = assetById.get(asset.id);
-    if (!batchMode && current) openViewer(current, button);
+    if (!batchMode && current) {
+      if (photoStacks.badges.get(asset.id) > 0) changeStack(asset.id, 'stack-toggle');
+      else openViewer(current, button);
+    }
   });
   return button;
 }
@@ -2960,7 +3045,9 @@ function renderGallery({ animate = true, preserveViewport = false } = {}) {
   cancelMarquee();
   galleryTitle();
   byId('sort-select').querySelector('option[value="recent"]').textContent = section === 'recent' ? '最近查看' : '最近添加';
-  visibleAssets = browseAssets();
+  visibleAssets = photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
+  visiblePositions.clear();
+  visibleAssets.forEach((asset, index) => visiblePositions.set(asset.id, index));
   if (batchMode) {
     const visible = new Set(visibleAssets.map(asset => asset.id));
     const remaining = new Set([...batchIds].filter(id => visible.has(id)));
@@ -2984,7 +3071,7 @@ function renderGallery({ animate = true, preserveViewport = false } = {}) {
       } else closeViewer({ restore: false });
     } else closeViewer({ restore: false });
   }
-  if (selectedId && !visibleAssets.some(asset => asset.id === selectedId)) selectedId = null;
+  if (selectedId && !visiblePositions.has(selectedId)) selectedId = null;
   renderGalleryGrid({ animate, preserveViewport });
   updateAssetListControls();
   updateBatchActions();
@@ -3081,6 +3168,7 @@ function applyAssetSelection(ids, primary) {
 }
 
 function selectAsset(id, focusFrom) {
+  if (focusFrom && id) browseHandoff.remember(assetById.get(id));
   if (focusFrom) restoreFocus = id;
   batchAnchor = id;
   applyAssetSelection(new Set(id ? [id] : []), id);
@@ -3099,8 +3187,8 @@ function endBatchSelection() {
 
 function selectAssetRange(id, from, additive) {
   const anchor = batchAnchor ?? from ?? id;
-  const start = visibleAssets.findIndex(asset => asset.id === anchor);
-  const end = visibleAssets.findIndex(asset => asset.id === id);
+  const start = visiblePositions.get(anchor) ?? -1;
+  const end = visiblePositions.get(id) ?? -1;
   if (start < 0 || end < 0) { selectAsset(id); return; }
   const ids = additive ? currentSelectionIds() : new Set();
   for (let i = Math.min(start, end); i <= Math.max(start, end); i++) ids.add(visibleAssets[i].id);
@@ -3148,6 +3236,13 @@ async function showBatchMenu(anchor, position) {
     () => batchOrganize('rating', value), { check: 'radio', checked: metadata.every(asset => (asset.rating ?? 0) === value) }));
   const groups = [
     [
+      !trash && selected.length > 1 && selected.every(a => !a.importing && a.sourceLibraryId === selected[0].sourceLibraryId) &&
+        item('组成一组', assets => {
+          if (!photoStacks.group(assets)) return;
+          endBatchSelection();
+          stackOption.checked = true;
+          renderGallery({ animate: false, preserveViewport: true });
+        }),
       canCompareImages(selected) && item('对照', compareSelectedImages, { enabled: true }),
       selected.some(canRetrieveOriginal) && item('取回原件…', openCloudOriginals),
       selected.some(imageConversion.canConvert) && item('转换图片…', assets => imageConversion.open(assets)),
@@ -3837,7 +3932,7 @@ function mountMedia(element, asset, onMediaChange) {
       write: (id, payload, expected) => bridge.studioWrite(syncLibrary.id, 'video-note', asset.sourceAssetId, id, payload, expected),
     } : undefined;
     viewer.player = window.createJianCangVideoPlayer(media, {
-      poster, noteSync, resourceKey: asset.id,
+      poster, noteSync, resourceKey: asset.id, onPosition: browseHandoff.videoTime,
       fetchSeekFrame: window.jiancangTauriPlatform?.fetchThumbnail && ((seekAt, signal) =>
         window.jiancangTauriPlatform.fetchThumbnail(assetURL('thumbnail', asset), { seekAt, signal })),
       saveFrame: (png, { width, height, seconds }) => bridge.saveVideoFrame({
@@ -3971,7 +4066,41 @@ function openViewer(asset, card) {
   viewerViewport.focus({ preventScroll: true });
 }
 
+// Keep at most the two adjacent downscaled previews. Never trigger an original
+// file download for a neighbor or run this work during rapid page changes.
+let warmTimer;
+const warmPhotos = new Map();
+function warmViewer(index) {
+  clearTimeout(warmTimer);
+  warmTimer = setTimeout(() => {
+    if (!viewer || previewIndices.get(viewer.assetId) !== index) return;
+    const wanted = new Set();
+    for (const i of [index + 1, index - 1]) {
+      const a = previewableAssets[i];
+      if (a?.kind !== 'image' || a.trashed || a.importing || !a.available) continue;
+      const local = a.sourceKind === 'local' && a.byteCount > 0 && a.byteCount <= 3000000 &&
+        a.width > 0 && a.height > 0 && a.width * a.height <= 4000000 && ['jpg','jpeg','png','webp'].includes(a.extension);
+      if (!local && !a.thumbnailPath && !a.thumbnailAvailable) continue;
+      wanted.add(assetURL(local ? 'original' : 'thumbnail', a));
+    }
+    for (const [url, image] of warmPhotos) {
+      if (!wanted.has(url)) { image.removeAttribute('src'); warmPhotos.delete(url); }
+    }
+    for (const url of wanted) {
+      if (warmPhotos.has(url)) continue;
+      const image = new Image();
+      image.decoding = 'async';
+      image.fetchPriority = 'low';
+      image.src = url;
+      warmPhotos.set(url, image);
+      image.decode().catch(() => { if (warmPhotos.get(url) === image) warmPhotos.delete(url); });
+    }
+  }, 140);
+}
 function closeViewer({ restore = true } = {}) {
+  clearTimeout(warmTimer);
+  for (const image of warmPhotos.values()) image.removeAttribute('src');
+  warmPhotos.clear();
   if (!viewer) return;
   if (viewer.closing && restore) return;
   cancelViewerMotion();
@@ -4035,6 +4164,7 @@ function updateViewer() {
     return;
   }
   const asset = previewableAssets[index];
+  warmViewer(index);
   viewerElement.setAttribute('aria-label', `预览 ${asset.name}`);
   byId('viewer-position').textContent = `${counts.format(index + 1)} / ${counts.format(previewableAssets.length)}`;
   byId('viewer-previous').disabled = index === 0;
@@ -6161,6 +6291,10 @@ for (const command of appMenuCommands) {
   });
 }
 
+byId('browse-handoff').addEventListener('click', () => {
+  appMenu.hidePopover();
+  browseHandoff.show();
+});
 byId('open-browser-capture').addEventListener('click', () => {
   appMenu.hidePopover();
   void browserCaptureTools.open();

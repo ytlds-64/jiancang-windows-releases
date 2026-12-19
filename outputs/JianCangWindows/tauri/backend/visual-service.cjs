@@ -172,7 +172,7 @@ class VisualService {
     if (!this.index) throw new Error('无法读取本机图片索引。');
 
     switch (name) {
-      case 'visual:lookup': return this.index.lookup(this.refs(args[0]), { includeFailures: true });
+      case 'visual:lookup': return this.index.lookup(this.refs(args[0]), { includeFailures: true, includeImportSignatures: true });
       case 'visual:start':
         if (!this.library.ffmpeg) throw new Error('缺少本机图片解码组件。');
         return this.index.start(this.refs(args[0], true), { ocr: args[1] === true, retryFailures: args[2] !== false });

@@ -51,6 +51,7 @@
     <script src="./natural-image-search.js" defer></script>
     <script src="./library-diagnostics.js" defer></script>
     <script src="./smart-collections.js" defer></script>
+    <script src="./smart-curation.js" defer></script>
     <script src="./visual-tools.js" defer></script>
     <script src="./duplicate-review.js" defer></script>
     <script src="./tag-manager.js" defer></script>
@@ -62,6 +63,7 @@
     <script src="./image-conversion.js" defer></script>
     <script src="./video-trim.js" defer></script>
     <script src="./local-backup.js" defer></script>
+    <script src="./offline-projects.js" defer></script>
     <script src="./storage-management.js" defer></script>
     <script src="./cloud-originals.js" defer></script>
     <script src="./sync-conflicts.js" defer></script>
@@ -75,8 +77,10 @@
     <script src="./windows-update.js" defer></script>
     <link rel="stylesheet" href="./a2.css">
     <link rel="stylesheet" href="./dialogs.css">
+    <script src="./photo-stacks.js" defer></script>
     <script src="./a2.js" defer></script>
     <script src="./asset-context-menu.js" defer></script>
+    <script src="./handoff.js" defer></script>
     <script src="./renderer.js" defer></script>
   </head>
   <body>
@@ -246,7 +250,8 @@
               <span data-icon="image" aria-hidden="true"></span>
               <input id="thumbnail-size" type="range" min="108" max="310" step="2" value="170" aria-label="缩略图大小">
             </label>
-            </div><button id="toggle-captions" type="button" class="icon-button" aria-label="显示素材名称" aria-pressed="true" title="显示素材名称" data-icon="captions"></button>
+            </div><label class="a2-row post-stack-option"><span>同帖素材成组</span><input type="checkbox" id="post-stack-enabled"></label>
+            <button id="toggle-captions" type="button" class="icon-button" aria-label="显示素材名称" aria-pressed="true" title="显示素材名称" data-icon="captions"></button>
             </div><span class="options-divider" aria-hidden="true"></span>
           </div>
         </header>
@@ -569,6 +574,7 @@
         </button>
       </div>
       <div class="app-menu-group" role="group" aria-label="显示">
+        <button type="button" id="browse-handoff" class="app-menu-command" aria-haspopup="dialog"><span data-icon="history" aria-hidden="true"></span><span>跨端接续</span></button>
         <button type="button" class="app-menu-command" data-app-command="picking-shortlists-button"><span data-icon="multiselect"></span><span>选片清单</span></button>
         <button type="button" class="app-menu-command" data-app-command="local-undo-button"><span data-icon="undo"></span><span>撤销整理</span></button>
         <button type="button" class="app-menu-command" data-app-command="local-redo-button"><span data-icon="redo"></span><span>重做整理</span></button>

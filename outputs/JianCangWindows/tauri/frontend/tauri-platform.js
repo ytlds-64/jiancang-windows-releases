@@ -410,6 +410,11 @@
     const copyToLocal = entry?.kind === 'eagle' && destinations.every(other => other.kind === 'local');
     const actions = [
       menuItem('打开预览', 'preview', !!previewable),
+      ...(options?.stack ? [
+        menuItem(options.stack.expanded ? '收起这组' : '展开这组（' + options.stack.count + '）', 'stack-toggle'),
+        menuItem('设为组封面', 'stack-cover'),
+        menuItem('从组中取出', 'stack-detach'),
+      ] : []),
       ...(available && !trashed && defaultApplicationExtensions.has(extension)
         ? [menuItem('用默认应用打开', 'open-default')] : []),
       menuItem('打开置顶参考窗', 'reference', image),

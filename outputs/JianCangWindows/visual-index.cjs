@@ -361,7 +361,7 @@ class VisualIndex {
     return Boolean(this.#statements.readFailure.get(reference.registrationId, reference.assetId, reference.revision, reference.inputState));
   }
 
-  lookup(references, { includeSignatures = false, includeFailures = false } = {}) {
+  lookup(references, { includeSignatures = false, includeFailures = false, includeImportSignatures = false } = {}) {
     if (!this.#db) return [];
     return referenceList(references, true).flatMap(reference => {
       const row = this.#read(reference);
@@ -371,8 +371,9 @@ class VisualIndex {
       }
       return row ? [{ registrationId: reference.registrationId, assetId: reference.assetId,
         revision: reference.revision, primaryColor: row.color, palette: JSON.parse(row.palette),
-        ...(includeSignatures ? { previewHash: row.preview_hash, visualHash: row.hash, flat: Boolean(row.flat), aspect: row.aspect }
-          : { text: row.text, ocrStatus: row.ocr }) }] : [];
+        ...((includeSignatures || includeImportSignatures) && { previewHash: row.preview_hash, visualHash: row.hash,
+          flat: Boolean(row.flat), aspect: row.aspect }),
+        ...(!includeSignatures && { text: row.text, ocrStatus: row.ocr }) }] : [];
     });
   }
 

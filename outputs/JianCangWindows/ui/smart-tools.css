@@ -212,3 +212,12 @@
 .visual-ocr-details { margin: 13px 0 0; }
 .visual-ocr-details summary { cursor: pointer; }
 .visual-ocr-details p { max-height: 215px; overflow: auto; white-space: pre-wrap; user-select: text; overflow-wrap: anywhere; }
+
+.visual-lookup .curation-facets { grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 10px; }
+.curation-tools { border-top: 1px solid var(--line); padding-top: 14px; }
+.curation-tools summary { font-size: 15px; font-weight: 600; cursor: pointer; }
+.curation-tools label { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.curation-tools p, .curation-list small { color: var(--muted); font-size: 14px; }
+.curation-list > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; border-top: 1px solid var(--line); padding: 8px 0; }
+.curation-list span, .curation-list small, .curation-list button { display: block; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.curation-list button { max-width: 52%; flex-shrink: 0; }

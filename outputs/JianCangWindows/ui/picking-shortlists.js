@@ -1,7 +1,7 @@
 'use strict';
 
 window.createJianCangPickingShortlists = function createPickingShortlists({
-  bridge, libraries, getAsset, onExport, onRate,
+  bridge, libraries, getAsset, onExport, onRate, handoff,
 }) {
   const node = (tag, text, className) => {
     const element = document.createElement(tag);
@@ -90,14 +90,37 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       });
       exportButton.disabled = true;
       list.append(exportButton);
+      const checks = new Map();
+      if (handoff?.enabled(source)) {
+        const restore = button('恢复上次勾选', async () => {
+          restore.disabled = true;
+          try {
+            const ids = await handoff.selection(source, target.id);
+            if (!restore.isConnected || !handoff.enabled(source)) return;
+            if (!ids) { restore.textContent = '暂无同步进度'; return; }
+            const incoming = new Set(ids);
+            chosen.clear();
+            for (const [id, check] of checks) {
+              check.checked = !check.disabled && incoming.has(id);
+              if (check.checked) chosen.add(id);
+            }
+            exportButton.disabled = !chosen.size;
+            restore.textContent = '已恢复 ' + chosen.size + ' 项';
+          } catch { restore.textContent = '重试恢复勾选'; }
+          finally { restore.disabled = false; }
+        });
+        list.append(restore);
+      }
       for (const [entry, asset] of loaded) {
         const row = node('div', '', 'picking-shortlists-row');
         const check = node('input');
         check.type = 'checkbox';
         check.disabled = !asset;
+        checks.set(entry.assetID, check);
         check.addEventListener('change', () => {
           if (check.checked) chosen.add(entry.assetID);
           else chosen.delete(entry.assetID);
+          handoff?.saveSelection(source, target.id, chosen);
           exportButton.disabled = !chosen.size;
         });
         const title = node('label');
