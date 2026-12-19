@@ -299,3 +299,55 @@ test('malformed records and symbolic links fail closed', async t => {
   }
   await assert.rejects(readLibrary(root), { code: 'UNSAFE_PATH' });
 });
+
+test('health check rejects a same-length replacement, reconnects renamed bytes and leaves the cloud manifest alone', async t => {
+  const root = await workspace(t, 6);
+  await publish(root, { counter: 1, number: 20, changes: assetFields() });
+  const original = ['集合', '项目', '样片.png'];
+  const record = JSON.stringify({ version: 1, paths: [original] });
+  const mapFile = await writeBlob(root, ['.locations', sha256 + '.' + id(20) + '.json'], record);
+  const wrong = Buffer.alloc(image.length, 33);
+  const primary = await writeBlob(root, original, wrong);
+  const alternate = await writeBlob(root, ['未分类', '手工改名.png']);
+  const audit = { requested: true, results: new Map() };
+  const verified = await readLibrary(root, { audit });
+  assert.equal(verified.originals.get(sha256), alternate);
+  assert.deepEqual(verified.originalCandidates.get(sha256), [alternate]);
+  assert.equal(verified.assets[0].originalHealth, 'reconnected');
+  assert.equal(audit.results.size, 2);
+  assert.equal(await fs.readFile(mapFile, 'utf8'), record);
+  assert.deepEqual(await fs.readFile(primary), wrong);
+  assert.deepEqual(await fs.readFile(alternate), image);
+  const next = { previous: audit.results, results: new Map() };
+  const refreshed = await readLibrary(root, { audit: next });
+  assert.equal(refreshed.originals.get(sha256), alternate);
+  assert.equal(next.results.get(primary), audit.results.get(primary));
+  assert.equal(next.results.get(alternate), audit.results.get(alternate));
+  await fs.writeFile(alternate, wrong);
+  const missing = await readLibrary(root, { audit: { requested: true, previous: next.results, results: new Map() } });
+  assert.equal(missing.originals.has(sha256), false);
+  assert.equal(missing.assets[0].originalHealth, 'mismatch');
+  assert.equal(missing.assets[0].available, false);
+  await fs.writeFile(primary, image);
+  const corrected = await readLibrary(root, { audit: { requested: true, previous: audit.results, results: new Map() } });
+  assert.equal(corrected.originals.get(sha256), primary);
+  assert.equal(corrected.assets[0].originalHealth, 'verified');
+});
+
+test('health check puts a verified mapped fallback first and excludes trash and sidecars from recovery', async t => {
+  const root = await workspace(t, 6);
+  await publish(root, { counter: 1, number: 20, changes: assetFields() });
+  const paths = [['集合', '项目', '同名.png'], ['未分类', '备用.png']];
+  await writeBlob(root, ['.locations', sha256 + '.' + id(20) + '.json'], JSON.stringify({ version: 1, paths }));
+  await writeBlob(root, paths[0], Buffer.alloc(image.length, 8));
+  const good = await writeBlob(root, paths[1]);
+  const audit = { requested: true, results: new Map() };
+  const result = await readLibrary(root, { audit });
+  assert.equal(result.assets[0].originalHealth, 'reconnected');
+  assert.deepEqual(result.originalCandidates.get(sha256), [good]);
+  await fs.rename(good, await writeBlob(root, ['回收站', '忽略.png']));
+  await writeBlob(root, ['.studio', 'v1', 'previews', sha256 + '.jpg']);
+  const unresolved = await readLibrary(root, { audit: { requested: true, results: new Map() } });
+  assert.equal(unresolved.originals.has(sha256), false);
+  assert.equal(unresolved.assets[0].originalHealth, 'mismatch');
+});

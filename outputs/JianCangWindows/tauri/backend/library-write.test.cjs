@@ -692,3 +692,32 @@ test('idle sync registers its device without publishing an asset change', async 
     assert.equal(report.state.library.assets.length, 0);
   } finally { await service.close(); }
 });
+
+test('sync health runs in read-only mode, hides private cache entries and refuses stale checks', async t => {
+  const directory = await temporary(t);
+  const root = path.join(directory, '同步健康');
+  await syncFixture(root, syncIdentity, 6);
+  const writer = new DirectorySyncWriter({ directory: path.join(directory, 'seed') });
+  await writer.initialize();
+  try {
+    const result = await writer.upload({ root, libraryId: syncIdentity }, {
+      jobId: randomUUID(), filename: '样片.png', bytes: image,
+    });
+    assert.equal(result.pending, 0);
+  } finally { await writer.close(); }
+  const service = new LibraryService(path.join(directory, 'profile'));
+  await service.initialize();
+  try {
+    const { activeLibraryId: id } = await service.command('library:choose', ['jiancang', root]);
+    const result = await service.command('sync:check-originals', [id]);
+    assert.equal(result.state.library.assets[0].originalHealth, 'verified');
+    assert.equal(result.state.libraries.find(i => i.id === id).syncWritable, false);
+    assert.equal(JSON.stringify(result).includes('sourceChecks'), false);
+    assert.equal(service.catalogs.get(id).sourceChecks.size, 1);
+    const pending = service.command('sync:check-originals', [id]);
+    await assert.rejects(service.command('sync:check-originals', [id]), /正在检查/);
+    service.catalogs.get(id).cacheKey = randomUUID();
+    await assert.rejects(pending, /发生变化/);
+    assert.equal((await service.command('library:refresh', [id])).library.assets[0].originalHealth, 'verified');
+  } finally { await service.close(); }
+});

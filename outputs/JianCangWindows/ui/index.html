@@ -521,6 +521,14 @@
       <div class="dialog-head"><h2 id="sync-write-title"><span data-icon="cloud" aria-hidden="true"></span>同步状态</h2><button id="sync-write-close" type="button" class="icon-button" aria-label="关闭同步状态" data-icon="close"></button></div>
       <div class="local-intake-body">
         <p class="sync-write-description" id="sync-write-description"></p>
+        <section id="sync-health" hidden aria-labelledby="sync-health-title">
+          <div class="sync-health-head">
+            <h3 id="sync-health-title">同步健康检查</h3>
+            <button id="sync-health-run" type="button" class="outline-button">检查并自动修复</button>
+          </div>
+          <p id="sync-health-summary" role="status"></p>
+          <p id="sync-health-note"></p>
+        </section>
         <dl id="sync-write-details" class="sync-write-details"></dl>
         <details id="sync-write-devices" class="sync-write-diagnostics" hidden>
           <summary>各设备已读取的记录</summary>

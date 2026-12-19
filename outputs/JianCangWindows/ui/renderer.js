@@ -285,16 +285,23 @@ const readingDiagnostics = window.createJianCangLibraryDiagnostics({ dialog: war
 const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
   getCollections: () => browseCatalog?.collections || [], canFile: writableAsset,
-  async fileAsset(asset, collection) {
+  async fileAsset(asset, collection, tags = []) {
     const prefix = asset.sourceLibraryId + ':';
     const current = browseCatalog?.assets.find(item => item.id === asset.id);
-    if (!current || current.trashed || current.collectionIds.length || !writableAsset(current) ||
-        !collection.id.startsWith(prefix) || !browseCatalog.collections.some(item => item.id === collection.id)) {
+    const target = browseCatalog?.collections.find(item => item.id === collection.id);
+    const onlyTags = asset.collectionIds.length > 0;
+    if (!current || current.trashed || !writableAsset(current) || !target || target.name !== collection.name ||
+        current.sourceLibraryId !== asset.sourceLibraryId || current.sourceAssetId !== asset.sourceAssetId ||
+        !collection.id.startsWith(prefix) || current.name !== asset.name || current.note !== asset.note ||
+        JSON.stringify(current.collectionIds) !== JSON.stringify(asset.collectionIds) ||
+        JSON.stringify(current.tags) !== JSON.stringify(asset.tags) ||
+        (onlyTags && (!current.collectionIds.includes(collection.id) || !tags.length))) {
       throw new Error('素材或集合已变化，请重新打开智能整理。');
     }
-    const result = await mutateLocal(current.sourceLibraryId, { action: 'edit',
-      ids: [current.sourceAssetId], addCollectionIds: [collection.id.slice(prefix.length)] });
-    if (!result?.ok) throw new Error(result?.message || '加入集合失败，请重试。');
+    const result = await mutateLocal(current.sourceLibraryId, { action: 'edit', ids: [current.sourceAssetId],
+      ...(!onlyTags && { addCollectionIds: [collection.id.slice(prefix.length)] }),
+      ...(tags.length && { addTags: tags }) });
+    if (!result?.ok) throw new Error(result?.message || '应用整理建议失败，请重试。');
     if (result.state) setState(result.state);
   },
   onChange({ refresh = false } = {}) {
@@ -1554,10 +1561,58 @@ function openSyncPanel(id) {
   void refreshSyncBackfill('status');
 }
 
+const originalHealthLabels = {
+  cloud: '云端占位', missing: '原件路径缺失', mismatch: '原件内容不符',
+  unreadable: '本机暂不可读', unchecked: '待校验', oversized: '超过单次校验上限',
+  reconnected: '已在本机自动重连',
+};
+const healthSummaries = new WeakMap();
+let syncHealthChecking = null;
+
+function syncHealthSummary(library) {
+  if (library && healthSummaries.has(library)) return healthSummaries.get(library);
+  const issues = [], reconnected = [], previews = [];
+  const report = { total: 0, matched: 0, unverified: 0, disconnected: 0, cloud: 0, oversized: 0 };
+  for (const asset of library?.assets ?? []) {
+    if (asset.trashed || asset.kind === 'link') continue;
+    report.total++;
+    const status = asset.originalHealth;
+    if (status === 'reconnected' || status === 'verified') report.matched++;
+    else if (status === 'cloud') report.cloud++;
+    else if (status === 'oversized') report.oversized++;
+    else if (status === 'mismatch' || status === 'unreadable' || !asset.available) report.disconnected++;
+    else report.unverified++;
+    if (!asset.available || ['cloud', 'mismatch', 'unreadable', 'oversized', 'unchecked'].includes(status)) issues.push(asset);
+    else if (status === 'reconnected') reconnected.push(asset);
+    else if (['image','video'].includes(asset.kind) && asset.syncPreview !== 'present') previews.push(asset);
+  }
+  report.reconnected = reconnected.length;
+  report.affected = [...issues, ...reconnected, ...previews];
+  if (library) healthSummaries.set(library, report);
+  return report;
+}
+
 function renderSyncDiagnostics(entry, library) {
   const canPreviewShared = asset => asset.kind === 'image' || asset.kind === 'video';
-  const affected = library?.assets.filter(asset => !asset.trashed && asset.kind !== 'link' &&
-    (!asset.available || canPreviewShared(asset) && asset.syncPreview !== 'present')) ?? [];
+  const report = syncHealthSummary(library);
+  const { affected } = report;
+  const health = byId('sync-health');
+  health.hidden = !window.jiancangTauriPlatform?.checkSyncOriginals || entry.format !== 6 || !library;
+  if (!health.hidden) {
+    const running = syncHealthChecking === entry.id;
+    const check = byId('sync-health-run');
+    const labels = [`已校验 ${counts.format(report.matched)} / ${counts.format(report.total)} 份`];
+    for (const [value, label] of [[report.reconnected, '自动重连'], [report.disconnected, '需核对'],
+      [report.cloud, '云端占位'], [report.oversized, '大文件跳过'], [report.unverified, '待校验'],
+      [library.syncRead?.waiting, '待同步记录'], [library.syncConflicts, '冲突']]) {
+      if (value) labels.push(`${label} ${counts.format(value)}`);
+    }
+    check.textContent = running ? '检查中…' : '检查并自动修复';
+    check.disabled = syncPanelBusy || !!syncHealthChecking || !report.total;
+    health.setAttribute('aria-busy', String(running));
+    byId('sync-health-summary').textContent = running ? '正在后台核对原件，可以关闭此窗口。' : labels.join(' · ');
+    byId('sync-health-note').textContent = '只校验本机文件，内容一致才重连，不改动云端原件。单个文件上限 1 GiB，可分批检查。';
+  }
   const devices = library?.syncRead?.devices ?? [];
   const platformNames = { windows: 'Windows', mac: 'Mac', iphone: 'iPhone', ipad: 'iPad' };
   byId('sync-write-devices').hidden = !devices.length;
@@ -1567,17 +1622,17 @@ function renderSyncDiagnostics(entry, library) {
     return node('li', '', `${name} · ${counts.format(count)} 条 · 最新记录 ${counts.format(counter)}`);
   }));
   byId('sync-write-affected').hidden = !affected.length || entry.format !== 6;
-  byId('sync-write-affected-count').textContent = `需要处理的素材（${counts.format(affected.length)}）`;
+  byId('sync-write-affected-count').textContent = `原件与预览明细（${counts.format(affected.length)}）`;
   byId('sync-write-affected-list').replaceChildren(...affected.slice(0, syncAffectedLimit).map(asset => {
     const row = node('li');
-    const issues = [!asset.available ? '原件暂不可用' : '', asset.syncPreview === 'placeholder' ? '预览待接收' :
+    const issues = [originalHealthLabels[asset.originalHealth] || (!asset.available ? '原件暂不可用' : ''), asset.syncPreview === 'placeholder' ? '预览待接收' :
       canPreviewShared(asset) && asset.syncPreview !== 'present' ? '未发现同步预览' : ''].filter(Boolean).join(' · ');
     row.append(node('span', '', `${asset.name} · ${issues}`), makeButton('定位素材', null, 'outline-button', () => {
       byId('sync-write-dialog').close();
       const result = locateReadingAsset(entry.id, asset.id);
       if (!result.ok) showToast(result.message);
     }));
-    if (!asset.available) row.append(makeButton('取回原件', null, 'outline-button', () => {
+    if (!asset.available || asset.originalHealth === 'cloud') row.append(makeButton('取回原件', null, 'outline-button', () => {
       byId('sync-write-dialog').close();
       cloudTools.open(entry.id, { ids: [asset.id] });
     }));
@@ -1645,7 +1700,7 @@ function renderSyncPanel() {
     const live = library.assets.filter(asset => !asset.trashed);
     lines.push(['本机已读取的素材', counts.format(live.length)],
       ['本机已发现的同步预览', counts.format(live.filter(asset => asset.syncPreview === 'present').length)],
-      ['等待取回的原件', counts.format(live.filter(asset => asset.kind !== 'link' && !asset.available).length)],
+      ['等待取回的原件', counts.format(live.filter(asset => asset.kind !== 'link' && (!asset.available || asset.originalHealth === 'cloud')).length)],
       ['待核对的冲突', counts.format(library.syncConflicts ?? status?.conflicts ?? 0)]);
     if (library.syncRead) lines.push(['本机已应用的记录', counts.format(library.syncRead.applied)],
       ['等待 iCloud 提供的记录', counts.format(library.syncRead.waiting)]);
@@ -5925,11 +5980,23 @@ function bindPanelResize(handle, element, preference, min, getMaximum, direction
     workspace.classList.add('is-resizing');
     handle.classList.add('is-dragging');
   });
+  // High-polling mice can emit several moves in a single frame. Commit
+  // the final width and relayout the gallery together, without a second
+  // ResizeObserver frame or a new transition for each intermediate value.
+  const commitWidth = () => {
+    if (!drag) return;
+    drag.frame = 0;
+    if (viewer) resize(drag.pendingWidth);
+    else continuous.resizePanels(() => resize(drag.pendingWidth), false);
+  };
   handle.addEventListener('pointermove', event => {
-    if (drag?.id === event.pointerId) resize(drag.width + (event.clientX - drag.x) * direction);
+    if (drag?.id !== event.pointerId) return;
+    drag.pendingWidth = drag.width + (event.clientX - drag.x) * direction;
+    if (!drag.frame) drag.frame = requestAnimationFrame(commitWidth);
   });
   handle.addEventListener('lostpointercapture', event => {
     if (drag?.id !== event.pointerId) return;
+    if (drag.frame) { cancelAnimationFrame(drag.frame); commitWidth(); }
     drag = null;
     workspace.classList.remove('is-resizing');
     handle.classList.remove('is-dragging');
@@ -6417,6 +6484,27 @@ byId('duplicate-review-button').addEventListener('click', () => duplicates.open(
 byId('folder-inbox-button').addEventListener('click', () => inboxTools.open());
 byId('save-smart-collection').addEventListener('click', smart.create);
 byId('suggestions-settings-button').addEventListener('click', () => suggestionTools.settings());
+byId('sync-health-run').addEventListener('click', async () => {
+  const id = syncPanelId;
+  if (syncPanelBusy || syncHealthChecking || !id) return;
+  syncHealthChecking = id;
+  syncPanelError = null;
+  renderSyncPanel();
+  try {
+    const result = await window.jiancangTauriPlatform.checkSyncOriginals(id);
+    if (!result?.ok || !result.state) throw new Error(result?.message || '未完成校验，请重试。');
+    setState(result.state);
+    const summary = syncHealthSummary(result.state.catalogs.find(item => item.libraryId === id)?.library);
+    showToast(`本轮检查结束，已校验 ${summary.matched} / ${summary.total} 份，自动重连 ${summary.reconnected} 份。`);
+  } catch (error) {
+    const message = error.message || '原件检查失败，请重试。';
+    if (syncPanelId === id && byId('sync-write-dialog').open) syncPanelError = message;
+    else showToast(message);
+  } finally {
+    syncHealthChecking = null;
+    if (byId('sync-write-dialog').open) renderSyncPanel();
+  }
+});
 byId('sync-status-button').addEventListener('click', () => openSyncPanel(scopeId));
 byId('sync-write-close').addEventListener('click', () => byId('sync-write-dialog').close());
 byId('sync-write-dialog').addEventListener('close', () => clearTimeout(syncBackfillTimer));

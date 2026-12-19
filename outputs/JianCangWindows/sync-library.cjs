@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
-const { hashOriginalCandidate, localFileAvailability } = require('./original-file.cjs');
+const { hashOriginalCandidate, localFileAttributes } = require('./original-file.cjs');
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hash = /^[0-9a-f]{64}$/;
@@ -20,7 +20,7 @@ const maxOperations = 100_000;
 const maxBytes = 64 * 1024 * 1024;
 const maxConcurrentRecordReads = 4;
 const maxBlobBytes = 16 * 1024 ** 3;
-const localRecoveryBatchSize = 32;
+const localRecoveryBatchSize = 192;
 const localRecoveryByteBudget = 1024 ** 3;
 const appleEpoch = 978_307_200;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
@@ -539,28 +539,23 @@ async function readMappedLocations(base, identities) {
 
   let examined = 0;
   let bytesRead = 0;
-  for await (const entry of entries) {
-    if (++examined > maxOperations * 2) throw limitExceeded();
-    if (entry.isSymbolicLink()) throw unsafePath();
-    if (placeholder(entry.name)) { unreadable += 1; continue; }
-    if (!entry.name.endsWith('.json')) continue;
-    const identity = entry.name.slice(0, -5);
-    const candidate = identities.get(identity);
-    if (!candidate) continue;
-
+  // Keep disk and network-provider reads bounded. Each file still goes
+  // through the same path, change-during-read and aggregate byte checks.
+  async function readRecord({ entry, candidate }) {
     let raw;
     try {
       const contents = await readJSON(path.join(directory, entry.name), Math.min(65_536, maxBytes - bytesRead), invalidLocation);
       bytesRead += contents.length;
+      if (bytesRead > maxBytes) throw limitExceeded();
       raw = contents.value;
     } catch (error) {
       if (error.code !== 'INVALID_LOCATION' && !providerWait.has(error.code)) throw error;
       unreadable += 1;
-      continue;
+      return;
     }
     if (!isObject(raw) || raw.version !== 1 || !Array.isArray(raw.paths) || raw.paths.length < 1 || raw.paths.length > 8) {
       unreadable += 1;
-      continue;
+      return;
     }
     for (const [index, components] of raw.paths.entries()) {
       if (!Array.isArray(components) || components.length < 2 || components.length > 41 ||
@@ -571,10 +566,106 @@ async function readMappedLocations(base, identities) {
       files.push({ id: candidate.id, filename, rating, available });
     }
   }
+  const batch = [];
+  for await (const entry of entries) {
+    if (++examined > maxOperations * 2) throw limitExceeded();
+    if (entry.isSymbolicLink()) throw unsafePath();
+    if (placeholder(entry.name)) { unreadable += 1; continue; }
+    if (!entry.name.endsWith('.json')) continue;
+    const identity = entry.name.slice(0, -5);
+    const candidate = identities.get(identity);
+    if (!candidate) continue;
+
+    batch.push({ entry, candidate });
+    if (batch.length === maxConcurrentRecordReads) {
+      await Promise.all(batch.map(readRecord));
+      batch.length = 0;
+    }
+  }
+  await Promise.all(batch.map(readRecord));
   return { files, unreadable };
 }
 
-async function recoverLocalOriginals(root, files, assets, found) {
+// A check never writes .locations or moves a blob. Its private, process-local
+// cache only saves repeated reads. Consumers still verify the original handle.
+function originalStamp(stat) {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+async function inspectOriginalBatch(root, batch, audit, budget, recover) {
+  const rows = [];
+  const fresh = [];
+  for (const item of batch) {
+    const cached = audit?.previous?.get(item.file);
+    if (!cached && !audit?.requested && !recover) continue;
+    const row = { ...item, status: 'unchecked' };
+    rows.push(row);
+    if (cached && cached.stamp === originalStamp(item.stat)) {
+      audit.results.set(item.file, cached);
+      row.digest = cached.digest;
+    } else if (audit?.requested || recover) fresh.push(row);
+  }
+  if (!fresh.length) return rows;
+  // Group the attribute queries: a PowerShell process per file would block
+  // large iCloud catalogs. Do not open offline or recall-on-read placeholders.
+  const flags = await localFileAttributes(fresh.map(row => row.file)).catch(() => []);
+  for (const [i, row] of fresh.entries()) {
+    if (flags[i] == null) { row.status = 'unreadable'; continue; }
+    if (flags[i] & 0x441000) { row.status = 'cloud'; continue; }
+    const bytes = Number(row.stat.size);
+    if (bytes > localRecoveryByteBudget) { row.status = 'oversized'; continue; }
+    if (bytes > budget.left) continue;
+    budget.left -= bytes;
+    try {
+      const digest = await hashOriginalCandidate(root, row.file, bytes);
+      const after = await fs.lstat(row.file, { bigint: true });
+      const stamp = originalStamp(row.stat);
+      if (originalStamp(after) !== stamp || !after.isFile()) throw new Error('changed');
+      row.digest = digest;
+      audit?.results.set(row.file, { stamp, digest });
+    } catch { row.status = 'unreadable'; }
+  }
+  return rows;
+}
+
+async function inspectMappedOriginals(root, assets, found, audit, budget) {
+  const states = new Map();
+  if (!audit?.requested && !audit?.previous?.size) return states;
+  const targets = assets.filter(asset => !asset.trashed && asset.kind !== 'link' && found.has(asset.id));
+  const checks = [];
+  for (const asset of targets) {
+    for (const file of found.get(asset.id)) {
+      if (audit.requested || audit.previous?.has(file)) checks.push({ id: asset.id, file, bytes: asset.byteCount });
+    }
+  }
+  for (let i = 0; i < checks.length; i += localRecoveryBatchSize) {
+    const batch = await Promise.all(checks.slice(i, i + localRecoveryBatchSize).map(async row => {
+      const stat = await fs.lstat(row.file, { bigint: true }).catch(() => null);
+      if (stat?.isFile() && stat.size === BigInt(row.bytes)) return { ...row, stat };
+      found.get(row.id)?.delete(row.file);
+      if (!states.has(row.id)) states.set(row.id, 'unreadable');
+      return null;
+    }));
+    for (const row of await inspectOriginalBatch(root, batch.filter(Boolean), audit, budget, false)) {
+      const paths = found.get(row.id);
+      if (row.digest === row.id) {
+        if (!['verified','reconnected'].includes(states.get(row.id))) {
+          states.set(row.id, paths.values().next().value === row.file && !states.has(row.id) ? 'verified' : 'reconnected');
+          found.set(row.id, new Set([row.file, ...paths]));
+        }
+      } else {
+        if (row.digest) paths.delete(row.file);
+        if (!states.has(row.id) || row.digest && !['verified','reconnected'].includes(states.get(row.id))) {
+          states.set(row.id, row.digest ? 'mismatch' : row.status);
+        }
+      }
+    }
+  }
+  for (const { id } of targets) if (!found.get(id).size) found.delete(id);
+  return states;
+}
+
+async function recoverLocalOriginals(root, files, assets, found, states, audit) {
   const pending = new Map();
   for (const { id, kind, byteCount, trashed } of assets) {
     if (kind === 'link' || trashed || found.has(id) || byteCount <= 0 || byteCount > localRecoveryByteBudget) continue;
@@ -584,32 +675,30 @@ async function recoverLocalOriginals(root, files, assets, found) {
   if (pending.size === 0) return;
 
   const alreadyMapped = new Set([...found.values()].flatMap(paths => [...paths]));
-  let remainingBytes = localRecoveryByteBudget;
-  for (let offset = 0; offset < files.length && pending.size && remainingBytes > 0; offset += localRecoveryBatchSize) {
+  const budget = { left: localRecoveryByteBudget };
+  files.sort(compare);
+  for (let offset = 0; offset < files.length && pending.size && budget.left > 0; offset += localRecoveryBatchSize) {
     const batch = files.slice(offset, offset + localRecoveryBatchSize).filter(file => !alreadyMapped.has(file));
     const candidates = (await Promise.all(batch.map(async file => {
-      const info = await fs.lstat(file).catch(() => null);
-      if (!info?.isFile() || info.isSymbolicLink() || !pending.has(info.size) || info.size > remainingBytes) return null;
-      return { file, size: info.size };
+      const stat = await fs.lstat(file, { bigint: true }).catch(() => null);
+      if (!stat?.isFile() || !pending.has(Number(stat.size))) return null;
+      return { file, stat };
     }))).filter(Boolean);
-    if (candidates.length === 0) continue;
-    // Never request downloads while looking for local originals. The explicit
-    // cloud download queue still reads the provider's recorded paths as before.
-    const local = await localFileAvailability(candidates.map(({ file }) => file)).catch(() => null);
-    if (!local) return;
-    for (const [index, { file, size }] of candidates.entries()) {
+    if (!candidates.length) continue;
+    const cache = audit && { ...audit, previous: new Map(candidates.map(({ file }) =>
+      [file, audit.results.get(file) ?? audit.previous?.get(file)])) };
+    for (const { file, stat, digest } of await inspectOriginalBatch(root, candidates, cache, budget, true)) {
+      const size = Number(stat.size);
       const wanted = pending.get(size);
-      if (!local[index] || !wanted || size > remainingBytes) continue;
-      remainingBytes -= size;
-      const id = await hashOriginalCandidate(root, file, size).catch(() => null);
-      if (!wanted.delete(id)) continue;
-      found.set(id, new Set([file]));
+      if (!wanted?.delete(digest)) continue;
+      found.set(digest, new Set([file]));
+      states.set(digest, 'reconnected');
       if (wanted.size === 0) pending.delete(size);
     }
   }
 }
 
-async function locateOriginals(root, format, identities, assets) {
+async function locateOriginals(root, format, identities, assets, audit) {
   const foundByIdentity = new Map();
   const layoutFallbacks = new Map();
   const shortCodes = new Map();
@@ -697,7 +786,14 @@ async function locateOriginals(root, format, identities, assets) {
       const candidates = found.get(item.id);
       if (candidates.size < 32) candidates.add(item.filename);
     }
-    await recoverLocalOriginals(root, unindexedFiles, assets, found);
+    const states = await inspectMappedOriginals(root, assets, found, audit, { left: localRecoveryByteBudget });
+    await recoverLocalOriginals(root, unindexedFiles, assets, found, states, audit);
+    for (const asset of assets) {
+      if (asset.trashed || asset.kind === 'link') continue;
+      const state = states.get(asset.id);
+      if (state) asset.originalHealth = state;
+      else if (!found.has(asset.id)) asset.originalHealth = 'missing';
+    }
     const originalCandidates = new Map([...found].map(([id, paths]) => [id, [...paths]]));
     const originals = new Map([...originalCandidates].map(([id, paths]) => [id, paths[0]]));
     const hydrationCandidates = new Map([...hydrationPaths].map(([id, candidates]) => [id, [...candidates]]));
@@ -1030,7 +1126,7 @@ async function listSyncConflicts(selectedDirectory, expectedLibraryId, acknowled
   return { format: manifest.version, total, truncated: total > conflicts.length, conflicts, logIncomplete };
 }
 
-async function readLibrary(selectedDirectory, { rootIdentity } = {}) {
+async function readLibrary(selectedDirectory, { rootIdentity, audit } = {}) {
   const root = await protocolRoot(selectedDirectory);
   const manifest = await readManifest(root);
 
@@ -1045,7 +1141,7 @@ async function readLibrary(selectedDirectory, { rootIdentity } = {}) {
     if (conflict.field === 'life') deletionConflictSignatures.push(conflictSignature(conflict));
   }
   const { assets, identities, trash } = projectAssets(entities, collections, manifest.version);
-  const { originals, originalCandidates, hydrationCandidates, unreadable } = await locateOriginals(root, manifest.version, identities, assets);
+  const { originals, originalCandidates, hydrationCandidates, unreadable } = await locateOriginals(root, manifest.version, identities, assets, audit);
   const previews = manifest.version === 6 ? await listSyncPreviews(root, new Set(assets.map(asset => asset.id))) : new Map();
   for (const asset of assets) {
     asset.available = originals.has(asset.id);

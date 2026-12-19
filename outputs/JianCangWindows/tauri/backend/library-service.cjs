@@ -47,7 +47,7 @@ async function checkedDirectory(directory) {
   return fs.realpath(directory);
 }
 
-function readCatalog(directory, kind, signal) {
+function readCatalog(directory, kind, signal, previousChecks, checkOriginals = false) {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = fork(path.join(__dirname, '../../library-worker.cjs'), [], {
@@ -74,7 +74,7 @@ function readCatalog(directory, kind, signal) {
       else if (!result?.library || !(result.library.originals instanceof Map)) finish(new Error('素材库读取结果无效。'));
       else finish(null, result);
     });
-    child.send({ directory, kind }, error => { if (error) finish(error); });
+    child.send({ directory, kind, previousChecks, checkOriginals }, error => { if (error) finish(error); });
   });
 }
 
@@ -251,10 +251,13 @@ class LibraryService {
     this.notify();
   }
 
-  keepCatalog(id, { root, library, fingerprint, identity }) {
+  keepCatalog(id, { root, library, fingerprint, identity, sourceChecks }) {
     const previous = this.catalogs.get(id);
     const sameFolder = previous?.root === root && previous.identity === identity;
-    if (sameFolder && previous.fingerprint === fingerprint) return null;
+    if (sameFolder && previous.fingerprint === fingerprint) {
+      previous.sourceChecks = sourceChecks;
+      return null;
+    }
     if (sameFolder && library.logIncomplete && previous.publicLibrary.libraryId === library.libraryId && !previous.publicLibrary.logIncomplete) {
       const waiting = library.syncRead?.waiting;
       if (Number.isSafeInteger(waiting) && previous.publicLibrary.syncRead?.waiting !== waiting) {
@@ -267,10 +270,37 @@ class LibraryService {
       deletionConflictSignatures, ...publicLibrary } = library;
     publicLibrary.assets = library.assets.map(asset => !asset.thumbnailAvailable && canGenerateThumbnail(asset, this.ffmpeg)
       ? { ...asset, thumbnailAvailable: true } : asset);
-    this.catalogs.set(id, { root, registrationId: id, publicLibrary, cacheKey: randomUUID(), fingerprint, identity,
+    this.catalogs.set(id, { root, registrationId: id, publicLibrary, cacheKey: randomUUID(), fingerprint, identity, sourceChecks,
       originals, originalCandidates, hydrationCandidates, sourceThumbnails, deletionConflictSignatures,
       assets: new Map(publicLibrary.assets.map(asset => [asset.id, asset])) });
     return null;
+  }
+
+  async checkOriginals(id) {
+    const entry = this.syncEntry(id);
+    const prior = this.catalogs.get(id);
+    if (prior?.publicLibrary.format !== 6) throw new Error('请打开格式 6 的同步库再检查。');
+    if (this.checkingOriginals) throw new Error('正在检查其他原件，请稍后再试。');
+    this.checkingOriginals = true;
+    try {
+      // The worker runs outside the write queue. Only swap the complete result
+      // if the registration, folder and catalog are still the same snapshot.
+      const revision = prior.cacheKey;
+      const loaded = await readCatalog(entry.root, entry.kind, this.shutdown.signal, prior.sourceChecks, true);
+      return await this.serial(() => {
+        const current = this.syncEntry(id);
+        if (this.catalogs.get(id)?.cacheKey !== revision || current.root !== entry.root ||
+            loaded.identity !== prior.identity || loaded.library.format !== 6 ||
+            !locationMatches(current, loaded.library, false)) {
+          throw new Error('检查期间素材库发生变化，请重新检查。');
+        }
+        if (loaded.library.logIncomplete) throw new Error('同步记录还未到齐，请等同步完成后重新检查。');
+        this.keepCatalog(id, loaded);
+        this.statuses.set(id, { status: 'available' });
+        this.notify();
+        return { ok: true, state: this.state() };
+      });
+    } finally { this.checkingOriginals = false; }
   }
 
   async refreshEntry(entry, { signal = this.shutdown.signal, coverWatchChanges = false } = {}) {
@@ -280,7 +310,7 @@ class LibraryService {
     try {
       const trackChanges = coverWatchChanges || this.importRefreshes.get(entry.id)?.dirty;
       const read = trackChanges ? await this.watcher.beginRefresh(entry.id) : null;
-      const loaded = await readCatalog(entry.root, entry.kind, signal);
+      const loaded = await readCatalog(entry.root, entry.kind, signal, this.catalogs.get(entry.id)?.sourceChecks);
       if (!locationMatches(entry, loaded.library, false)) throw new Error('这个文件夹包含另一份素材库，请重新定位。');
       const message = this.keepCatalog(entry.id, loaded);
       this.statuses.set(entry.id, { status: 'available', ...(message && { message }), ...(loaded.library.logIncomplete && { syncLogIncomplete: true }) });
@@ -969,6 +999,7 @@ class LibraryService {
       case 'library:reveal-reading-path': return this.revealReadingItem(...args);
       case 'eagle:configure-write': return this.serial(() => this.setWriteEnabled(args[0], args[1], 'eagle'));
       case 'eagle:edit': return this.serial(() => this.editEagle(...args));
+      case 'sync:check-originals': return this.checkOriginals(args[0]);
       case 'sync:configure-write': return this.serial(() => this.setWriteEnabled(args[0], args[1], 'jiancang'));
       case 'sync:retry-write': return this.serial(async () => {
         const entry = this.syncEntry(args[0]);

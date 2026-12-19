@@ -214,29 +214,87 @@
     });
     const settingLabel = element('label');
     settingLabel.append(toggle, document.createTextNode('导入后在本机分析新图片，发现相似项时提醒'));
-    const origins = element('p', {}, '根据相同标签推荐已有集合。近义标签可在「标签管理」中预览并确认合并。');
+    const origins = element('p');
     const suggestions = element('div', { class: 'curation-list' });
-    organize.append(summary, settingLabel, origins, suggestions);
+    const modes = element('div', { class: 'curation-modes', role: 'group', 'aria-label': '整理方式' });
+    const filing = button('推荐集合'), completion = button('补全标签');
+    modes.append(filing, completion);
+    let tagsOnly = false;
+    filing.addEventListener('click', () => { if (tagsOnly) { tagsOnly = false; showSuggestions(); } });
+    completion.addEventListener('click', () => { if (!tagsOnly) { tagsOnly = true; showSuggestions(); } });
+    const feedback = element('div', { role: 'status', class: 'curation-feedback' });
+    organize.append(summary, settingLabel, modes, origins, feedback, suggestions);
     function showSuggestions() {
       if (!organize.open || !smart || !getCollections) return;
-      const rows = smart.recommendations(getAllAssets(), getCollections(), canFile);
+      filing.setAttribute('aria-pressed', String(!tagsOnly));
+      completion.setAttribute('aria-pressed', String(tagsOnly));
+      feedback.textContent = '';
+      origins.textContent = (tagsOnly ? '为已分类但没有标签的素材补全标签。' :
+        '按标签推荐集合，无标签时参考名称和备注。匹配程度相同的集合暂不推荐。') +
+        '只添加勾选的标签。常用标签须出现在至少两份且不低于一半的已标注素材中。近义标签可在「标签管理」中合并。';
+      const rows = smart.recommendations(getAllAssets(), getCollections(), canFile, 100, tagsOnly);
       suggestions.replaceChildren();
-      if (!rows.length) suggestions.append(element('p', {}, '暂无匹配的未分类素材'));
-      for (const { asset, collection, evidence } of rows) {
-        const row = element('div');
-        const name = element('span', {}, asset.name);
-        const add = button('加入「' + collection.name + '」');
-        name.title = asset.name;
-        add.title = collection.name;
-        add.addEventListener('click', async () => {
-          add.disabled = true;
-          try { await fileAsset(asset, collection); showSuggestions(); }
-          catch (error) { errors(error.message); add.disabled = false; }
-        });
-        name.append(element('small', {}, evidence.join('、')));
-        row.append(name, add);
-        suggestions.append(row);
+      if (!rows.length) suggestions.append(element('p', {}, tagsOnly ? '暂无可补全标签的已分类素材' : '暂无匹配的未分类素材'));
+      let offset = 0;
+      const more = button('显示更多');
+      function nextPage() {
+        more.remove();
+        const fragment = document.createDocumentFragment();
+        for (const item of rows.slice(offset, offset + 12)) fragment.append(suggestionRow(item, tagsOnly));
+        offset += 12;
+        suggestions.append(fragment);
+        if (offset < rows.length) suggestions.append(more);
       }
+      more.addEventListener('click', nextPage);
+      nextPage();
+    }
+
+    function suggestionRow({ asset, collection, evidence, samples, suggestions: tags }, onlyTags) {
+      const row = element('div', { class: 'curation-row' });
+      const name = element('strong', { title: asset.name }, asset.name);
+      const detail = element('div', { class: 'curation-detail' });
+      const folder = element('span', { title: collection.name }, collection.name);
+      const reason = onlyTags ? '已加入集合' : (asset.tags?.length ? '标签匹配 ' : '名称或备注匹配 ') + evidence.join('、');
+      detail.append(name, folder, element('small', {}, reason));
+      const add = button('加入集合');
+      const choices = element('div', { class: 'curation-tags', role: 'group', 'aria-label': '可选标签' });
+      function selected() { return tags.filter((_, i) => choices.children[i].firstChild.checked).map(tag => tag.name); }
+      function updateAction() {
+        const count = selected().length;
+        add.textContent = onlyTags ? '添加标签' : count ? '加入并添加标签' : '加入集合';
+        add.disabled = onlyTags && !count;
+      }
+      if (tags.length) {
+        detail.append(element('small', {}, '集合内 ' + samples + ' 份已标注素材的常用标签'));
+        for (const tag of tags) {
+          const label = element('label');
+          const check = element('input', { type: 'checkbox' });
+          check.addEventListener('change', updateAction);
+          label.append(check, document.createTextNode(tag.name + ' · ' + tag.count + ' 份'));
+          choices.append(label);
+        }
+        detail.append(choices);
+      }
+      updateAction();
+      add.addEventListener('click', async () => {
+        const chosen = selected();
+        row.inert = true;
+        try {
+          await fileAsset(asset, collection, chosen);
+          if (!row.isConnected) return;
+          row.remove();
+          if (!suggestions.querySelector('.curation-row')) {
+            const more = suggestions.querySelector('button');
+            if (more) more.click();
+            else showSuggestions();
+          }
+          feedback.textContent = '已提交「' + asset.name + '」的整理修改';
+        } catch (error) {
+          if (row.isConnected) { feedback.textContent = error.message; row.inert = false; }
+        }
+      });
+      row.append(detail, add);
+      return row;
     }
     organize.addEventListener('toggle', showSuggestions);
     body.append(scope, status, progress, colors.container, text.container, facetGroup, organize, issue);

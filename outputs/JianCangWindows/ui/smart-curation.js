@@ -50,37 +50,118 @@
     return proposals;
   }
 
-  function recommendations(assets, collections, canFile, limit = 100) {
+  const tagKey = tag => canonical(tag.normalize('NFC').trim().toLowerCase());
+  const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  const bump = (counts, key) => counts.set(key, 1 + (counts.get(key) || 0));
+  function bucket(map, key) {
+    if (!map.has(key)) map.set(key, new Map());
+    return map.get(key);
+  }
+
+  function vocabulary(byTag) {
+    const terms = new Set(byTag.keys());
+    for (const [alias, key] of aliases) if (byTag.has(key)) terms.add(alias);
+    const prefixes = new Map();
+    for (const term of terms) {
+      const n = [...term].length;
+      if (n < 2 || n > 32) continue;
+      if (!prefixes.has(term[0])) prefixes.set(term[0], []);
+      prefixes.get(term[0]).push(term);
+    }
+    for (const options of prefixes.values()) options.sort((a, b) => b.length - a.length);
+    return prefixes;
+  }
+
+  function metadataHits(asset, prefixes) {
+    const text = ((asset.name || '').slice(0, 128) + ' ' + (asset.note || '').slice(0, 256)).normalize('NFC').toLowerCase();
+    const latin = c => c && /[a-z0-9]/.test(c);
+    const hits = new Set();
+    for (let i = 0; i < text.length && hits.size < 8; i++) {
+      const options = prefixes.get(text[i]);
+      if (!options || (latin(text[i]) && latin(text[i - 1]))) continue;
+      for (const word of options) {
+        if (!text.startsWith(word, i)) continue;
+        const end = i + word.length;
+        if (latin(text[end - 1]) && latin(text[end])) continue;
+        hits.add(word);
+        i = end - 1;
+        break;
+      }
+    }
+    return [...hits];
+  }
+
+  // Each registration has its own vocabulary and examples, even in the all-libraries view.
+  function recommendations(assets, collections, canFile, limit = 100, tagsOnly = false) {
     const groups = new Map(collections.map(folder => [folder.id, folder]));
-    const byTag = new Map();
+    const libraries = new Map(), samples = new Map(), popular = new Map();
     const pending = [];
     for (const asset of assets) {
-      if (asset.trashed || !asset.tags?.length) continue;
-      if (!asset.collectionIds.length) {
-        if (canFile(asset)) pending.push(asset);
+      if (asset.trashed) continue;
+      const lib = asset.sourceLibraryId;
+      if (!asset.collectionIds.length || !asset.tags?.length) {
+        if (tagsOnly === Boolean(asset.collectionIds.length) && canFile(asset)) pending.push(asset);
         continue;
       }
-      for (const key of new Set(asset.tags.map(canonical))) {
-        if (!byTag.has(key)) byTag.set(key, new Map());
-        const weights = byTag.get(key);
-        for (const id of asset.collectionIds) {
-          if (groups.has(id)) weights.set(id, (weights.get(id) || 0) + 1);
+      const ids = new Set(asset.collectionIds.filter(id => id.startsWith(lib + ':') && groups.has(id)));
+      if (!ids.size) continue;
+      if (!libraries.has(lib)) libraries.set(lib, { byTag: new Map(), spellings: new Map() });
+      const { byTag, spellings } = libraries.get(lib);
+      for (const id of ids) bump(samples, id);
+      const seen = new Set();
+      for (const tag of asset.tags) {
+        const key = tagKey(tag);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        bump(bucket(spellings, key), tag);
+        const weights = bucket(byTag, key);
+        for (const id of ids) bump(weights, id);
+      }
+    }
+    if (!pending.length) return [];
+    for (const { byTag, spellings } of libraries.values()) {
+      for (const [key, weights] of byTag) {
+        const name = [...spellings.get(key)].sort(([a, left], [b, right]) => right - left || compareText(a, b))[0][0];
+        for (const [id, count] of weights) {
+          if (count < 2 || count * 2 < samples.get(id)) continue;
+          if (!popular.has(id)) popular.set(id, []);
+          popular.get(id).push({ name, count });
         }
       }
     }
+    for (const tags of popular.values()) tags.sort((a, b) => b.count - a.count || compareText(a.name, b.name));
     const results = [];
-    for (const asset of pending.sort((a, b) => (b.importedAt || '').localeCompare(a.importedAt || ''))) {
+    pending.sort((a, b) => compareText(b.importedAt || '', a.importedAt || '') || compareText(a.id, b.id));
+    for (const asset of pending) {
       if (results.length >= limit) break;
+      const index = libraries.get(asset.sourceLibraryId);
+      if (!index) continue;
+      if (tagsOnly) {
+        const id = asset.collectionIds.find(id => id.startsWith(asset.sourceLibraryId + ':') && popular.has(id));
+        if (id) results.push({ asset, collection: groups.get(id), evidence: [], samples: samples.get(id),
+          suggestions: popular.get(id).slice(0, 3) });
+        continue;
+      }
+      const tags = asset.tags || [];
+      const terms = tags.length ? tags : metadataHits(asset, index.prefixes ??= vocabulary(index.byTag));
       const scores = new Map();
-      for (const key of new Set(asset.tags.map(canonical))) {
-        for (const [id, count] of byTag.get(key) || []) {
-          if (id.startsWith(asset.sourceLibraryId + ':')) scores.set(id, (scores.get(id) || 0) + 10 + Math.min(count, 5));
+      for (const key of new Set(terms.map(tagKey))) {
+        for (const [id, count] of index.byTag.get(key) || []) {
+          // Number of matching terms dominates. Reward prevalence and repeated use.
+          const score = 100000 + Math.floor(count * 100 / (samples.get(id) + 2));
+          scores.set(id, (scores.get(id) || 0) + score);
         }
       }
-      const best = [...scores].sort(([a, left], [b, right]) => right - left || a.localeCompare(b))[0]?.[0];
+      let best, high = 0;
+      for (const [id, score] of scores) {
+        if (score > high) { best = id; high = score; }
+        else if (score === high) best = undefined;
+      }
       if (!best) continue;
-      const evidence = asset.tags.filter(tag => byTag.get(canonical(tag))?.has(best));
-      results.push({ asset, collection: groups.get(best), evidence });
+      const evidence = terms.filter(tag => index.byTag.get(tagKey(tag))?.has(best));
+      const existing = new Set(tags.map(tagKey));
+      const suggestions = (popular.get(best) || []).filter(tag => !existing.has(tagKey(tag.name))).slice(0, 3);
+      results.push({ asset, collection: groups.get(best), evidence, samples: samples.get(best), suggestions });
     }
     return results;
   }

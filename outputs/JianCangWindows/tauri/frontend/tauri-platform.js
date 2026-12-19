@@ -531,6 +531,7 @@
       contextBridge, ipcRenderer: renderer, mediaURL, playbackURL,
       fetchThumbnail,
       rebuildVideoPoster: (registration, asset) => call('poster:regenerate', [registration, asset]),
+      checkSyncOriginals: registration => call('sync:check-originals', [registration]),
       syncPreviewBackfill: (action, registration) => call('sync-preview:backfill', [action, registration]),
       webUtils: Object.freeze({ getPathForFile: () => '' }),
     }),

@@ -193,13 +193,20 @@
       animation.oncancel = cleanup;
     }
 
-    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers) {
+    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers, scrollOnly = false) {
       const current = viewport();
       const margin = bound(scroller.clientHeight * 0.65, 280, 820);
       const required = inRange(layout.lanes, current.top - margin, current.bottom + margin);
       const focusedID = document.activeElement?.dataset?.assetId;
       const focusedTile = layout.tiles.get(focusedID);
       if (focusedTile && !required.includes(focusedTile)) required.push(focusedTile);
+      // Most small scroll deltas stay inside the same overscan band. On a
+      // scroll-only frame keep the nodes, focus and animations untouched,
+      // but still notify poster loading when a card crosses the viewport.
+      if (scrollOnly && required.length === cards.size && required.every(tile => cards.get(tile.asset.id)?.tile === tile)) {
+        refreshVisibility(current);
+        return;
+      }
       required.sort((a, b) => a.index - b.index);
       const keep = new Set(required.map(tile => tile.asset.id));
       const origin = previousBoxes && stackCovers?.size ? gallery.getBoundingClientRect() : null;
@@ -372,7 +379,7 @@
         const preserveViewport = pendingViewportPreservation;
         pendingLayout = pendingAnimation = pendingViewportPreservation = false;
         if (doLayout) recalculate({ animate: doAnimate, preserveViewport });
-        else updateViewport();
+        else updateViewport(null, false, false, undefined, true);
       });
     }
 
@@ -643,11 +650,11 @@
         // together once the user pauses. Explicit layout switches still run immediately.
         if (!layout.isList) scheduleMediaLayout();
       },
-      resizePanels(apply) {
+      resizePanels(apply, animate = true) {
         if (frame) cancelAnimationFrame(frame);
         frame = 0;
         pendingLayout = pendingAnimation = pendingViewportPreservation = false;
-        recalculate({ resizePanels: apply, animate: true, preserveViewport: true });
+        recalculate({ resizePanels: apply, animate, preserveViewport: true });
       },
       relayout(nextOptions = {}) {
         const { animate = false, ...rest } = nextOptions;

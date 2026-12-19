@@ -19,7 +19,7 @@ async function detectedKind(root) {
   throw new Error('请选择见藏本地库、见藏同步文件夹或 Eagle 的 .library 文件夹。');
 }
 
-async function openLibrary({ directory, kind }) {
+async function openLibrary({ directory, kind, checkOriginals, previousChecks }) {
   let root;
   try {
     const entry = await fs.lstat(directory);
@@ -30,15 +30,16 @@ async function openLibrary({ directory, kind }) {
   const start = await fs.lstat(root, { bigint: true });
   if (!start.isDirectory() || start.isSymbolicLink()) throw new Error('素材库位置已变化，请重新读取。');
   const identity = folderIdentity(start);
+  const audit = { requested: checkOriginals === true, previous: previousChecks, results: new Map() };
   let library;
   if (format === 'local') library = await readLocalLibrary(root);
   else if (format === 'eagle') library = await readEagleLibrary(root);
-  else library = { ...await readLibrary(root, { rootIdentity: identity }), kind: 'jiancang', pathIndependentIdentity: true };
+  else library = { ...await readLibrary(root, { rootIdentity: identity, audit }), kind: 'jiancang', pathIndependentIdentity: true };
   const end = await fs.lstat(root, { bigint: true });
   if (!end.isDirectory() || end.isSymbolicLink() || folderIdentity(end) !== identity) {
     throw new Error('素材库位置已变化，请重新读取。');
   }
-  return { root, library, identity, fingerprint: libraryFingerprint(library) };
+  return { root, library, identity, fingerprint: libraryFingerprint(library), sourceChecks: audit.results };
 }
 
 async function reply(data, send) {

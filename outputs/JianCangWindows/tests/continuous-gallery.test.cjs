@@ -10,7 +10,7 @@ const script = fs.readFileSync(path.join(__dirname, '..', 'ui', 'continuous-gall
 const asset = (id, height = 100, importing = false) => ({ id, width: 100, height, importing });
 
 function fixture(assets, { layout = 'masonry', viewportHeight = 120 } = {}) {
-  const document = { activeElement: null };
+  const document = { activeElement: null, addEventListener() {} };
   const window = {};
   const frames = [];
   const timeouts = new Map();
@@ -27,13 +27,16 @@ function fixture(assets, { layout = 'masonry', viewportHeight = 120 } = {}) {
   // Three 100px cards with the two 7px gutters used by the desktop gallery.
   const gallery = { clientWidth: 314, style: {}, classList: { toggle() {} }, insertBefore() {},
     getBoundingClientRect: () => ({ top: -scroller.scrollTop }) };
-  const view = window.createContinuousGallery({ gallery, scroller, cardKey: item => item.id, updateCard() {},
+  const visits = { keys: 0, visible: new Set() };
+  const view = window.createContinuousGallery({ gallery, scroller,
+    cardKey: item => { visits.keys++; return item.id; }, updateCard() {},
+    setCardVisible(element, visible) { visits.visible[visible ? 'add' : 'delete'](element.dataset.assetId); },
     makeCard(item) {
       return { dataset: { assetId: item.id }, style: { setProperty() {} }, getAttribute() {}, setAttribute() {}, remove() {},
         focus() { document.activeElement = this; } };
     } });
   view.render(assets, { layout, tileSize: 100, captions: false });
-  return { view, scroller, document, gallery, timeouts,
+  return { view, scroller, document, gallery, timeouts, visits,
     scroll(top) { scroller.scrollTop = top; events.get('scroll')(); },
     frame() { frames.splice(0).forEach(fn => fn()); },
     settle() { for (const fn of timeouts.values()) fn(); timeouts.clear(); },
@@ -115,4 +118,22 @@ test('800-item gallery coalesces discovered dimensions until scrolling settles a
   harness.frame();
   assert.notEqual(gallery.style.height, originalHeight);
   assert.equal(view.bookmark().id, anchor.id);
+});
+
+
+test('10k gallery skips repeated card work while tracking visibility and does not skip edits', () => {
+  const input = Array.from({ length: 10_000 }, (_, i) => asset(String(i)));
+  const harness = fixture(input, { viewportHeight: 100 });
+  const { visits, view } = harness;
+  const initial = visits.keys;
+  assert.equal(visits.visible.has('3'), false);
+  for (let i = 1; i <= 20; i++) { harness.scroll(i); harness.frame(); }
+  assert.equal(visits.keys, initial);
+  assert.equal(visits.visible.has('3'), true);
+  view.render(input.map(item => item.id === '3' ? { ...item, name: '新名称' } : item));
+  assert.ok(visits.keys > initial);
+  harness.scroll(100_000);
+  harness.frame();
+  assert.ok(view.renderedCards().length < 60);
+  assert.ok(view.bookmark().top >= 99_000);
 });

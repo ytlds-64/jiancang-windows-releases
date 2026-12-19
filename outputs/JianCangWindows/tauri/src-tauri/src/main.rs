@@ -592,6 +592,7 @@ async fn library_command(
         | "desktop:status"
         | "eagle:configure-write"
         | "eagle:edit"
+        | "sync:check-originals"
         | "sync:configure-write"
         | "sync:retry-write"
         | "sync-conflicts:list"
