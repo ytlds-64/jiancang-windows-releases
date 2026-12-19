@@ -60,6 +60,78 @@ function tagChangePlan(assets, { action, from, to, revision }, currentRevision) 
   return { updates, result: { count: updates.length, trashedCount, mode, from, to: target } };
 }
 
+// Build the vocabulary from the whole active library, not a gallery selection.
+// One asset contributes at most one count for each spelling.
+function tagReview(catalog) {
+  if (!catalog?.assets) throw new Error('请等待素材库加载完成。');
+  const { suggestTagGroups, MAX_AI_TAGS } = require('./tag-similarity.cjs');
+  const usage = new Map();
+  for (const asset of catalog.assets.values()) {
+    if (asset.trashed) continue;
+    const seen = new Set();
+    for (const name of asset.tags) {
+      if (!validTarget(name) || !name.trim()) continue;
+      const key = tagKey(name);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const record = usage.get(key);
+      if (record) record.count++;
+      else usage.set(key, { name, count: 1 });
+    }
+  }
+  const tags = [...usage.values()].sort((a,b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
+  return { tags, groups: suggestTagGroups(tags), aiLimit: MAX_AI_TAGS };
+}
+
+// Resolve all replacements together against one revision. A single asset may
+// contain several of the aliases or participate in several independent merges.
+function tagMergePlan(assets, { action, groups, revision }, currentRevision) {
+  if (action === 'mergeTags' && (revision == null || revision !== currentRevision)) {
+    throw new Error('素材库已变化，请重新预览标签合并。');
+  }
+  const replacements = new Map();
+  const missing = new Set();
+  if (!Array.isArray(groups) || !groups.length || groups.length > 500) throw new Error('一次可合并 1 至 500 组标签。');
+  for (const group of groups) {
+    if (!Array.isArray(group?.tags) || group.tags.length < 2 || !group.tags.includes(group.target)) {
+      throw new Error('请从每组标签中选择一个保留词。');
+    }
+    for (const name of group.tags) {
+      if (typeof name !== 'string' || !validTarget(name) || !name.trim()) throw new Error('标签名称无效。');
+      const key = tagKey(name);
+      if (replacements.has(key)) throw new Error('同一个标签不能重复合并。');
+      replacements.set(key, group.target);
+      missing.add(name);
+    }
+  }
+  const updates = [];
+  const examples = [];
+  let matched = 0;
+  for (const asset of assets) {
+    if (asset.trashed) continue;
+    const tags = [];
+    const emitted = new Set();
+    let changed = false;
+    for (const tag of asset.tags) {
+      const target = replacements.get(tagKey(tag));
+      if (target === undefined) {
+        tags.push(tag);
+        continue;
+      }
+      missing.delete(tag);
+      if (tag !== target || emitted.has(target)) changed = true;
+      if (!emitted.has(target)) tags.push(target);
+      emitted.add(target);
+    }
+    if (emitted.size) matched++;
+    if (!changed) continue;
+    updates.push({ asset, tags });
+    if (examples.length < 3) examples.push(asset.name);
+  }
+  if (missing.size) throw new Error('部分标签已变化，请重新整理。');
+  return { updates, result: { count: updates.length, matched, examples, merged: replacements.size - groups.length } };
+}
+
 // Validate the complete preview against the writer's latest snapshot. Produce
 // additions only, without normalizing or replacing any existing tag spelling.
 function curationPlan(entries, assetFor, collectionFor, createFolder) {
@@ -120,4 +192,4 @@ function curationPlan(entries, assetFor, collectionFor, createFolder) {
   return updates;
 }
 
-module.exports = { tagChangePlan, curationPlan };
+module.exports = { tagChangePlan, tagReview, tagMergePlan, curationPlan };

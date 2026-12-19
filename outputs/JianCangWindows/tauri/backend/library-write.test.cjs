@@ -291,6 +291,65 @@ async function publishMobileEdit(root, desktopOperation, changes, { device = ios
 }
 
 for (const kind of ['local', 'jiancang']) {
+  test(`tag cleanup unifies labels across assets and undoes a complete ${kind} batch in one step`, async t => {
+    const directory = await temporary(t);
+    const root = path.join(directory, '智能整理');
+    const labels = [['白裙', '室内'], ['白裙子'], ['白色裙子'], ['白裙子', '白裙', '黑发'],
+      ['黑色头发'], ['白长裙', '红裙'], ['白色裙子', '旧']];
+    const inputs = labels.map((tags, i) => ({ jobId: randomUUID(), filename: '素材' + i + '.txt',
+      bytes: Buffer.from('素材' + i), tags }));
+    if (kind === 'local') {
+      await createLocalLibrary(root, '智能整理');
+      for (const input of inputs) await importLocalAsset(root, input);
+    } else {
+      await syncFixture(root, syncIdentity, 6);
+      const writer = new DirectorySyncWriter({ directory: path.join(directory, 'seed') });
+      await writer.initialize();
+      try {
+        for (const input of inputs) await writer.upload({ root, libraryId: syncIdentity }, input);
+      } finally { await writer.close(); }
+    }
+    const service = new LibraryService(path.join(directory, 'profile'));
+    await service.initialize();
+    t.after(() => service.close());
+    const { activeLibraryId: id } = await service.command('library:choose', [kind, root]);
+    if (kind === 'jiancang') await service.command('sync:configure-write', [id, true]);
+    const mutate = command => service.command('local:mutate', [id, command]);
+    const rows = () => service.state().library.assets.slice().sort((a, b) => a.name.localeCompare(b.name));
+    assert.equal(rows().length, labels.length);
+    await mutate({ action: 'trash', ids: [rows()[6].id] });
+    const before = rows();
+    const { tagReview } = require('../../tag-actions.cjs');
+    const review = tagReview(service.catalogs.get(id));
+    assert.equal(review.tags.find(tag => tag.name === '白色裙子').count, 1);
+    assert.equal(review.tags.some(tag => tag.name === '旧'), false);
+    const groups = review.groups.map(({ tags, target }) => ({ tags, target }));
+    assert.deepEqual(groups.map(group => group.target).sort(), ['白裙', '黑发']);
+    const preview = () => mutate({ action: 'planTagMerges', groups });
+    const apply = revision => mutate({ action: 'mergeTags', groups, revision });
+    const plan = await preview();
+    assert.equal(plan.count, 4);
+    assert.equal(plan.matched, 5);
+    assert.equal(plan.merged, 3);
+    assert.equal(plan.examples.length, 3);
+    assert.deepEqual(rows(), before);
+    await assert.rejects(apply(undefined), /重新预览/);
+    await assert.rejects(mutate({ action: 'planTagMerges', groups: [...groups, groups[0]] }), /重复合并/);
+    await assert.rejects(mutate({ action: 'planTagMerges', groups: [{ tags: ['白裙', '已改名'], target: '白裙' }] }), /已变化/);
+    const merged = await apply(plan.revision);
+    assert.ok(merged.undoRevision);
+    const expected = [['白裙', '室内'], ['白裙'], ['白裙'], ['白裙', '黑发'], ['黑发'], labels[5], labels[6]];
+    assert.deepEqual(rows().map(asset => [...asset.tags].sort()), expected.map(tags => tags.slice().sort()));
+    assert.equal(tagReview(service.catalogs.get(id)).groups.length, 0);
+    await assert.rejects(apply(plan.revision), /重新预览/);
+    await mutate({ action: 'undo', revision: merged.undoRevision });
+    assert.deepEqual(rows(), before);
+    const stale = await preview();
+    await mutate({ action: 'edit', ids: [before[0].id], addTags: ['户外'] });
+    await assert.rejects(apply(stale.revision), /重新预览/);
+    assert.ok(rows()[0].tags.includes('户外'));
+  });
+
   test(`smart curation validates the full preview and undoes a mixed ${kind} batch in one step`, async t => {
     const directory = await temporary(t);
     const root = path.join(directory, '智能整理');

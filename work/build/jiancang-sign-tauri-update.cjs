@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, createPrivateKey, createPublicKey, randomUUID, sign } = require('node:crypto');
 const app = path.resolve(__dirname, '../../outputs/JianCangWindows');
-const { candidateReleaseFormat, stableReleaseFormat, updateFileName, releaseMessage, readManifest } =
+const { candidateReleaseFormat, stableReleaseFormat, updateFileName, releaseMessage, releaseNotesMessage, readManifest } =
   require(path.join(app, 'windows-update.cjs'));
 
 async function signCandidate(installer, keyFile, { version, publicKey, production = false }) {
@@ -39,8 +39,16 @@ async function signCandidate(installer, keyFile, { version, publicKey, productio
 
   const release = { format: 1, version, file, bytes, sha256: hash.digest('hex') };
   release.signature = sign(null, releaseMessage(release, releaseFormat), key).toString('base64');
+  if (production) {
+    const history = require(path.join(app, 'ui/windows-releases.js'));
+    const entry = history.find(item => item.version === version);
+    if (!entry) throw new Error(`请在 ui/windows-releases.js 中补充 ${version} 的更新说明。`);
+    release.notes = { title: entry.title, items: entry.items };
+    release.notesSignature = sign(null, releaseNotesMessage(release, releaseFormat), key).toString('base64');
+  }
   const json = JSON.stringify(release, null, 2) + '\n';
-  readManifest(json, publicKey, releaseFormat);
+  const verified = readManifest(json, publicKey, releaseFormat);
+  if (production && !verified.notes) throw new Error('更新说明格式或签名有误，请检查版本记录。');
   const output = path.join(path.dirname(installer), releaseFormat.manifestName);
   const temporary = `${output}.${randomUUID()}.tmp`;
   try {

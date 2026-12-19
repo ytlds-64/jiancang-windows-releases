@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const { createServer } = require('node:http');
+const { randomUUID } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: pause } = require('node:timers/promises');
@@ -579,4 +580,61 @@ test('rejects non-local addresses and never follows LM Studio redirects', async 
   await service.saveSettings({ endpoint, model: 'vision' });
   await assert.rejects(service.retry(failed.taskId), /配置已变化/);
   assert.equal(requests.length, 2);
+});
+
+test('tag review sends only confirmed names to the configured profile and never writes changes', async t => {
+  const { service, endpoint, requests, writes } = await fixture(t, response => {
+    const content = JSON.stringify({ groups: [['单反机', '单反相机'], ['白色裙子', '白裙']], explanation: '不使用服务返回的文字' });
+    response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+  });
+  const profile = await service.saveSettings({ endpoint, key: sampleKey, model: 'tags-only' });
+  const options = { tags: [{ name: '单反相机', count: 42, note: '私人备注' }, { name: '单反机', count: 16 }, '白裙', '白色裙子'],
+    requestId: randomUUID(), confirmed: true, profile };
+  await assert.rejects(service.suggestTagGroups({ ...options, confirmed: false }), /确认/);
+  for (const change of [{ provider: 'lmstudio' }, { endpoint: 'https://other.invalid' }, { model: 'other' }]) {
+    await assert.rejects(service.suggestTagGroups({ ...options, profile: { ...profile, ...change } }), /设置已变化/);
+  }
+  await assert.rejects(service.suggestTagGroups({ ...options, tags: ['白裙'] }), /2 到 160/);
+  assert.equal(requests.length, 0);
+  const groups = await service.suggestTagGroups(options);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].headers.authorization, 'Bearer ' + sampleKey);
+  assert.equal(requests[0].url, '/v1/chat/completions');
+  const { model, messages } = requests[0].payload;
+  assert.equal(model, 'tags-only');
+  assert.equal(messages.length, 2);
+  assert.equal(messages[1].role, 'user');
+  assert.deepEqual(JSON.parse(messages[1].content), {
+    tags: ['单反相机', '单反机', '白裙', '白色裙子'], existingGroups: [['白裙', '白色裙子']],
+  });
+  assert.deepEqual(groups.map(group => group.target), ['单反机', '白色裙子']);
+  assert.equal(groups[0].source, 'ai');
+  assert.equal(service.getBatch(), null);
+  assert.deepEqual(writes, []);
+});
+
+test('LM Studio tag analysis handles cancellation, bad output, redirects and recovery', async t => {
+  const { service, endpoint, requests } = await fixture(t, (response, item, n) => {
+    if (n === 1) return;
+    if (n === 2) return response.writeHead(302, { Location: 'https://other.invalid' }).end();
+    if (n === 3) return response.writeHead(429).end();
+    const content = n === 4 ? '不是 JSON' : JSON.stringify({ groups: n === 5 ? [['胶卷', sampleKey]] : [['胶卷', '胶片卷']] });
+    response.end(JSON.stringify({ choices: [{ message: { content } }] }));
+  });
+  const profile = await service.saveSettings({ endpoint, model: 'test-lm', provider: 'lmstudio' });
+  const requestId = randomUUID();
+  const analyse = (id = randomUUID()) => service.suggestTagGroups({ tags: ['胶卷', '胶片卷'], profile, confirmed: true, requestId: id });
+  const pending = analyse(requestId);
+  await waitUntil(() => requests.length === 1);
+  service.cancelTagGroups(randomUUID());
+  await assert.rejects(analyse(), /等待/);
+  await assert.rejects(service.saveSettings({ endpoint, model: 'changed' }), /等当前/);
+  service.cancelTagGroups(requestId);
+  await assert.rejects(pending, /已停止/);
+  await assert.rejects(analyse(), /重定向/);
+  await assert.rejects(analyse(), /请求过多/);
+  await assert.rejects(analyse(), /可读取的标签分组/);
+  await assert.rejects(analyse(), error => /分组无效/.test(error.message) && !error.message.includes(sampleKey));
+  assert.deepEqual((await analyse())[0].tags, ['胶卷', '胶片卷']);
+  assert.equal(requests.length, 6);
 });

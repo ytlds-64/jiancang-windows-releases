@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' jiancang:; media-src jiancang:; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
     <title>见藏</title>
+    <script src="./appearance.js"></script>
     <link rel="stylesheet" href="./styles.css">
     <link rel="stylesheet" href="./asset-context-menu.css">
     <link rel="stylesheet" href="./video-player.css">
@@ -56,6 +57,7 @@
     <script src="./smart-curation.js" defer></script>
     <script src="./visual-tools.js" defer></script>
     <script src="./duplicate-review.js" defer></script>
+    <script src="./tag-cleanup.js" defer></script>
     <script src="./tag-manager.js" defer></script>
     <script src="./folder-inbox.js" defer></script>
     <script src="./browser-capture.js" defer></script>
@@ -76,7 +78,9 @@
     <script src="./catalog-edit-preview.js" defer></script>
     <script src="./collection-finder.js" defer></script>
     <script src="./asset-search.js" defer></script>
+    <script src="./windows-releases.js" defer></script>
     <script src="./windows-update.js" defer></script>
+    <link rel="stylesheet" href="./windows-update.css">
     <link rel="stylesheet" href="./a2.css">
     <link rel="stylesheet" href="./dialogs.css">
     <script src="./photo-stacks.js" defer></script>
@@ -617,7 +621,7 @@
       </div>
       <section id="app-menu-update" class="app-menu-group" aria-label="软件维护">
         <button id="open-windows-update" type="button" class="app-menu-command" aria-haspopup="dialog" aria-controls="windows-update-dialog">
-          <span data-icon="refresh" aria-hidden="true"></span><span>软件更新</span>
+          <span data-icon="refresh" aria-hidden="true"></span><span>软件更新</span><span id="windows-update-badge" hidden></span>
         </button>
         <details id="windows-installation" hidden>
           <summary class="app-menu-command"><span data-icon="folder" aria-hidden="true"></span><span>安装与卸载</span>
@@ -635,6 +639,13 @@
         </details>
       </section>
     </div>
+    <aside id="windows-update-notice" aria-label="发现新版本" hidden>
+      <button type="button" id="windows-update-view" aria-controls="windows-update-dialog" aria-haspopup="dialog">
+        <strong id="windows-update-notice-version"></strong>
+        <span id="windows-update-summary"></span>
+      </button>
+      <button type="button" id="windows-update-later" class="icon-button" data-icon="close" aria-label="稍后查看"></button>
+    </aside>
     <dialog id="windows-update-dialog" class="windows-update-dialog" aria-labelledby="windows-update-heading">
       <header class="dialog-head">
         <div class="windows-update-heading">
@@ -653,6 +664,16 @@
           <span id="windows-update-speed"></span>
           <span id="windows-update-percentage"></span>
         </div>
+        <section id="windows-update-notes" aria-labelledby="windows-update-title" hidden>
+          <div id="windows-update-label"></div>
+          <h3 id="windows-update-title"></h3>
+          <ul id="windows-update-items"></ul>
+        </section>
+        <details id="windows-update-history" hidden>
+          <summary><span data-icon="history" aria-hidden="true"></span>历史版本<span data-icon="chevronDown" aria-hidden="true"></span></summary>
+          <select id="windows-update-selector" aria-label="选择历史版本"></select>
+          <ul id="windows-update-earlier"></ul>
+        </details>
         <details id="windows-update-settings" hidden>
           <summary>更新设置</summary>
           <p id="windows-update-source" class="muted"></p>

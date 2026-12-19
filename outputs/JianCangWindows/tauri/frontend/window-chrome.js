@@ -85,6 +85,30 @@
 
   const settings = makeDialog('tauri-window-settings', '窗口与启动设置', 'tauri-window-settings');
   const settingsBody = element('div', 'tauri-window-settings-body');
+  function appearanceSwitch(inMenu) {
+    const button = makeButton('', inMenu ? 'app-menu-command' : 'tauri-window-setting tauri-theme-switch');
+    button.setAttribute('role', 'switch');
+    button.dataset.followSystemTheme = '';
+    if (inMenu) {
+      const mark = element('span');
+      mark.dataset.icon = 'display';
+      mark.setAttribute('aria-hidden', 'true');
+      button.append(mark);
+    }
+    button.append(element('span', '', '跟随系统外观'), element('span', 'tauri-theme-track'));
+    button.addEventListener('click', () => window.jiancangAppearance.toggleFollowing());
+    return button;
+  }
+  const themeSetting = element('label', 'tauri-window-setting', '主题');
+  const theme = element('select');
+  theme.id = 'manual-theme';
+  for (const [value, label] of Object.entries({ light: '浅色', dark: '深色' })) {
+    const option = element('option', '', label);
+    option.value = value;
+    theme.append(option);
+  }
+  theme.addEventListener('change', () => window.jiancangAppearance.setManual(theme.value));
+  themeSetting.append(theme);
   const closeSetting = element('label', 'tauri-window-setting', '关闭主窗口时');
   const mode = element('select');
   for (const [value, label] of Object.entries(closeModes)) {
@@ -105,11 +129,12 @@
   done.addEventListener('click', () => settings.close());
   const settingsActions = element('div', 'library-dialog-actions');
   settingsActions.append(done);
-  settingsBody.append(closeSetting, startup.label, startupStatus);
+  settingsBody.append(appearanceSwitch(false), themeSetting, closeSetting, startup.label, startupStatus);
   settings.append(settingsBody, settingsActions);
 
   const menu = document.querySelector('#app-menu');
   if (menu) {
+    menu.querySelector('[data-app-command="theme-button"]')?.after(appearanceSwitch(true));
     const entry = makeButton('', 'app-menu-command tauri-window-settings-entry');
     const mark = element('span');
     mark.dataset.icon = 'inspector';

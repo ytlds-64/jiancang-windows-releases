@@ -62,6 +62,21 @@ body:has(:fullscreen) > .tauri-window-controls { display: none; }
 .tauri-close-dialog > .tauri-window-check { margin: 16px 16px 0; }
 .tauri-window-settings-body { display: grid; gap: 15px; padding: 16px; }
 .tauri-window-setting { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.tauri-window-settings .tauri-theme-switch { background: transparent; color: var(--ink); border: 0; padding: 0; min-height: 32px; }
+.tauri-theme-track {
+  display: inline-flex; align-items: center; padding: 3px;
+  width: 34px; height: 20px; border-radius: 999px; background: var(--muted);
+}
+.tauri-theme-track::after {
+  content: ''; width: 14px; height: 14px; background: var(--paper); border-radius: 50%;
+}
+[data-follow-system-theme][aria-checked="true"] .tauri-theme-track { background: var(--primary); }
+[data-follow-system-theme][aria-checked="true"] .tauri-theme-track::after {
+  transform: translateX(14px); background: var(--primary-ink);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tauri-theme-track::after { transition: transform 140ms ease-out; }
+}
 .tauri-window-setting select {
   min-height: 33px;
   padding: 4px 9px;

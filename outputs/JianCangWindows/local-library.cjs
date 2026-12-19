@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { openContainedFile } = require('./original-file.cjs');
 const { imageDimensions, readImageDimensions } = require('./image-dimensions.cjs');
-const { tagChangePlan, curationPlan } = require('./tag-actions.cjs');
+const { tagChangePlan, tagMergePlan, curationPlan } = require('./tag-actions.cjs');
 
 const LOCAL_MANIFEST = 'jiancang-local.json';
 const ORIGINALS = 'originals';
@@ -831,10 +831,13 @@ function mutateLocalLibrary(root, command) {
       case 'trash':
       case 'restore': result = applyAssets(manifest, command, changes); break;
       case 'mergeDuplicates': result = await mergeDuplicates(root, manifest, command, changes); break;
+      case 'planTagMerges':
+      case 'mergeTags':
       case 'planTagChange':
       case 'changeTag': {
-        const plan = tagChangePlan(Object.values(manifest.assets), command, String(manifest.revision));
-        if (command.action === 'changeTag') {
+        const planFor = ['mergeTags', 'planTagMerges'].includes(command.action) ? tagMergePlan : tagChangePlan;
+        const plan = planFor(Object.values(manifest.assets), command, String(manifest.revision));
+        if (command.action === 'changeTag' || command.action === 'mergeTags') {
           for (const { asset, tags } of plan.updates) {
             changes.assets.push([asset.id, asset]);
             manifest.assets[asset.id] = { ...asset, tags };
@@ -876,7 +879,7 @@ function mutateLocalLibrary(root, command) {
     }
     if (result.undone || result.redone || recordUndo(manifest, changes, expired)) {
       await commit(root, identity, manifest, expired);
-      if (command.action === 'applyCuration') result.undoRevision = String(manifest.revision);
+      if (['applyCuration', 'mergeTags'].includes(command.action)) result.undoRevision = String(manifest.revision);
     }
     return { ...result, revision: String(manifest.revision) };
   });

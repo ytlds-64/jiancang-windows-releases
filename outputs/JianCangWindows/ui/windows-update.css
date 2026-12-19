@@ -1,0 +1,99 @@
+/* Keep download controls visible even with the version history expanded. */
+#windows-update-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(530px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+#windows-update-dialog :is(.dialog-head, .windows-update-actions) { flex: none; }
+#windows-update-dialog .windows-update-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+#windows-update-last-install { margin: 6px 0 0; font-size: 13px; line-height: 1.5; }
+#windows-update-notes {
+  margin: 16px 0;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--dialog-field);
+  user-select: text;
+}
+#windows-update-label, #windows-update-badge {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--active-ink);
+  font-variant-numeric: tabular-nums;
+}
+#windows-update-notes h3 { font-size: 17px; margin: 5px 0 0; line-height: 1.4; overflow-wrap: anywhere; }
+#windows-update-dialog ul {
+  margin: 10px 0 0;
+  padding-left: 19px;
+  line-height: 1.65;
+  font-size: 14px;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+#windows-update-dialog ul:empty { display: none; }
+#windows-update-dialog li + li { margin-top: 5px; }
+#windows-update-dialog li::marker { color: var(--accent); }
+#windows-update-history { padding: 8px 0; border-block: 1px solid var(--dialog-rule); }
+#windows-update-history summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+  min-height: 32px;
+  list-style: none;
+}
+#windows-update-history summary span { display: flex; color: var(--muted); }
+#windows-update-history summary span:last-child { margin-left: auto; }
+#windows-update-history summary svg { width: 17px; height: 17px; }
+#windows-update-history[open] summary span:last-child { rotate: 180deg; }
+#windows-update-selector {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 7px 0;
+  padding: 9px 11px;
+  background-color: var(--dialog-field);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 14px;
+}
+#windows-update-earlier { padding-bottom: 9px; }
+#windows-update-badge { font-size: 12px; }
+#windows-update-notice {
+  position: fixed;
+  right: 19px;
+  bottom: 45px;
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: min(360px, calc(100vw - 38px));
+  padding: 6px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px #17120c2b;
+}
+body.in-viewer #windows-update-notice,
+body:has(dialog[open], #toast:not([hidden])) #windows-update-notice { display: none; }
+#windows-update-view {
+  text-align: left;
+  min-width: 0;
+  padding: 8px 12px;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+#windows-update-view:hover { background: var(--hover); }
+#windows-update-view strong { display: block; margin: 0 0 4px; color: var(--active-ink); }
+#windows-update-summary { font-size: 14px; line-height: 1.5; }

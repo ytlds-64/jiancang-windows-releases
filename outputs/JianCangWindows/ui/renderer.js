@@ -48,6 +48,7 @@ const icons = Object.freeze({
   grip: 'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01',
   eagle: 'M3 7h18v12H3zM6 7V4h12v3M8 13h8m-6 3h4',
   warning: 'M12 3 2 20h20L12 3zm0 6v5m0 3h.01',
+  display: 'M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM12 17v4M8 21h8',
   moon: 'M20.4 15.1A8.7 8.7 0 0 1 8.9 3.6a8.8 8.8 0 1 0 11.5 11.5Z',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4',
   libraries: 'M3 5h18v14H3zM8 5v14m5-10h5m-5 4h5',
@@ -420,6 +421,12 @@ const smart = window.createJianCangSmartCollections({ list: byId('smart-collecti
 const organizer = window.createJianCangLocalOrganizer({ mutate: mutateLocal, notify: showToast,
   onBatchWrite: setCrossLibraryWrite, onImmediateWrite: renderLocalControls });
 const tags = window.createJianCangTagManager({
+  bridge, openAISettings: suggestionTools.settings,
+  async writeTags(id, command) {
+    const result = await mutateLocal(id, command);
+    if (command.action !== 'planTagMerges' && result?.ok && result.state) setState(result.state);
+    return result;
+  },
   getLibraries: () => state.libraries.filter(entry => catalogEntries().some(loaded => loaded.libraryId === entry.id))
     .map(entry => ({ id: entry.id, name: libraryName(entry), writable: isWritable(entry) })),
   getAssets: id => catalogEntries().find(entry => entry.libraryId === id)?.library.assets || [],
@@ -482,7 +489,7 @@ const layoutSelect = byId('layout-select');
 const inspectorHandle = byId('inspector-resize');
 const sidebarHandle = byId('sidebar-resize');
 const librarySidebar = byId('library-sidebar');
-const preferencesKey = 'jiancang.workspace.v1';
+const preferencesKey = window.jiancangAppearance.storageKey;
 const preferences = loadPreferences();
 const selectionStashKey = 'jiancang.selection-stash.v1';
 const selectionStash = readSelectionStash();
@@ -510,7 +517,6 @@ function loadPreferences() {
     inspector: saved.inspector !== false,
     inspectorWidth: clamp(Number(saved.inspectorWidth) || 344, 228, 520),
     sidebarWidth: Number.isFinite(saved.sidebarWidth) ? clamp(saved.sidebarWidth, 152, 420) : null,
-    theme: saved.theme === 'dark' ? 'dark' : 'light',
     autoAdvanceRating: saved.autoAdvanceRating === true,
     scopeId: typeof saved.scopeId === 'string' ? saved.scopeId : null,
     recent,
@@ -518,7 +524,7 @@ function loadPreferences() {
 }
 
 function savePreferences() {
-  try { localStorage.setItem(preferencesKey, JSON.stringify(preferences)); }
+  try { localStorage.setItem(preferencesKey, JSON.stringify({ ...preferences, ...window.jiancangAppearance.snapshot() })); }
   catch { /* A read-only profile can still use the current settings. */ }
 }
 
@@ -6434,22 +6440,29 @@ window.addEventListener('resize', () => {
   if (appMenu.matches(':popover-open')) positionAppMenu();
 });
 
-function applyTheme() {
-  const dark = preferences.theme === 'dark';
-  document.documentElement.dataset.theme = preferences.theme;
-  if (windowsCaption || window.jiancangTauriPlatform) void window.jiancang.setWindowAppearance(dark).catch(() => {});
+function applyTheme(theme, following) {
+  const dark = theme === 'dark';
   for (const id of ['theme-button', 'viewer-theme']) {
     const button = byId(id);
     button.replaceChildren(glyph(dark ? 'sun' : 'moon'));
     button.setAttribute('aria-pressed', String(dark));
-    button.title = dark ? '切换到白色主题' : '切换到黑色主题';
+    button.title = dark ? '切换到浅色主题' : '切换到深色主题';
+    button.setAttribute('aria-label', button.title);
   }
+  for (const control of document.querySelectorAll('[data-follow-system-theme]')) {
+    control.setAttribute('aria-checked', String(following));
+  }
+  const selector = byId('manual-theme');
+  if (selector) {
+    selector.value = theme;
+    selector.disabled = following;
+  }
+  appMenu.querySelector('[data-app-command="theme-button"] [data-icon]')?.replaceChildren(glyph(dark ? 'sun' : 'moon'));
+  if (appMenu.matches(':popover-open')) refreshAppMenu();
 }
 
 function toggleTheme(event) {
-  preferences.theme = preferences.theme === 'light' ? 'dark' : 'light';
-  applyTheme();
-  savePreferences();
+  window.jiancangAppearance.toggle();
   motion(event.currentTarget, [{ transform: 'scale(.86)' }, { transform: 'scale(1)' }], 155);
 }
 
@@ -6703,7 +6716,15 @@ sortSelect.addEventListener('change', () => {
 byId('close-warnings-button').addEventListener('click', () => warningsDialog.close());
 byId('warnings-button').addEventListener('click', () => readingDiagnostics.open());
 
-applyTheme();
+window.jiancangAppearance.bind({
+  render: applyTheme,
+  save: savePreferences,
+  setNative(override) {
+    if (window.jiancangTauriPlatform || (windowsCaption && override !== null)) {
+      return window.jiancang.setWindowAppearance(override);
+    }
+  },
+});
 byId('advanced-filter-slot').append(assetFilters.element);
 visual.element.prepend(glyph('search'));
 byId('visual-filter-slot').append(visual.element);

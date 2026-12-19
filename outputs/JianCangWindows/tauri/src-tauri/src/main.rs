@@ -4,6 +4,8 @@ mod backend;
 mod desktop;
 mod reference;
 #[cfg(windows)]
+mod window_memory;
+#[cfg(windows)]
 mod window_shell;
 
 use backend::Backend;
@@ -195,17 +197,16 @@ async fn library_command(
         return desktop::installation(&name, &args);
     }
     if name == "window:appearance" {
-        let dark = args
-            .first()
-            .and_then(Value::as_bool)
-            .ok_or("外观设置无效。")?;
-        let theme = if dark {
-            tauri::Theme::Dark
-        } else {
-            tauri::Theme::Light
+        // Clear a manual override so Tao can relay Windows theme changes
+        // to WebView2 and prefers-color-scheme again.
+        let theme = match args.first() {
+            Some(Value::Null) => None,
+            Some(Value::Bool(true)) => Some(tauri::Theme::Dark),
+            Some(Value::Bool(false)) => Some(tauri::Theme::Light),
+            _ => return Err("外观设置无效。".into()),
         };
         window
-            .set_theme(Some(theme))
+            .set_theme(theme)
             .map_err(|_| "无法切换窗口外观。")?;
         return Ok(json!({ "ok": true }));
     }
@@ -651,6 +652,9 @@ async fn library_command(
         | "duplicates:preview-merge"
         | "duplicates:merge"
         | "duplicates:trash"
+        | "curation:tag-local"
+        | "curation:tag-ai"
+        | "curation:tag-cancel"
         | "curation:cache"
         | "curation:analyse"
         | "curation:cancel"
@@ -768,6 +772,8 @@ fn main() {
                 return;
             }
             #[cfg(windows)]
+            window_memory::observe(window, event);
+            #[cfg(windows)]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window_shell::ask_close(window) {
                     api.prevent_close();
@@ -802,9 +808,19 @@ fn main() {
                 .windows
                 .first()
                 .expect("main window config");
+            #[cfg(windows)]
+            let config = {
+                let mut config = config.clone();
+                window_memory::restore(app, &mut config);
+                config
+            };
+            #[cfg(windows)]
+            let config = &config;
             let window = WebviewWindowBuilder::from_config(app, config)?
                 .on_navigation(trusted_origin)
                 .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+            #[cfg(windows)]
+            let window = window.prevent_overflow().center();
             #[cfg(windows)]
             let use_webview_drop = desktop::supports_webview_file_drop();
             #[cfg(not(windows))]
@@ -875,6 +891,12 @@ fn main() {
             library_command,
             reference::reference_command
         ])
-        .run(tauri::generate_context!())
-        .expect("could not start JianCang");
+        .build(tauri::generate_context!())
+        .expect("could not start JianCang")
+        .run(|_app, _event| {
+            #[cfg(windows)]
+            if matches!(_event, tauri::RunEvent::Exit) {
+                window_memory::save(_app);
+            }
+        });
 }

@@ -2825,6 +2825,9 @@ function handleFeatureActions() {
       return { ok: true };
     });
   });
+  feature('curation:tag-local', id => require('./tag-actions.cjs').tagReview(catalogs.get(id)));
+  feature('curation:tag-ai', request => requireSuggestions().suggestTagGroups(request));
+  feature('curation:tag-cancel', requestId => requireSuggestions().cancelTagGroups(requestId));
   feature('curation:cache', (id, references) => requireSuggestions().curationCache(id, references));
   feature('curation:analyse', (request) => requireSuggestions().analyseCuration(request));
   feature('curation:cancel', (requestId) => requireSuggestions().cancelCuration(requestId));
@@ -3270,7 +3273,7 @@ function handleLocalWorkflow() {
       }
     }
     const result = await commitLibraryMutation(entry, localCommand);
-    if (!['planRename', 'planTagChange'].includes(command?.action)) {
+    if (!['planRename', 'planTagChange', 'planTagMerges'].includes(command?.action)) {
       await catalogReads.get(id);
       if (registeredLibrary(id) === entry) await refreshCatalog(entry, true, true);
     }

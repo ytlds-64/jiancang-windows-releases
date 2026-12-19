@@ -56,9 +56,14 @@
   }
 
   window.createJianCangTagManager = function createJianCangTagManager({ getLibraries, getAssets,
-    getCurrentLibraryId, mutate, onFilter, notify }) {
+    getCurrentLibraryId, mutate, onFilter, notify, bridge, writeTags, openAISettings }) {
     const dialog = element('dialog', 'tag-manager-dialog');
     const { header } = dialogHeader(dialog, 'tag-manager-title', '标签管理', () => dialog.close());
+    const cleanup = button('标签整理', 'outline-button tag-cleanup-open', () => {
+      const entry = getLibraries().find(item => item.id === libraryId);
+      if (entry?.writable) window.openTagCleanup({ entry, bridge, writeTags, openAISettings, element, button, dialogHeader });
+    });
+    header.insertBefore(cleanup, header.lastChild);
     const controls = element('section', 'tag-manager-controls');
     const libraryLabel = element('label', 'tag-manager-field', '素材库');
     const library = element('select');
@@ -139,6 +144,8 @@
         library.replaceChildren(...libraryOptions);
       }
       library.value = libraryId ?? '';
+      cleanup.disabled = !entry?.writable;
+      cleanup.title = entry?.writable ? '查找整个素材库中的近义标签' : '请选择可写的本地库或见藏同步库';
       library.disabled = !entry;
       search.disabled = !entry;
 

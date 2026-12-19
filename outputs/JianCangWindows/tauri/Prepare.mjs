@@ -79,6 +79,7 @@ try {
 
   await mkdir(join(backend, 'tauri/backend'), { recursive: true });
   await mkdir(join(backend, 'ui'), { recursive: true });
+  await copyFile(join(app, 'ui/smart-curation.js'), join(backend, 'ui/smart-curation.js'));
   await copyFile(join(app, 'ui/photo-stacks.js'), join(backend, 'ui/photo-stacks.js'));
   for (const entry of await readdir(app, { withFileTypes: true })) {
     if (entry.isFile() && /^[a-z-]+\.cjs$/.test(entry.name)

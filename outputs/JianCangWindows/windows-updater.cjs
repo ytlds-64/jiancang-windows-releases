@@ -70,6 +70,7 @@ function createWindowsUpdater({ profile, version, publicKey, installed, defaultS
     const releasePage = officialChannel ? new URL('../../latest', source.url).href : undefined;
     return { ok: true, installed, version, source, ...(defaultSource && { defaultSource }), automatic, phase, message, bytes, releasePage,
       updateVersion: release?.version, totalBytes: release?.bytes,
+      ...(release?.notes && { updateNotes: release.notes }),
       bytesPerSecond: phase === 'downloading' ? bytesPerSecond : 0 };
   }
 

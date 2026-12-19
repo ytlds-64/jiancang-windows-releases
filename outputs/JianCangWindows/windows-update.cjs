@@ -48,6 +48,25 @@ function releaseMessage({ version, sha256, bytes }, format = electronReleaseForm
   return Buffer.from(JSON.stringify([format.manifestName, version, updateFileName(version, format), bytes, sha256]), 'utf8');
 }
 
+// Keep format 1 readable by older clients. Sign the display text separately,
+// bound to this release, so missing notes never prevent a verified update.
+function releaseNotesMessage({ version, sha256, bytes, notes }, format) {
+  return Buffer.from(JSON.stringify(['jiancang-release-notes-v1', format.manifestName, version, bytes, sha256,
+    notes.title, notes.items]), 'utf8');
+}
+
+function verifiedNotes(release, publicKey, format) {
+  const { notes, notesSignature } = release;
+  const plainText = (line, max) => typeof line === 'string' && line.length <= max && line.trim() &&
+    !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(line);
+  if (!plainText(notes?.title, 72) || !Array.isArray(notes.items) || !notes.items.length ||
+      notes.items.length > 10 || !notes.items.every(line => plainText(line, 240)) ||
+      typeof notesSignature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(notesSignature)) return;
+  if (verify(null, releaseNotesMessage(release, format), publicKey, Buffer.from(notesSignature, 'base64'))) {
+    return { title: notes.title, items: notes.items };
+  }
+}
+
 function readManifest(json, publicKey, format = electronReleaseFormat) {
   let release;
   try { release = JSON.parse(json); }
@@ -61,7 +80,9 @@ function readManifest(json, publicKey, format = electronReleaseFormat) {
   if (!verify(null, releaseMessage(release, format), publicKey, Buffer.from(release.signature, 'base64'))) {
     throw new Error('更新清单签名无法验证。');
   }
-  return { version: release.version, file: release.file, bytes: release.bytes, sha256: release.sha256 };
+  const notes = verifiedNotes(release, publicKey, format);
+  return { version: release.version, file: release.file, bytes: release.bytes, sha256: release.sha256,
+    ...(notes && { notes }) };
 }
 
 function normalizeUpdateSource({ folder, url } = {}) {
@@ -290,4 +311,4 @@ async function downloadRelease(source, release, destination, signal, onProgress 
 }
 
 module.exports = { manifestName, candidateManifestName, candidateReleaseFormat, stableManifestName, stableReleaseFormat,
-  updateFileName, releaseMessage, newerVersion, readManifest, normalizeUpdateSource, checkRelease, downloadRelease };
+  updateFileName, releaseMessage, releaseNotesMessage, newerVersion, readManifest, normalizeUpdateSource, checkRelease, downloadRelease };

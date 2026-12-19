@@ -5,7 +5,8 @@
   if (typeof bridge?.windowsUpdateStatus !== 'function') return;
   const fields = Object.fromEntries(['dialog', 'dismiss', 'done', 'retry', 'version', 'status', 'last-install', 'progress', 'package-size',
     'transfer', 'percentage', 'bytes', 'speed', 'settings', 'source', 'form', 'url', 'folder', 'clear', 'restore',
-    'automatic', 'install', 'cancel', 'open-release'].map(name =>
+    'automatic', 'install', 'cancel', 'open-release', 'badge', 'notice', 'notice-version', 'summary',
+    'view', 'later', 'notes', 'label', 'title', 'items', 'history', 'selector', 'earlier'].map(name =>
     [name, document.getElementById(`windows-update-${name}`)]));
   const setup = Object.fromEntries(['label', 'path', 'location', 'install', 'uninstall', 'status'].map(name =>
     [name, document.getElementById(`windows-installation-${name}`)]));
@@ -25,6 +26,60 @@
   let actionError = '';
   let changingInstallation = false;
   let installedCopy = false;
+  const releases = window.jiancangWindowsReleases ?? [];
+  let announced;
+  let displayed;
+
+  function listChanges(list, items) {
+    list.replaceChildren(...items.map(text => {
+      const item = document.createElement('li');
+      item.textContent = text;
+      return item;
+    }));
+  }
+
+  function selectHistory() {
+    const chosen = releases.find(row => row.version === fields.selector.value);
+    listChanges(fields.earlier, chosen?.items ?? []);
+  }
+
+  function renderNotes(next) {
+    const upcoming = next.updateVersion;
+    const version = upcoming || next.version;
+    const notes = (upcoming && next.updateNotes) || releases.find(row => row.version === version);
+    // Do not steal focus during an automatic check. Surface the signed summary
+    // once and keep the menu badge until the available version changes.
+    const available = next.phase === 'available' && upcoming;
+    fields.badge.hidden = !available;
+    const showNotice = available && next.automatic && !fields.dialog.open && !inFlight;
+    if (!showNotice) fields.notice.hidden = true;
+    if (available && announced !== upcoming) {
+      announced = upcoming;
+      if (showNotice) {
+        fields['notice-version'].textContent = `见藏 ${upcoming} 可更新`;
+        fields.summary.textContent = notes?.title || '查看更新详情';
+        fields.notice.hidden = false;
+      }
+    }
+    const key = JSON.stringify([version, next.version, notes]);
+    if (!version || displayed === key) return;
+    displayed = key;
+    fields.badge.textContent = upcoming ? `新版本 ${upcoming}` : '';
+    fields.notes.hidden = false;
+    fields.label.textContent = `${upcoming ? '本次更新' : '当前版本'} · ${version}`;
+    fields.title.textContent = notes?.title || '此版本暂无可显示的更新说明';
+    listChanges(fields.items, notes?.items ?? []);
+    const current = releases.findIndex(row => row.version === next.version);
+    const history = releases.slice(Math.max(0, current)).filter(row => row.version !== version);
+    const selected = fields.selector.value;
+    fields.history.hidden = !history.length;
+    fields.selector.replaceChildren(...history.map(row => {
+      const prefix = row.version === next.version ? '当前版本 ' : '';
+      return new Option(`${prefix}${row.version} · ${row.title}`, row.version);
+    }));
+    if (fields.history.open && history.some(row => row.version === selected)) fields.selector.value = selected;
+    selectHistory();
+  }
 
   function formatTransferBytes(bytes) {
     if (!Number.isFinite(bytes) || bytes < 0) return '—';
@@ -84,6 +139,7 @@
         : '正在安装更新，请按安装程序的提示操作。',
     };
     showVersion(next.version);
+    renderNotes(next);
     const status = next.installed
       ? actionError || (cancelling ? '正在取消…' : next.message || labels[next.phase]) ||
         (next.source ? '' : next.localOnly ? '请选择含见藏 Tauri 签名更新包的文件夹。' : '请输入 GitHub 发布仓库，或选择更新目录。')
@@ -203,15 +259,26 @@
     }, true, true);
   }
 
-  entry.addEventListener('click', () => {
+  function showUpdate() {
     if (fields.dialog.open) return;
+    fields.notice.hidden = true;
     menu.hidePopover();
+    fields.selector.selectedIndex = 0;
+    selectHistory();
     fields.dialog.showModal();
+    fields.notes.parentElement.scrollTop = 0;
     if (!busyPhases.has(snapshot?.phase) && !snapshot?.updateVersion) checkForUpdate();
+  }
+  entry.addEventListener('click', showUpdate);
+  fields.view.addEventListener('click', showUpdate);
+  fields.later.addEventListener('click', () => { fields.notice.hidden = true; });
+  fields.selector.addEventListener('change', selectHistory);
+  fields.history.addEventListener('toggle', () => {
+    if (fields.history.open) fields.history.scrollIntoView({ block: 'nearest' });
   });
   fields.dismiss.addEventListener('click', () => fields.dialog.close());
   fields.done.addEventListener('click', () => fields.dialog.close());
-  fields.dialog.addEventListener('close', () => { fields.settings.open = false; });
+  fields.dialog.addEventListener('close', () => { fields.settings.open = fields.history.open = false; });
   fields.retry.addEventListener('click', checkForUpdate);
   fields.form.addEventListener('submit', event => {
     event.preventDefault();

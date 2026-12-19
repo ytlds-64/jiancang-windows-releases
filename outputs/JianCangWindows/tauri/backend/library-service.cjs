@@ -25,7 +25,7 @@ const kinds = new Set(['local', 'eagle', 'jiancang']);
 const trashCheckInterval = 60 * 60 * 1000;
 const localImportRefreshInterval = 1500;
 const syncImportRefreshInterval = 10_000;
-const localActions = new Set(['edit', 'trash', 'restore', 'rename', 'planRename', 'planTagChange', 'changeTag',
+const localActions = new Set(['edit', 'trash', 'restore', 'rename', 'planRename', 'planTagChange', 'changeTag', 'planTagMerges', 'mergeTags',
   'createCollection', 'editCollection', 'deleteCollection', 'undo', 'redo', 'applySuggestion', 'applyCuration']);
 const eagleBulkFields = new Set(['action', 'ids', 'expected', 'rating', 'note', 'sourceURL', 'addTags', 'removeTags',
   'addCollectionIds', 'removeCollectionIds']);
@@ -518,7 +518,7 @@ class LibraryService {
       if (pending || running) throw new Error('请等待当前导入结束后再撤销或重做。');
     }
     const result = await this.commitMutation(entry, mutation);
-    if (!['planRename', 'planTagChange'].includes(command.action)) {
+    if (!['planRename', 'planTagChange', 'planTagMerges'].includes(command.action)) {
       // The confirmed trash operation already needs a verified snapshot; cover the watcher events it reads.
       await this.refreshEntry(entry, { coverWatchChanges: command.action === 'trash' && !(result.pending > 0) });
     }

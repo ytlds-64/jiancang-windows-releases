@@ -10,7 +10,7 @@ const { readWriteState, validateWriteOperation, conflictChoice, confirmDeletionC
   syncDeviceMetadata, writeSyncDeviceProfile } = require('./sync-library.cjs');
 const { openContainedFile } = require('./original-file.cjs');
 const { webURL } = require('./local-workflow.cjs');
-const { tagChangePlan, curationPlan } = require('./tag-actions.cjs');
+const { tagChangePlan, tagMergePlan, curationPlan } = require('./tag-actions.cjs');
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const journalFile = /^[1-9]\d*-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/i;
@@ -306,14 +306,17 @@ function mutationFor(state, command) {
       const change = kind === 'asset' ? assetChange(state, id, delta) : { kind, id, changes: delta };
       return { changes: [change], result: { id, count: 1 } };
     }
+    case 'planTagMerges':
+    case 'mergeTags':
     case 'planTagChange':
     case 'changeTag': {
-      const plan = tagChangePlan(state.assets.values(), command, state.revision);
+      const planFor = ['mergeTags', 'planTagMerges'].includes(command.action) ? tagMergePlan : tagChangePlan;
+      const plan = planFor(state.assets.values(), command, state.revision);
       if (plan.updates.length > maximumBatch || plan.updates.length > state.remainingOperations) {
         throw new Error('此标签涉及的素材数量超过本次同步编辑可处理的范围。');
       }
       const changes = [];
-      if (command.action === 'changeTag') {
+      if (command.action === 'changeTag' || command.action === 'mergeTags') {
         for (const { asset, tags } of plan.updates) {
           const delta = {};
           deltaSet(delta, 'tag:', asset.tags, tags);
@@ -344,7 +347,7 @@ function mutationFor(state, command) {
   }
 }
 
-const historyActions = new Set(['edit', 'rename', 'trash', 'restore', 'changeTag', 'applySuggestion', 'applyCuration', 'editCollection']);
+const historyActions = new Set(['edit', 'rename', 'trash', 'restore', 'changeTag', 'mergeTags', 'applySuggestion', 'applyCuration', 'editCollection']);
 const historyTypes = new Map([
   ['name', 'string'], ['note', 'string'], ['sourceURL', 'string'], ['favorite', 'bool'], ['rating', 'int'],
   ['deletedAt', 'double'], ['parentID', 'string'], ['colorHex', 'string'],
@@ -939,18 +942,18 @@ class DirectorySyncWriter {
         if (historyActions.has(command.action)) {
           for (const change of changes) change.operationId = randomUUID();
           history = historyPayload(state, changes, this.#historyVersion(entry.libraryId));
-          if (!history && command.action === 'applyCuration') {
+          if (!history && ['applyCuration', 'mergeTags'].includes(command.action)) {
             throw new Error('无法完整记录本次整理的撤销信息，请检查同步冲突或分批应用。');
           }
         }
         const historyId = this.#queue(producer, state, changes, { history });
-        if (command.action === 'applyCuration') result.undoRevision = String(historyId);
+        if (['applyCuration', 'mergeTags'].includes(command.action)) result.undoRevision = String(historyId);
         const published = await this.#drain(entry, producer, state);
         if (published && command.action === 'resolveConflict') this.#saveStatus(entry.libraryId, null, state.conflicts - 1);
       }
       const status = this.status(entry.libraryId);
       // Only return this transaction's undo token, never an earlier edit's token on a no-op.
-      if (command.action === 'applyCuration') delete status.undoRevision;
+      if (['applyCuration', 'mergeTags'].includes(command.action)) delete status.undoRevision;
       return { ...result, revision, ...status };
     });
   }
