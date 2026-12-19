@@ -10,7 +10,7 @@ const { readWriteState, validateWriteOperation, conflictChoice, confirmDeletionC
   syncDeviceMetadata, writeSyncDeviceProfile } = require('./sync-library.cjs');
 const { openContainedFile } = require('./original-file.cjs');
 const { webURL } = require('./local-workflow.cjs');
-const { tagChangePlan } = require('./tag-actions.cjs');
+const { tagChangePlan, curationPlan } = require('./tag-actions.cjs');
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const journalFile = /^[1-9]\d*-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/i;
@@ -21,7 +21,7 @@ const maximumHistoryGroups = 30;
 const maximumHistoryBytes = 2 * 1024 ** 2;
 const maximumHistoryAliasBytes = 16 * 1024 ** 2;
 const secondsSinceAppleEpoch = 978_307_200;
-const emptyStatus = { pending: 0, error: null, conflicts: 0, publishedAt: null, canUndo: false, canRedo: false, redoRemoves: false, historyRevision: null };
+const emptyStatus = { pending: 0, error: null, conflicts: 0, publishedAt: null, canUndo: false, canRedo: false, redoRemoves: false, historyRevision: null, undoRevision: null };
 const nullValue = () => ({ null: {} });
 const encoded = (type, value) => ({ [type]: { _0: value } });
 const string = value => encoded('string', value);
@@ -323,13 +323,23 @@ function mutationFor(state, command) {
       return { changes, result: plan.result };
     }
     case 'applySuggestion': return applySuggestion(state, command);
+    case 'applyCuration': {
+      const updates = curationPlan(command.entries, id => state.assets.get(id), id => state.collections.get(id));
+      const changes = updates.map(({ asset, tags, collectionId }) => {
+        const delta = {};
+        for (const tag of tags) delta['tag:' + tag] = flag(true);
+        if (collectionId) delta['member:' + collectionId] = flag(true);
+        return assetChange(state, asset.id, delta);
+      });
+      return { changes, result: { count: changes.length } };
+    }
     case 'planRename': case 'rename': return renameAssets(state, command);
     case 'createCollection': case 'editCollection': case 'deleteCollection': return changeCollection(state, command);
     default: throw new Error('此操作未受支持。');
   }
 }
 
-const historyActions = new Set(['edit', 'rename', 'trash', 'restore', 'changeTag', 'applySuggestion', 'editCollection']);
+const historyActions = new Set(['edit', 'rename', 'trash', 'restore', 'changeTag', 'applySuggestion', 'applyCuration', 'editCollection']);
 const historyTypes = new Map([
   ['name', 'string'], ['note', 'string'], ['sourceURL', 'string'], ['favorite', 'bool'], ['rating', 'int'],
   ['deletedAt', 'double'], ['parentID', 'string'], ['colorHex', 'string'],
@@ -591,10 +601,11 @@ class DirectorySyncWriter {
       WHERE library_id = ?
     `).get(libraryId);
     const { pending } = this.#db.prepare('SELECT COUNT(*) AS pending FROM outbound WHERE library_id = ?').get(libraryId);
-    const undo = this.#db.prepare('SELECT 1 FROM edit_history WHERE library_id = ? AND undone = 0 LIMIT 1').get(libraryId);
+    const undo = this.#db.prepare('SELECT id FROM edit_history WHERE library_id = ? AND undone = 0 ORDER BY id DESC LIMIT 1').get(libraryId);
     const redo = this.#db.prepare('SELECT id, removes FROM edit_history WHERE library_id = ? AND undone = 1 ORDER BY id LIMIT 1').get(libraryId);
     return { pending, error: details?.error ?? null, conflicts: details?.conflicts ?? 0, publishedAt: details?.published_at ?? null,
-      canUndo: !!undo, canRedo: !!redo, redoRemoves: !!redo?.removes, historyRevision: redo ? String(redo.id) : null };
+      canUndo: !!undo, canRedo: !!redo, redoRemoves: !!redo?.removes,
+      historyRevision: redo ? String(redo.id) : null, undoRevision: undo ? String(undo.id) : null };
   }
 
   async lastPublishedPath(entry) {
@@ -683,6 +694,7 @@ class DirectorySyncWriter {
     if (total > 32 * 1024 ** 2) {
       throw new Error('本次同步记录过大，请分批操作。');
     }
+    let historyId;
     this.#db.exec('BEGIN IMMEDIATE');
     try {
       const insert = this.#db.prepare('INSERT INTO outbound (library_id, counter, payload, staged) VALUES (?, ?, ?, ?)');
@@ -694,8 +706,8 @@ class DirectorySyncWriter {
       if (history !== undefined) {
         this.#db.prepare('DELETE FROM edit_history WHERE library_id = ? AND undone = 1').run(producer.library_id);
         if (history) {
-          this.#db.prepare('INSERT INTO edit_history (library_id, removes, payload) VALUES (?, ?, ?)')
-            .run(producer.library_id, Number(history.removes), history.payload);
+          historyId = this.#db.prepare('INSERT INTO edit_history (library_id, removes, payload) VALUES (?, ?, ?)')
+            .run(producer.library_id, Number(history.removes), history.payload).lastInsertRowid;
           this.#db.prepare(`DELETE FROM edit_history WHERE library_id = ? AND id IN (
             SELECT id FROM edit_history WHERE library_id = ? ORDER BY id DESC LIMIT -1 OFFSET ?
           )`).run(producer.library_id, producer.library_id, maximumHistoryGroups);
@@ -717,6 +729,7 @@ class DirectorySyncWriter {
       }
       this.#db.prepare('UPDATE producer SET counter = ? WHERE library_id = ?').run(counter, producer.library_id);
       this.#db.exec('COMMIT');
+      return historyId;
     } catch (error) { this.#db.exec('ROLLBACK'); throw error; }
   }
 
@@ -891,12 +904,19 @@ class DirectorySyncWriter {
         if (historyActions.has(command.action)) {
           for (const change of changes) change.operationId = randomUUID();
           history = historyPayload(state, changes, this.#historyVersion(entry.libraryId));
+          if (!history && command.action === 'applyCuration') {
+            throw new Error('无法完整记录本次整理的撤销信息，请检查同步冲突或分批应用。');
+          }
         }
-        this.#queue(producer, state, changes, { history });
+        const historyId = this.#queue(producer, state, changes, { history });
+        if (command.action === 'applyCuration') result.undoRevision = String(historyId);
         const published = await this.#drain(entry, producer, state);
         if (published && command.action === 'resolveConflict') this.#saveStatus(entry.libraryId, null, state.conflicts - 1);
       }
-      return { ...result, revision, ...this.status(entry.libraryId) };
+      const status = this.status(entry.libraryId);
+      // Only return this transaction's undo token, never an earlier edit's token on a no-op.
+      if (command.action === 'applyCuration') delete status.undoRevision;
+      return { ...result, revision, ...status };
     });
   }
 
@@ -907,12 +927,16 @@ class DirectorySyncWriter {
     const result = undo ? 'undone' : 'redone';
     const record = this.#db.prepare(`SELECT id, removes, payload FROM edit_history WHERE library_id = ? AND undone = ?
       ORDER BY id ${undo ? 'DESC' : 'ASC'} LIMIT 1`).get(libraryId, undo ? 0 : 1);
+    if (undo && command.revision !== undefined && (!record || command.revision !== String(record.id))) {
+      throw new Error('同步库已更新，无法直接撤销这批整理。');
+    }
     if (!record) return { [result]: false, message: `没有可以${name}的同步库整理。`, ...this.status(libraryId) };
     if (!undo && (record.removes || command.revision !== undefined) && command.revision !== String(record.id)) {
       throw new Error('同步库重做记录已变化，请重新确认。');
     }
     const changes = historyMutation(state, JSON.parse(record.payload), undo, this.#historyVersion(libraryId));
     if (!changes) {
+      if (undo && command.revision !== undefined) throw new Error('相关资料已有新变化，无法直接撤销这批整理。');
       this.#db.prepare('DELETE FROM edit_history WHERE id = ?').run(record.id);
       this.#saveStatus(libraryId, null, state.conflicts);
       return { [result]: false, message: `相关资料已有新变化，已跳过这一条${name}记录。`, ...this.status(libraryId) };

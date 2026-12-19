@@ -290,6 +290,74 @@ async function publishMobileEdit(root, desktopOperation, changes, { device = ios
   return id;
 }
 
+for (const kind of ['local', 'jiancang']) {
+  test(`smart curation validates the full preview and undoes a mixed ${kind} batch in one step`, async t => {
+    const directory = await temporary(t);
+    const root = path.join(directory, '智能整理');
+    const inputs = ['第一份', '第二份'].map(name => ({ jobId: randomUUID(), filename: name + '.txt',
+      bytes: Buffer.from(name), tags: ['Photo'], note: '原备注' }));
+    if (kind === 'local') {
+      await createLocalLibrary(root, '智能整理');
+      for (const input of inputs) await importLocalAsset(root, input);
+    } else {
+      await syncFixture(root, syncIdentity, 6);
+      const writer = new DirectorySyncWriter({ directory: path.join(directory, 'seed') });
+      await writer.initialize();
+      try {
+        for (const input of inputs) await writer.upload({ root, libraryId: syncIdentity }, input);
+      } finally { await writer.close(); }
+    }
+    const service = new LibraryService(path.join(directory, 'profile'));
+    await service.initialize();
+    t.after(() => service.close());
+    const { activeLibraryId: id } = await service.command('library:choose', [kind, root]);
+    if (kind === 'jiancang') await service.command('sync:configure-write', [id, true]);
+    const mutate = command => service.command('local:mutate', [id, command]);
+    const create = async name => ({ name, id: (await mutate({ action: 'createCollection', name })).id });
+    const one = await create('摄影'), two = await create('室内');
+    const [a, b] = service.state().library.assets;
+    await mutate({ action: 'edit', ids: [b.id], addCollectionIds: [one.id] });
+    const before = service.state().library.assets;
+    const asset = (items, id) => items.find(item => item.id === id);
+    const first = { id: a.id, expected: asset(before, a.id), collection: one, addTags: ['photo', '暖光', '暖光'] };
+    const last = { id: b.id, expected: asset(before, b.id), collection: two, addTags: ['家居'] };
+    const apply = (...entries) => mutate({ action: 'applyCuration', entries });
+    await assert.rejects(apply(first, { ...last, collection: { ...two, name: '已改名' } }), /集合已变化/);
+    await assert.rejects(apply(first, { ...last, expected: { ...last.expected, collectionIds: [] } }), /素材已变化/);
+    await assert.rejects(apply(first, { ...last, addTags: [null] }), /标签格式/);
+    await assert.rejects(apply(first, first), /重复/);
+    const batch = await apply(first, last);
+    assert.equal(batch.count, 2);
+    assert.equal(typeof batch.undoRevision, 'string');
+    const undoRevision = state => kind === 'jiancang' ? state.libraries.find(item => item.id === id).writeStatus.undoRevision
+      : state.catalogs.find(item => item.libraryId === id).library.revision;
+    assert.equal(undoRevision(batch.state), batch.undoRevision);
+    const updated = batch.state.library.assets;
+    assert.deepEqual(asset(updated, a.id).tags, ['Photo', '暖光']);
+    assert.deepEqual(asset(updated, a.id).collectionIds, [one.id]);
+    assert.deepEqual(asset(updated, b.id).tags, ['Photo', '家居']);
+    assert.deepEqual(new Set(asset(updated, b.id).collectionIds), new Set([one.id, two.id]));
+    await assert.rejects(apply(first), /已变化/);
+    const unchanged = await apply({ ...first, expected: asset(updated, a.id) });
+    assert.equal(unchanged.count, 0);
+    assert.equal(unchanged.undoRevision, undefined);
+    assert.equal(undoRevision(unchanged.state), batch.undoRevision);
+    const undone = await mutate({ action: 'undo', revision: batch.undoRevision });
+    assert.equal(undone.undone, true);
+    assert.notEqual(undoRevision(undone.state), batch.undoRevision);
+    assert.deepEqual(undone.state.library.assets, before);
+    await assert.rejects(mutate({ action: 'undo', revision: batch.undoRevision }), /无法直接撤销/);
+    const redone = await mutate({ action: 'redo', revision: undone.historyRevision ?? undone.revision });
+    assert.deepEqual(redone.state.library.assets, updated);
+    const tagsOnly = await apply({ id: b.id, expected: asset(updated, b.id), addTags: ['新标签'] });
+    await mutate({ action: 'edit', ids: [b.id], note: '之后的备注' });
+    await assert.rejects(mutate({ action: 'undo', revision: tagsOnly.undoRevision }), /无法直接撤销/);
+    assert.equal(asset(service.state().library.assets, b.id).note, '之后的备注');
+    await mutate({ action: 'undo' });
+    assert.deepEqual((await mutate({ action: 'undo' })).state.library.assets, updated);
+  });
+}
+
 test('coalesces the watcher read after a confirmed move to trash and observes a later mobile edit', async t => {
   const directory = await temporary(t);
   const root = path.join(directory, '同步回收站');
@@ -512,6 +580,8 @@ test('migrates explicit Eagle update, stale baselines and batch changes through 
   const enabled = await service.command('eagle:configure-write', [id, true]);
   assert.equal(enabled.enabled, true);
   assert.equal(enabled.state.libraries[0].eagleWritable, true);
+  await assert.rejects(service.command('local:mutate', [id, { action: 'applyCuration', entries: [{ id: asset }] }]), /Eagle 批量整理不支持/);
+  assert.equal(updates.length, 0);
   await assert.rejects(service.command('local:mutate', [id, { action: 'purgeTrash', ids: [asset] }]), /不支持这项回收站操作/);
   assert.deepEqual(service.captureLibraries(), []);
   const edited = await service.command('eagle:edit', [id, asset, { rating: 4 }, { rating: 2 }]);

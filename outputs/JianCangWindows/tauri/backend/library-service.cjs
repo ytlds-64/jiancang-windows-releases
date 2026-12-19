@@ -26,7 +26,7 @@ const trashCheckInterval = 60 * 60 * 1000;
 const localImportRefreshInterval = 1500;
 const syncImportRefreshInterval = 10_000;
 const localActions = new Set(['edit', 'trash', 'restore', 'rename', 'planRename', 'planTagChange', 'changeTag',
-  'createCollection', 'editCollection', 'deleteCollection', 'undo', 'redo', 'applySuggestion']);
+  'createCollection', 'editCollection', 'deleteCollection', 'undo', 'redo', 'applySuggestion', 'applyCuration']);
 const eagleBulkFields = new Set(['action', 'ids', 'expected', 'rating', 'note', 'sourceURL', 'addTags', 'removeTags',
   'addCollectionIds', 'removeCollectionIds']);
 const externalOpenExtensions = new Set([

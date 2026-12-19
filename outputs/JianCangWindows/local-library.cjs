@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { openContainedFile } = require('./original-file.cjs');
 const { imageDimensions, readImageDimensions } = require('./image-dimensions.cjs');
-const { tagChangePlan } = require('./tag-actions.cjs');
+const { tagChangePlan, curationPlan } = require('./tag-actions.cjs');
 
 const LOCAL_MANIFEST = 'jiancang-local.json';
 const ORIGINALS = 'originals';
@@ -843,10 +843,25 @@ function mutateLocalLibrary(root, command) {
         break;
       }
       case 'applySuggestion': result = applySuggestion(manifest, command, changes); break;
+      case 'applyCuration': {
+        const updates = curationPlan(command.entries, id => manifest.assets[id], id => manifest.collections[id]);
+        for (const { asset, tags, collectionId } of updates) {
+          changes.assets.push([asset.id, asset]);
+          manifest.assets[asset.id] = { ...asset, tags: [...asset.tags, ...tags],
+            collectionIds: collectionId ? [...asset.collectionIds, collectionId] : asset.collectionIds };
+        }
+        result = { count: updates.length };
+        break;
+      }
       case 'createCollection':
       case 'editCollection':
       case 'deleteCollection': result = changeCollection(manifest, command, changes); break;
-      case 'undo': result = { undone: undoLatest(manifest, expired) }; break;
+      case 'undo':
+        if (command.revision !== undefined && command.revision !== String(manifest.revision)) {
+          throw new Error('素材库已更新，无法直接撤销这批整理。');
+        }
+        result = { undone: undoLatest(manifest, expired) };
+        break;
       case 'redo':
         if (command.revision !== undefined && command.revision !== String(manifest.revision)) {
           throw new Error('素材库已更新，请重新选择要重做的操作。');
@@ -857,6 +872,7 @@ function mutateLocalLibrary(root, command) {
     }
     if (result.undone || result.redone || recordUndo(manifest, changes, expired)) {
       await commit(root, identity, manifest, expired);
+      if (command.action === 'applyCuration') result.undoRevision = String(manifest.revision);
     }
     return { ...result, revision: String(manifest.revision) };
   });

@@ -111,8 +111,299 @@
     return { label, select };
   }
 
-  window.createJianCangVisualTools = ({ bridge, glyph, getAssets, getAllAssets, refFor, notify, onChange,
-    getCollections, canFile, fileAsset }) => {
+  function createCuration({ glyph, getAllAssets, getCollections, canFile, thumbnailURL, libraryLabel, collectionFullPath,
+    applyCuration, undoCuration, canUndoCuration }, settingLabel) {
+    const dialog = element('dialog', { id: 'curation-dialog', 'aria-labelledby': 'curation-title' });
+    const header = element('header', { class: 'dialog-head' });
+    const title = element('h2', { id: 'curation-title' });
+    title.append(glyph('sparkle'), '智能整理');
+    const close = button('', 'icon-button');
+    close.setAttribute('aria-label', '关闭智能整理');
+    close.append(glyph('close'));
+    header.append(title, settingLabel, close);
+
+    const controls = element('div', { class: 'curation-controls' });
+    const modes = element('div', { class: 'curation-modes', role: 'group', 'aria-label': '整理方式' });
+    const filing = button('推荐集合', 'tool-button'), completion = button('补全标签', 'tool-button');
+    modes.append(filing, completion);
+    const library = element('select', { 'aria-label': '选择素材库', id: 'curation-library' });
+    const origins = element('p');
+    const filters = element('div', { class: 'curation-filters intake-field' });
+    const search = element('input', { type: 'search', 'aria-label': '查找建议', maxlength: '128',
+      autocomplete: 'off', placeholder: '查找名称、匹配词或建议标签' });
+    const folder = element('select', { 'aria-label': '按集合筛选' });
+    filters.append(search, folder);
+    controls.append(modes, library, origins, filters);
+
+    const bar = element('div', { class: 'curation-bar' });
+    const previewLabel = element('strong');
+    const all = element('input', { type: 'checkbox' });
+    const selectPage = element('label');
+    selectPage.append(all, '全选本页');
+    const popular = button('勾选首个常用标签', 'tool-button');
+    popular.title = '为本页已选素材勾选各自最常用的建议标签，保留手动选择';
+    const previous = button('', 'icon-button'), next = button('', 'icon-button');
+    previous.setAttribute('aria-label', '上一页');
+    previous.append(glyph('chevronLeft'));
+    next.setAttribute('aria-label', '下一页');
+    next.append(glyph('chevronRight'));
+    const counter = element('span');
+    const paging = element('div', { class: 'curation-paging' });
+    paging.append(counter, previous, next);
+    bar.append(previewLabel, selectPage, popular, paging);
+
+    const list = element('div', { class: 'curation-list', 'aria-label': '整理建议', role: 'list' });
+    const footer = element('footer', { class: 'curation-footer' });
+    const feedback = element('div', { role: 'status', class: 'curation-feedback' });
+    const total = element('span');
+    const reset = button('清空选择', 'tool-button');
+    const back = button('返回修改');
+    const undo = button('撤销上次整理');
+    const apply = button('预览变更', 'primary-button');
+    footer.append(feedback, total, reset, undo, back, apply);
+    dialog.append(header, controls, bar, list, footer);
+    document.body.append(dialog);
+
+    const pageSize = 20;
+    const batchLimit = 500;
+    const selected = new Map(); // Asset ID → selected tag names. An empty set never adds tags.
+    const updateRows = [];
+    const folderNames = new Map();
+    let tagsOnly = false, busy = false, page = 0;
+    let rows = [], matches = [], visible = [];
+    let preview = null, previousPage = 0, previousScroll = 0;
+
+    function refresh() {
+      selected.clear();
+      preview = null;
+      page = 0;
+      search.value = '';
+      filing.setAttribute('aria-pressed', String(!tagsOnly));
+      completion.setAttribute('aria-pressed', String(tagsOnly));
+      const assets = getAllAssets().filter(asset => asset.sourceLibraryId === library.value);
+      rows = smart.recommendations(assets, getCollections(), canFile, Infinity, tagsOnly);
+      folderNames.clear();
+      for (const { collection } of rows) {
+        if (!folderNames.has(collection.id)) folderNames.set(collection.id, collectionFullPath(collection));
+      }
+      const options = [...folderNames].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'));
+      folder.replaceChildren(new Option('全部集合', ''));
+      for (const [id, name] of options) folder.add(new Option(name, id));
+      origins.textContent = tagsOnly ? '为已分类但没有标签的素材补全标签。数字表示使用该标签的素材数与集合内已标注素材数。' :
+        '优先匹配标签，未命中时参考名称和备注。勾选素材即可归类，也可同时添加建议标签。';
+      filterRows();
+    }
+
+    function filterRows() {
+      const query = normalize(search.value);
+      matches = rows.filter(({ asset, collection, evidence, suggestions }) =>
+        (!folder.value || collection.id === folder.value) && (!query ||
+          [asset.name, folderNames.get(collection.id), ...evidence, ...suggestions.map(tag => tag.name)]
+            .some(value => normalize(value).includes(query))));
+      page = 0;
+      render();
+    }
+
+    function updateSelection() {
+      const count = visible.filter(row => selected.has(row.asset.id)).length;
+      all.checked = count > 0 && count === visible.length;
+      all.indeterminate = count > 0 && !all.checked;
+      all.disabled = !visible.length;
+      popular.disabled = !!preview || !visible.some(({ asset, suggestions }) => suggestions.length &&
+        selected.has(asset.id) && !selected.get(asset.id).has(suggestions[0].name));
+      const missing = tagsOnly ? [...selected.values()].filter(tags => !tags.size).length : 0;
+      const tagCount = [...selected.values()].reduce((sum, tags) => sum + tags.size, 0);
+      const limitExceeded = selected.size > batchLimit;
+      total.textContent = preview ? '确认变更 · ' + preview.length + ' 项 · 新增 ' + tagCount + ' 个标签' :
+        '已选 ' + selected.size + ' 项' + (limitExceeded ? ' · 每次最多 ' + batchLimit + ' 项' :
+          missing ? ' · 还有 ' + missing + ' 项待勾选标签' : '');
+      apply.disabled = !selected.size || !!missing || limitExceeded;
+      reset.hidden = !selected.size || !!preview;
+      undo.hidden = !!preview || !library.value || !canUndoCuration?.(library.value);
+    }
+
+    function suggestionRow({ asset, collection, evidence, evidenceSource, samples, suggestions, tags }) {
+      const row = element('div', { class: 'curation-row', role: 'listitem' });
+      const check = element('input', { type: 'checkbox', 'aria-label': '选择 ' + asset.name });
+      check.checked = selected.has(asset.id);
+      const thumb = element('span', { class: 'curation-thumb' });
+      const url = asset.kind === 'image' || asset.extension === 'livp' || asset.thumbnailAvailable ? thumbnailURL?.(asset) : '';
+      if (url) {
+        const image = element('img', { src: url, alt: '', loading: 'lazy', decoding: 'async' });
+        image.addEventListener('error', () => image.replaceWith(glyph(asset.kind)), { once: true });
+        thumb.append(image);
+      } else thumb.append(glyph(asset.kind));
+      const detail = element('div', { class: 'curation-detail' });
+      const name = element('strong', { title: asset.name }, asset.name);
+      const path = folderNames.get(collection.id);
+      const target = element('span', { title: path });
+      target.append(glyph('folder'), (tagsOnly ? '' : '加入 ') + path);
+      detail.append(name, target);
+      row.append(thumb, detail);
+      if (preview) {
+        row.append(element('span', { class: 'curation-change' }, tags.length ? '新增标签　' + tags.join('、') : '仅加入集合'));
+        return row;
+      }
+      row.prepend(check);
+      const reason = tagsOnly ? '参考集合内 ' + samples + ' 份已标注素材' :
+        (evidenceSource === 'metadata' || !asset.tags?.length ? '名称或备注匹配　' : '匹配标签　') + evidence.join('、');
+      detail.append(element('small', { title: reason }, reason));
+      const choices = element('div', { class: 'curation-tags', role: 'group', 'aria-label': asset.name + ' 的建议标签' });
+      for (const { name, count } of suggestions) {
+        const label = element('label', { title: '集合内 ' + samples + ' 份已标注素材中，有 ' + count + ' 份使用「' + name + '」' });
+        const tag = element('input', { type: 'checkbox', 'aria-label': name });
+        tag.checked = !!selected.get(asset.id)?.has(name);
+        tag.addEventListener('change', () => {
+          const chosen = selected.get(asset.id) || new Set();
+          if (tag.checked) chosen.add(name); else chosen.delete(name);
+          check.checked = !tagsOnly || chosen.size > 0;
+          if (check.checked) selected.set(asset.id, chosen); else selected.delete(asset.id);
+          updateSelection();
+        });
+        label.append(tag, element('span', {}, name), element('small', {}, count + '/' + samples));
+        choices.append(label);
+      }
+      const inputs = choices.querySelectorAll('input');
+      updateRows.push(() => {
+        const chosen = selected.get(asset.id);
+        check.checked = !!chosen;
+        inputs.forEach((tag, i) => { tag.checked = !!chosen?.has(suggestions[i].name); });
+      });
+      check.addEventListener('change', () => {
+        if (check.checked) selected.set(asset.id, new Set());
+        else {
+          selected.delete(asset.id);
+          for (const tag of inputs) tag.checked = false;
+        }
+        updateSelection();
+      });
+      if (suggestions.length) row.append(choices);
+      return row;
+    }
+
+    function render() {
+      const source = preview || matches;
+      const pages = Math.max(1, Math.ceil(source.length / pageSize));
+      visible = source.slice(page * pageSize, (page + 1) * pageSize);
+      counter.textContent = source.length + ' 项' + (pages > 1 ? ' · ' + (page + 1) + ' / ' + pages + ' 页' : '');
+      previous.disabled = !page;
+      next.disabled = page + 1 >= pages;
+      previous.hidden = next.hidden = pages === 1;
+      controls.hidden = selectPage.hidden = popular.hidden = !!preview;
+      previewLabel.hidden = !preview;
+      previewLabel.textContent = preview ? '变更预览 · ' + library.selectedOptions[0].text : '';
+      back.hidden = !preview;
+      apply.textContent = preview ? '确认应用' : '预览变更';
+      updateRows.length = 0;
+      list.replaceChildren(...visible.map(suggestionRow));
+      if (!visible.length) {
+        const message = !library.value ? '暂无可整理的素材，请先打开可写的本地库或同步库。' :
+          rows.length ? '没有匹配的建议，请调整搜索词或集合。' : tagsOnly ?
+          '暂无可补全的标签。常用标签需至少出现两次，且覆盖集合中一半以上的已标注素材。' :
+          '暂无明确的集合建议。给集合内的素材添加标签后，系统会据此推荐未分类素材。';
+        list.append(element('p', { class: 'curation-empty' }, message));
+      }
+      list.scrollTop = 0;
+      updateSelection();
+    }
+
+    async function commit(revert) {
+      if (busy || (!revert && !preview)) return;
+      busy = dialog.inert = true;
+      feedback.textContent = revert ? '正在撤销…' : '正在应用…';
+      try {
+        const { count } = await (revert ? undoCuration(library.value) : applyCuration(preview));
+        refresh();
+        feedback.textContent = (revert ? '已撤销 ' : '已整理 ') + count + ' 项';
+      } catch (error) {
+        feedback.textContent = error.message || '整理失败，请重试。';
+        updateSelection();
+      } finally {
+        busy = dialog.inert = false;
+      }
+    }
+
+    function changeMode(nextMode) {
+      if (nextMode === tagsOnly) return;
+      tagsOnly = nextMode;
+      feedback.textContent = '';
+      refresh();
+    }
+    filing.addEventListener('click', () => changeMode(false));
+    completion.addEventListener('click', () => changeMode(true));
+    library.addEventListener('change', () => { feedback.textContent = ''; refresh(); });
+    search.addEventListener('input', filterRows);
+    folder.addEventListener('change', filterRows);
+    previous.addEventListener('click', () => { page--; render(); });
+    next.addEventListener('click', () => { page++; render(); });
+    // Keep the existing thumbnail elements and scroll position during bulk edits.
+    function updatePageSelection() {
+      for (const update of updateRows) update();
+      updateSelection();
+    }
+    all.addEventListener('change', () => {
+      for (const { asset } of visible) {
+        if (!all.checked) selected.delete(asset.id);
+        else if (!selected.has(asset.id)) selected.set(asset.id, new Set());
+      }
+      updatePageSelection();
+    });
+    popular.addEventListener('click', () => {
+      for (const { asset, suggestions } of visible) {
+        if (suggestions.length) selected.get(asset.id)?.add(suggestions[0].name);
+      }
+      updatePageSelection();
+    });
+    reset.addEventListener('click', () => { selected.clear(); updatePageSelection(); });
+    apply.addEventListener('click', () => {
+      if (preview) return void commit(false);
+      previousPage = page;
+      previousScroll = list.scrollTop;
+      page = 0;
+      feedback.textContent = '';
+      preview = rows.filter(row => selected.has(row.asset.id))
+        .map(({ asset, collection }) => ({ asset, collection, tags: [...selected.get(asset.id)] }));
+      render();
+      back.focus();
+    });
+    back.addEventListener('click', () => {
+      preview = null;
+      page = previousPage;
+      render();
+      list.scrollTop = previousScroll;
+    });
+    undo.addEventListener('click', () => void commit(true));
+    close.addEventListener('click', () => dialog.close());
+    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+    dialog.addEventListener('close', () => {
+      if (dialog.open) return;
+      rows = []; matches = []; visible = []; preview = null;
+      updateRows.length = 0;
+      folderNames.clear();
+      selected.clear();
+      list.replaceChildren();
+    });
+
+    return function openCuration() {
+      if (dialog.open || !smart || !getCollections) return;
+      const libraries = new Map();
+      for (const asset of getAllAssets()) {
+        if (!asset.trashed && !libraries.has(asset.sourceLibraryId) && canFile(asset)) {
+          libraries.set(asset.sourceLibraryId, libraryLabel?.(asset) || asset.sourceLibraryId);
+        }
+      }
+      const active = library.value;
+      library.replaceChildren(...[...libraries].map(([id, name]) => new Option(name, id)));
+      if (libraries.has(active)) library.value = active;
+      library.hidden = libraries.size < 2;
+      feedback.textContent = '';
+      refresh();
+      dialog.showModal();
+    };
+  }
+
+  window.createJianCangVisualTools = options => {
+    const { bridge, glyph, getAssets, getAllAssets, refFor, notify, onChange, getCollections } = options;
     let records = new Map();
     let failedRecords = new Map();
     let recordsReady = Promise.resolve();
@@ -202,8 +493,6 @@
       facetGroup.append(control.label);
       return [key, control.select];
     });
-    const organize = element('details', { class: 'curation-tools' });
-    const summary = element('summary', {}, '智能整理 · 推荐集合与导入分析');
     const toggle = element('input', { type: 'checkbox' });
     const setting = 'jiancang.curation.analyzeImports.v1';
     toggle.checked = true;
@@ -214,90 +503,8 @@
     });
     const settingLabel = element('label');
     settingLabel.append(toggle, document.createTextNode('导入后在本机分析新图片，发现相似项时提醒'));
-    const origins = element('p');
-    const suggestions = element('div', { class: 'curation-list' });
-    const modes = element('div', { class: 'curation-modes', role: 'group', 'aria-label': '整理方式' });
-    const filing = button('推荐集合'), completion = button('补全标签');
-    modes.append(filing, completion);
-    let tagsOnly = false;
-    filing.addEventListener('click', () => { if (tagsOnly) { tagsOnly = false; showSuggestions(); } });
-    completion.addEventListener('click', () => { if (!tagsOnly) { tagsOnly = true; showSuggestions(); } });
-    const feedback = element('div', { role: 'status', class: 'curation-feedback' });
-    organize.append(summary, settingLabel, modes, origins, feedback, suggestions);
-    function showSuggestions() {
-      if (!organize.open || !smart || !getCollections) return;
-      filing.setAttribute('aria-pressed', String(!tagsOnly));
-      completion.setAttribute('aria-pressed', String(tagsOnly));
-      feedback.textContent = '';
-      origins.textContent = (tagsOnly ? '为已分类但没有标签的素材补全标签。' :
-        '按标签推荐集合，无标签时参考名称和备注。匹配程度相同的集合暂不推荐。') +
-        '只添加勾选的标签。常用标签须出现在至少两份且不低于一半的已标注素材中。近义标签可在「标签管理」中合并。';
-      const rows = smart.recommendations(getAllAssets(), getCollections(), canFile, 100, tagsOnly);
-      suggestions.replaceChildren();
-      if (!rows.length) suggestions.append(element('p', {}, tagsOnly ? '暂无可补全标签的已分类素材' : '暂无匹配的未分类素材'));
-      let offset = 0;
-      const more = button('显示更多');
-      function nextPage() {
-        more.remove();
-        const fragment = document.createDocumentFragment();
-        for (const item of rows.slice(offset, offset + 12)) fragment.append(suggestionRow(item, tagsOnly));
-        offset += 12;
-        suggestions.append(fragment);
-        if (offset < rows.length) suggestions.append(more);
-      }
-      more.addEventListener('click', nextPage);
-      nextPage();
-    }
-
-    function suggestionRow({ asset, collection, evidence, samples, suggestions: tags }, onlyTags) {
-      const row = element('div', { class: 'curation-row' });
-      const name = element('strong', { title: asset.name }, asset.name);
-      const detail = element('div', { class: 'curation-detail' });
-      const folder = element('span', { title: collection.name }, collection.name);
-      const reason = onlyTags ? '已加入集合' : (asset.tags?.length ? '标签匹配 ' : '名称或备注匹配 ') + evidence.join('、');
-      detail.append(name, folder, element('small', {}, reason));
-      const add = button('加入集合');
-      const choices = element('div', { class: 'curation-tags', role: 'group', 'aria-label': '可选标签' });
-      function selected() { return tags.filter((_, i) => choices.children[i].firstChild.checked).map(tag => tag.name); }
-      function updateAction() {
-        const count = selected().length;
-        add.textContent = onlyTags ? '添加标签' : count ? '加入并添加标签' : '加入集合';
-        add.disabled = onlyTags && !count;
-      }
-      if (tags.length) {
-        detail.append(element('small', {}, '集合内 ' + samples + ' 份已标注素材的常用标签'));
-        for (const tag of tags) {
-          const label = element('label');
-          const check = element('input', { type: 'checkbox' });
-          check.addEventListener('change', updateAction);
-          label.append(check, document.createTextNode(tag.name + ' · ' + tag.count + ' 份'));
-          choices.append(label);
-        }
-        detail.append(choices);
-      }
-      updateAction();
-      add.addEventListener('click', async () => {
-        const chosen = selected();
-        row.inert = true;
-        try {
-          await fileAsset(asset, collection, chosen);
-          if (!row.isConnected) return;
-          row.remove();
-          if (!suggestions.querySelector('.curation-row')) {
-            const more = suggestions.querySelector('button');
-            if (more) more.click();
-            else showSuggestions();
-          }
-          feedback.textContent = '已提交「' + asset.name + '」的整理修改';
-        } catch (error) {
-          if (row.isConnected) { feedback.textContent = error.message; row.inert = false; }
-        }
-      });
-      row.append(detail, add);
-      return row;
-    }
-    organize.addEventListener('toggle', showSuggestions);
-    body.append(scope, status, progress, colors.container, text.container, facetGroup, organize, issue);
+    const openCuration = createCuration(options, settingLabel);
+    body.append(scope, status, progress, colors.container, text.container, facetGroup, issue);
     dialog.append(header, body, actions);
     document.body.append(dialog);
     trigger.addEventListener('click', () => void open());
@@ -369,7 +576,6 @@
       clear.hidden = apply.hidden = colors.container.hidden = text.container.hidden = !!seed;
       retryComparison.hidden = !seed || running;
       facetGroup.hidden = !!seed || !selectors.length;
-      organize.hidden = !!seed || !smart || !getCollections;
     }
 
     function selectColors(values) {
@@ -628,7 +834,6 @@
       ocrMode.select.value = filter.ocrMode || 'phrase';
       ocr.value = filter.ocr;
       for (const [key, control] of selectors) control.value = filter.facets?.[key] || '';
-      showSuggestions();
       showState();
       if (sourceColor) hex.focus();
       try {
@@ -753,7 +958,7 @@
     bridge.onVisualChange?.(next => void consume(next));
 
     return {
-      element: trigger, chips, open, refresh, restore,
+      element: trigger, chips, open, openCuration, refresh, restore,
       openColor: color => open(null, color),
       describe(value) {
         const rule = normalizeFilters(value);

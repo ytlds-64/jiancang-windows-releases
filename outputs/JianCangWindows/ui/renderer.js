@@ -282,28 +282,57 @@ const readingDiagnostics = window.createJianCangLibraryDiagnostics({ dialog: war
   retrieve: (id, ids) => cloudTools.open(id, ids ? { ids } : undefined),
   locate: locateReadingAsset,
 });
+// Only offer the dedicated undo while the last change in this library is our batch.
+const curationBatches = new Map();
+function canUndoCuration(id) {
+  const batch = curationBatches.get(id);
+  const target = state.libraries.find(entry => entry.id === id);
+  if (!batch || !isWritable(target) || trashWriteInProgress(id)) return false;
+  const history = target.kind === 'jiancang' ? target.writeStatus : catalogEntries().find(entry => entry.libraryId === id)?.library;
+  return Boolean(history?.canUndo && batch.revision === String(target.kind === 'jiancang' ? history.undoRevision : history.revision));
+}
+
+async function undoCuration(id) {
+  if (!canUndoCuration(id)) throw new Error('素材库已有新变化，无法直接撤销这批整理。');
+  const { revision, count } = curationBatches.get(id);
+  const result = await mutateLocal(id, { action: 'undo', revision });
+  if (!result?.ok) throw new Error(result?.message || '撤销失败，请刷新后重试。');
+  curationBatches.delete(id);
+  if (result.state) setState(result.state);
+  return { count };
+}
+
+async function applyCuration(rows) {
+  const id = rows[0]?.asset.sourceLibraryId;
+  if (!id || !browseCatalog || trashWriteInProgress(id)) throw new Error('当前素材库暂不可用，请稍后重试。');
+  const prefix = id + ':';
+  const entries = rows.map(({ asset, collection, tags }) => {
+    const current = assetById.get(asset.id);
+    if (!current || current.trashed || !writableAsset(current) || asset.sourceLibraryId !== id ||
+        current.sourceLibraryId !== id || current.sourceAssetId !== asset.sourceAssetId ||
+        !collection.id.startsWith(prefix) || directories.get(collection.id)?.name !== collection.name ||
+        asset.collectionIds.some(folder => !folder.startsWith(prefix)) ||
+        (asset.collectionIds.length && (!asset.collectionIds.includes(collection.id) || !tags.length))) {
+      throw new Error('素材或集合已变化，请重新打开智能整理。');
+    }
+    // The writer validates the original preview snapshot before making any changes.
+    return { id: asset.sourceAssetId, expected: { name: asset.name, note: asset.note, tags: asset.tags,
+      collectionIds: asset.collectionIds.map(folder => folder.slice(prefix.length)) },
+      collection: { id: collection.id.slice(prefix.length), name: collection.name }, addTags: tags };
+  });
+  const result = await mutateLocal(id, { action: 'applyCuration', entries });
+  if (!result?.ok) throw new Error(result?.message || '应用整理建议失败，请重试。');
+  if (result.undoRevision) curationBatches.set(id, { revision: result.undoRevision, count: result.count });
+  if (result.state) setState(result.state);
+  return { count: result.count };
+}
+
 const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
   getCollections: () => browseCatalog?.collections || [], canFile: writableAsset,
-  async fileAsset(asset, collection, tags = []) {
-    const prefix = asset.sourceLibraryId + ':';
-    const current = browseCatalog?.assets.find(item => item.id === asset.id);
-    const target = browseCatalog?.collections.find(item => item.id === collection.id);
-    const onlyTags = asset.collectionIds.length > 0;
-    if (!current || current.trashed || !writableAsset(current) || !target || target.name !== collection.name ||
-        current.sourceLibraryId !== asset.sourceLibraryId || current.sourceAssetId !== asset.sourceAssetId ||
-        !collection.id.startsWith(prefix) || current.name !== asset.name || current.note !== asset.note ||
-        JSON.stringify(current.collectionIds) !== JSON.stringify(asset.collectionIds) ||
-        JSON.stringify(current.tags) !== JSON.stringify(asset.tags) ||
-        (onlyTags && (!current.collectionIds.includes(collection.id) || !tags.length))) {
-      throw new Error('素材或集合已变化，请重新打开智能整理。');
-    }
-    const result = await mutateLocal(current.sourceLibraryId, { action: 'edit', ids: [current.sourceAssetId],
-      ...(!onlyTags && { addCollectionIds: [collection.id.slice(prefix.length)] }),
-      ...(tags.length && { addTags: tags }) });
-    if (!result?.ok) throw new Error(result?.message || '应用整理建议失败，请重试。');
-    if (result.state) setState(result.state);
-  },
+  thumbnailURL: asset => assetURL('thumbnail', asset),
+  libraryLabel: asset => libraryName(state.libraries.find(entry => entry.id === asset.sourceLibraryId)),
+  collectionFullPath, applyCuration, canUndoCuration, undoCuration,
   onChange({ refresh = false } = {}) {
     selectionKey = '';
     if (!refresh) resetGallery();
@@ -1378,7 +1407,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   workspace.hidden = !connected;
   startupPage.hidden = true;
   byId('connection-page').hidden = connected;
-  for (const id of ['search-shell', 'refresh-button', 'toggle-inspector', 'project-boards-button', 'picking-shortlists-button']) byId(id).hidden = !connected;
+  for (const id of ['search-shell', 'refresh-button', 'toggle-inspector', 'project-boards-button', 'picking-shortlists-button', 'curation-button']) byId(id).hidden = !connected;
   if (!connected) {
     assetSearch.close();
     pdfTextIndex.update([], null);
@@ -6480,6 +6509,7 @@ byId('picking-shortlists-button').addEventListener('click', () => {
   pickingShortlists.open([...ids].map(id => assetById.get(id)).filter(Boolean));
 });
 byId('tag-manager-button').addEventListener('click', () => tags.open());
+byId('curation-button').addEventListener('click', () => visual.openCuration());
 byId('duplicate-review-button').addEventListener('click', () => duplicates.open());
 byId('folder-inbox-button').addEventListener('click', () => inboxTools.open());
 byId('save-smart-collection').addEventListener('click', smart.create);

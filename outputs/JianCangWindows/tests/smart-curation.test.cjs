@@ -101,3 +101,24 @@ test('ten thousand inputs only return the newest one hundred matches, and never 
   assert.equal(rows.at(-1).asset.id, 'id-9900');
   assert.equal(samples[0].id, 'id-0');
 });
+
+test('falls back to metadata only for unmatched tags, without breaking ties or overriding tag hits', () => {
+  const rows = smart.recommendations([
+    file('one', ['人像', '暖调'], ['a:people']), file('two', ['花束', '暖色调'], ['a:flowers']),
+    file('fallback', ['待整理'], [], { note: '人像参考' }),
+    file('tagged', ['花束'], [], { name: '人像参考' }),
+    file('ambiguous', ['暖色'], [], { note: '人像参考' }),
+  ], folders, writable);
+  assert.deepEqual(rows.map(r => [r.asset.id, r.collection.id, r.evidenceSource, r.evidence]), [
+    ['fallback', 'a:people', 'metadata', ['人像']], ['tagged', 'a:flowers', 'tags', ['花束']],
+  ]);
+});
+
+test('tag completion uses stronger evidence across memberships regardless of their order', () => {
+  const rows = smart.recommendations([
+    file('one', ['人像'], ['a:people']), file('two', ['人像'], ['a:people']),
+    file('three', ['花束'], ['a:flowers']), file('four', ['花束'], ['a:flowers']), file('five', ['红色'], ['a:flowers']),
+    file('left', [], ['a:flowers', 'a:people']), file('right', [], ['a:people', 'a:flowers']),
+  ], folders, writable, 100, true);
+  assert.deepEqual(rows.map(r => r.suggestions[0].name), ['人像', '人像']);
+});

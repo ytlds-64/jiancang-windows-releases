@@ -137,13 +137,19 @@
       const index = libraries.get(asset.sourceLibraryId);
       if (!index) continue;
       if (tagsOnly) {
-        const id = asset.collectionIds.find(id => id.startsWith(asset.sourceLibraryId + ':') && popular.has(id));
+        // Prefer the best-supported common tag, independent of collection order.
+        const [id] = asset.collectionIds.filter(id => id.startsWith(asset.sourceLibraryId + ':') && popular.has(id))
+          .sort((a, b) => popular.get(b)[0].count / (samples.get(b) + 2) - popular.get(a)[0].count / (samples.get(a) + 2)
+            || compareText(a, b));
         if (id) results.push({ asset, collection: groups.get(id), evidence: [], samples: samples.get(id),
           suggestions: popular.get(id).slice(0, 3) });
         continue;
       }
       const tags = asset.tags || [];
-      const terms = tags.length ? tags : metadataHits(asset, index.prefixes ??= vocabulary(index.byTag));
+      // Use weaker text evidence only when no tag matches a collection.
+      // A tie between tagged folders should still require a human decision.
+      const tagMatch = tags.some(tag => index.byTag.has(tagKey(tag)));
+      const terms = tagMatch ? tags : metadataHits(asset, index.prefixes ??= vocabulary(index.byTag));
       const scores = new Map();
       for (const key of new Set(terms.map(tagKey))) {
         for (const [id, count] of index.byTag.get(key) || []) {
@@ -161,7 +167,8 @@
       const evidence = terms.filter(tag => index.byTag.get(tagKey(tag))?.has(best));
       const existing = new Set(tags.map(tagKey));
       const suggestions = (popular.get(best) || []).filter(tag => !existing.has(tagKey(tag.name))).slice(0, 3);
-      results.push({ asset, collection: groups.get(best), evidence, samples: samples.get(best), suggestions });
+      results.push({ asset, collection: groups.get(best), evidence, evidenceSource: tagMatch ? 'tags' : 'metadata',
+        samples: samples.get(best), suggestions });
     }
     return results;
   }
