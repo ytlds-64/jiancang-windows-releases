@@ -168,3 +168,68 @@ test('topics propose a new folder only for repeated subjects and avoid duplicate
   assert.equal(declined.collection, undefined);
   assert.equal(declined.suggestions.length, 0);
 });
+
+test('grouped analysis uses one eligible post image and never copies descriptions or leaks across libraries', () => {
+  const { postKey } = require('../ui/photo-stacks.js');
+  const original = { kind: 'image', sourceURL: 'https://www.xiaohongshu.com/explore/abcdef', name: '小红书-abcdef-1' };
+  const first = file('a:1', [], [], original);
+  const second = file('a:2', [], [], { ...original, name: '小红书-abcdef-2',
+    sourceURL: 'https://www.xiaohongshu.com/discovery/item/abcdef?from=share' });
+  const separate = file('b:3', [], [], { ...original, sourceLibraryId: 'b' });
+  const unrelated = file('a:4', [], [], { ...original, sourceURL: 'https://www.xiaohongshu.com/user/profile/abcdef' });
+  const assets = [second, first, separate, unrelated];
+  assert.deepEqual(smart.analysisTargets(assets, new Map(), postKey), [first, separate, unrelated]);
+  assert.deepEqual(smart.analysisTargets([second], new Map(), postKey), [second]);
+  const features = new Map([[first.id, { topic: '室内', tags: ['人像'], reason: '私人标题' }]]);
+  assert.deepEqual(smart.analysisTargets([second], features, postKey, assets), []);
+  assert.deepEqual(smart.analysisTargets(assets, features), [second, separate, unrelated]);
+  const config = { library: 'a', collections: [{ id: 'a:p', name: '人像' }], canFile: writable, pathFor: c => c.name,
+    assets, features, postKey, mode: 'ai' };
+  const rows = smart.assisted(config);
+  const peer = rows.find(r => r.asset === second);
+  assert.match(peer.reason, /同帖参考/);
+  assert.doesNotMatch(peer.reason, /私人标题/);
+  assert.equal(peer.collection.id, 'a:p');
+  assert.equal(features.size, 1);
+  assert.equal(rows.find(r => r.asset === unrelated).collection, undefined);
+  assert.equal(rows.find(r => r.asset === separate), undefined);
+});
+
+test('collection rules apply to aliases, require all words, honor exclusions, and remember individual declines', () => {
+  assert.throws(() => smart.parseRule({ required: '暖调', excluded: '暖色调' }));
+  assert.equal(smart.parseRule({ tags: '、 ' }), null);
+  const rule = smart.parseRule({ required: '室内、 人像,肖像', excluded: '夜景', tags: '写真，暖调' });
+  assert.deepEqual(rule.required, ['室内', '人像']);
+  const yes = file('a:y', ['暖色'], [], { kind: 'image' });
+  const no = file('a:n', [], [], { kind: 'image' });
+  const night = file('a:t', [], [], { kind: 'image' });
+  const config = { library: 'a', assets: [yes, no, night], collectionRules: new Map([['a:two', rule]]),
+    collections: [{ id: 'a:two', name: '作品' }, { id: 'a:one', name: '室内' }], pathFor: c => c.name, canFile: writable,
+    features: new Map([[yes.id, { tags: ['肖像', '暖色调'], reason: '室内俯拍，居中构图' }],
+      [no.id, { tags: ['室内'] }], [night.id, { tags: ['室内', '人像'], reason: '夜景' }]]) };
+  const rows = smart.assisted(config);
+  const winner = rows.find(r => r.asset === yes);
+  assert.equal(winner.collection.id, 'a:two');
+  assert.match(winner.reason, /集合规则/);
+  assert.ok(winner.suggestions.some(t => t.name === '写真'));
+  assert.ok(winner.suggestions.some(t => t.name === '俯拍'));
+  assert.ok(!winner.suggestions.some(t => t.name.startsWith('暖')));
+  assert.ok(rows.filter(r => r.asset !== yes).every(r => !r.candidates.some(c => c.collection.id === 'a:two')));
+  const history = [{ id: yes.id, library: 'a', terms: winner.terms, declined: winner.collection, rejectedTags: ['写真'] }];
+  const revised = smart.assisted({ ...config, history }).find(r => r.asset === yes);
+  assert.notEqual(revised.collection?.id, winner.collection.id);
+  assert.ok(!revised.suggestions.some(t => t.name === '写真'));
+  assert.equal(smart.assisted({ ...config, mode: 'rules' }).length, 0);
+});
+
+test('local search combines lighting, scene, subject and orientation, ignores negation and excludes night', () => {
+  const match = smart.localMatcher('帮我找暖色调、室内、逆光的人像竖图，排除夜景');
+  const asset = { tags: ['暖调', '肖像'], note: '室内，没有夜景', width: 300, height: 400 };
+  const visual = { tags: ['逆光照明'] };
+  assert.equal(match(asset, visual), true);
+  assert.equal(match(asset), false);
+  assert.equal(match({ ...asset, width: 600 }, visual), false);
+  assert.equal(match({ ...asset, note: '室内夜景' }, visual), false);
+  assert.equal(smart.localMatcher('Find a backlit indoor portrait')({ tags: ['室内', '人像', '逆光'] }), true);
+  assert.equal(smart.localMatcher('排除人像')({ tags: ['海报'] }), false);
+});

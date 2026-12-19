@@ -30,6 +30,14 @@
               <input id="image-conversion-quality" type="range" name="quality" min="20" max="100" step="1" value="90">
             </label>
           </div>
+          <div class="image-conversion-fields">
+            <label class="image-tools-field"><span>文件名</span>
+              <select name="naming"><option value="name">素材名称</option><option value="numbered">前缀与序号</option></select>
+            </label>
+            <label class="image-tools-field" data-convert="filename" hidden><span>文件名前缀</span>
+              <input name="prefix" type="text" value="素材" maxlength="48">
+            </label>
+          </div>
           <p class="structured-export-secondary" data-convert="hint"></p>
           <div class="structured-export-output">
             <h3>保存位置</h3>
@@ -54,7 +62,9 @@
     const [close, count, qualityField, hint, pathLabel, choose, progress, result, dismiss, start] =
       ['close', 'count', 'quality', 'hint', 'path', 'choose', 'progress', 'result', 'dismiss', 'start'].map(read);
     const form = dialog.querySelector('form');
-    const { format, size, quality } = form.elements;
+    const { format, size, quality, naming, prefix } = form.elements;
+    const validPrefix = value => typeof value === 'string' && !!value.trim() &&
+      value.length <= 48 && !/[<>:"/\\|?*\x00-\x1f]/.test(value);
     const progressBar = progress.querySelector('progress');
     const progressText = progress.querySelector('p');
     const error = dialog.querySelector('[role="alert"]');
@@ -72,6 +82,8 @@
         format.value = value.format;
         size.value = value.maximumSide;
         quality.value = value.quality;
+        naming.value = value.naming || 'name';
+        prefix.value = value.prefix || '素材';
         update();
       },
       normalizeSettings(value) {
@@ -79,14 +91,17 @@
         if (['jpeg', 'png', 'webp'].includes(format) &&
           Number.isInteger(maximumSide) && maximumSide >= 64 && maximumSide <= 4096 &&
           Number.isInteger(quality) && quality >= 20 && quality <= 100) {
-          return { format, maximumSide, quality };
+          if (value.naming === 'numbered') {
+            if (validPrefix(value.prefix)) return { format, maximumSide, quality, naming: 'numbered', prefix: value.prefix.trim() };
+          } else return { format, maximumSide, quality };
         }
       },
     });
     form.querySelector('.image-conversion-fields').before(presets.panel);
 
     function settings() {
-      return { format: format.value, maximumSide: size.valueAsNumber, quality: quality.valueAsNumber };
+      return { format: format.value, maximumSide: size.valueAsNumber, quality: quality.valueAsNumber,
+        ...(naming.value === 'numbered' && { naming: 'numbered', prefix: prefix.value.trim() }) };
     }
 
     function showError(message = '') {
@@ -96,15 +111,20 @@
 
     function update() {
       form.hidden = finished;
-      for (const input of [format, size, quality, choose]) input.disabled = choosing || running;
+      for (const input of [format, size, quality, choose, naming, prefix]) input.disabled = choosing || running;
       presets.setDisabled(choosing || running || finished);
       qualityField.hidden = format.value === 'png';
       qualityField.querySelector('output').value = `${quality.value}%`;
       hint.textContent = format.value === 'jpeg'
         ? '按原比例缩小，小图保持原尺寸。导出静态副本，透明处填白。'
         : '按原比例缩小，小图保持原尺寸。导出静态副本。';
+      const numbered = naming.value === 'numbered';
+      read('filename').hidden = !numbered;
+      const badPrefix = numbered && !validPrefix(prefix.value);
+      if (numbered) hint.textContent += badPrefix ? '请填写有效的文件名前缀。'
+        : ' 依当前顺序编号，从 ' + prefix.value.trim() + '-' + '1'.padStart(Math.max(3, String(references.length).length), '0') + ' 开始。';
       start.hidden = finished || running;
-      start.disabled = choosing || !destination || !size.validity.valid || !references.length || references.length > 1000;
+      start.disabled = badPrefix || choosing || !destination || !size.validity.valid || !references.length || references.length > 1000;
       dismiss.disabled = choosing || cancelling;
       dismiss.textContent = finished ? '完成' : cancelling ? '正在停止…' : running ? '停止转换' : '取消';
       close.disabled = choosing || running;

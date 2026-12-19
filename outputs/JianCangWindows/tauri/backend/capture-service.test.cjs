@@ -149,6 +149,52 @@ test('candidate capture waits for port release, pairs through the main window, a
     }
   });
 
+test('a post probe right after startup waits for the target catalog and reuses its saved original', async () => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-post-retry-')));
+  const blocker = await reservePort();
+  const profile = path.join(root, 'profile');
+  let library = new LibraryService(profile);
+  let capture = new CaptureService({ profile, library, port: blocker.port });
+  try {
+    await library.initialize();
+    const state = await library.command('local:create', ['重开采集库', root]);
+    await blocker.close();
+    await capture.initialize();
+    const { target } = await capture.command('browser-capture:configure', [{ targetId: state.activeLibraryId }]);
+    const connection = requestBrowser(blocker.port, 'connect', {});
+    const id = await waitForPairing(capture);
+    await capture.command('browser-capture:worker-resolve', [id, true]);
+    const { token } = await (await connection).json();
+    const payload = { target, kind: 'image', pageURL: 'https://www.xiaohongshu.com/explore/123456',
+      url: 'https://images.example.org/a.png', postIndex: 9, requestId: randomUUID() };
+    const uploaded = await requestBrowser(blocker.port, 'capture', { ...payload, imageData: 'data:image/png;base64,' + png }, token);
+    let saved = await uploaded.json();
+    for (let attempt = 0; saved.pending && attempt < 100; attempt++) {
+      await wait(50);
+      saved = await (await requestBrowser(blocker.port, 'capture-status', { requestId: payload.requestId }, token)).json();
+    }
+    assert.match(saved.assetId, /^[a-f0-9]{64}$/, saved.message);
+    await capture.close();
+    await library.close();
+
+    library = new LibraryService(profile);
+    await library.initialize();
+    capture = new CaptureService({ profile, library, port: blocker.port });
+    await capture.initialize();
+    const retry = await requestBrowser(blocker.port, 'capture-status',
+      { ...payload, requestId: randomUUID(), probePost: true }, token);
+    assert.equal(retry.status, 200);
+    const status = await retry.json();
+    assert.equal(status.existing, true);
+    assert.equal(status.assetId, saved.assetId);
+  } finally {
+    await capture.close();
+    await blocker.close();
+    await library.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
 test('candidate opens the installed extension folder untouched, and otherwise keeps its own stable folder', async () => {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jiancang-candidate-extension-')));
   const profile = path.join(root, 'candidate');

@@ -21,6 +21,7 @@ const maxBrowsers = 8;
 const maxConcurrentCaptures = 4;
 const captureRetention = 10 * 60_000;
 const maxCaptureResults = 128;
+const { postKey, position } = require('./ui/photo-stacks.js');
 const captureHistoryLimit = 200;
 const maximumRules = 48;
 const maximumRuleTags = 32;
@@ -196,6 +197,18 @@ function historyRecord(value) {
     ...(/^[a-f0-9]{64}$/.test(value.receiptKey ?? '') && { receiptKey: value.receiptKey }) };
 }
 
+function postFields(payload, sourceURL) {
+  const key = postKey(sourceURL);
+  if (!key || !/^(xhs|dy)\//.test(key)) return {};
+  const index = payload.postIndex;
+  const note = typeof payload.postNote === 'string' ? payload.postNote.replace(/[\p{Cc}\p{Cs}]/gu, c => c === '\n' ? c : ' ').trim().slice(0,1800) : '';
+  const result = note ? { postNote: note } : {};
+  if (Number.isSafeInteger(index) && index >= 1 && index <= 200) {
+    result.postName = (key.startsWith('xhs/') ? '小红书-' + key.slice(4).toLowerCase() : '抖音-' + key.slice(3)) + '-' + index;
+  }
+  return result;
+}
+
 function captureSource(payload) {
   if (['page', 'link'].includes(payload?.kind)) {
     const url = webURL(payload.url);
@@ -212,11 +225,11 @@ function captureSource(payload) {
       const filename = original ? new URL(original).pathname.split('/').at(-1) : '浏览器采集';
       let name = filename;
       try { name = decodeURIComponent(filename); } catch {}
-      return { kind: 'buffer', bytes, name: imageFilename(name || '浏览器采集', imageExtension(bytes)), sourceURL };
+      return { kind: 'buffer', bytes, name: imageFilename(name || '浏览器采集', imageExtension(bytes)), sourceURL, ...postFields(payload, sourceURL) };
     }
     const url = publicImageURL(payload.url);
     if (!url) throw new Error('无法读取这个图片地址，请先在浏览器保存图片。');
-    return { kind: 'image-url', url: url.href, sourceURL };
+    return { kind: 'image-url', url: url.href, sourceURL, ...postFields(payload, sourceURL) };
   }
   throw new Error('请选择网页、链接或图片。');
 }
@@ -261,9 +274,9 @@ class BrowserCapture {
   #rulesError = '';
 
   constructor({ settingsFile, resolveTarget, defaultTarget, listLibraries, createCollection, approveConnection, importAsset,
-    onHistoryChanged, locateAsset, port = capturePort, now = Date.now, captureWait = 1500 }) {
+    onHistoryChanged, locateAsset, checkPost, port = capturePort, now = Date.now, captureWait = 1500 }) {
     Object.assign(this, { settingsFile, resolveTarget, defaultTarget, listLibraries, createCollection, approveConnection, importAsset,
-      onHistoryChanged, locateAsset, port, now, captureWait });
+      onHistoryChanged, locateAsset, checkPost, port, now, captureWait });
     this.historyFile = settingsFile.replace(/(?:\.json)?$/, '-history.json');
     this.rulesFile = settingsFile.replace(/(?:\.json)?$/, '-rules.json');
   }
@@ -599,6 +612,23 @@ class BrowserCapture {
     }
   }
 
+  async #probePost(payload, authorization) {
+    this.#checkConnection(authorization);
+    const receiptKey = this.#captureKey(payload.requestId, authorization);
+    const sourceURL = originalImagePage(payload);
+    const name = postFields(payload, sourceURL).postName;
+    const key = postKey(sourceURL);
+    if (!this.checkPost || !payload.target || !name || payload.kind !== 'image') return { ok: true, existing: false };
+    const { destination, ...target } = await this.#currentTarget(payload.target);
+    const match = await this.checkPost(target, key, position(name, key));
+    this.#checkConnection(authorization);
+    if (!match || !/^[a-f0-9]{64}$/.test(match.id)) return { ok: true, existing: false };
+    const result = { assetId: match.id, target, destination };
+    await this.#recordCapture({ ...result, receiptKey, id: receiptKey.slice(0,32), kind: 'image',
+      originalURL: sourceURL, capturedAt: this.now(), title: match.name, width: match.width, height: match.height });
+    return { ...savedCapture(result), existing: true, message: '已有此素材，可在采集记录中查看。' };
+  }
+
   #captureStatus(requestId, authorization) {
     this.#checkConnection(authorization);
     const key = this.#captureKey(requestId, authorization);
@@ -648,13 +678,14 @@ class BrowserCapture {
     entry.operation = Promise.resolve().then(() => this.importAsset({ id, batchId: id,
       targetId: target.targetId, collectionId: target.collectionId, source: { ...source, targetLibraryId: target.libraryId },
       ...(tags?.length && { tags }),
-    })).then(async ({ id: assetId, browserCapture }) => {
+    })).then(async ({ id: assetId, browserCapture, existing }) => {
       if (!/^[a-f0-9]{64}$/.test(assetId ?? '')) throw new Error('无法确认素材已保存，请重试这次采集。');
       const [width, height] = browserCapture?.dimensions ?? (source.bytes ? imageDimensions(source.bytes) : []);
       await this.#recordCapture({ ...provenance, id, assetId, target, destination, ruleName, tags, receiptKey: key, capturedAt: this.now(),
         imageURL: browserCapture?.resolvedImageURL ?? provenance.imageURL,
         title: source.name ?? browserCapture?.filename ?? provenance.title, width, height });
       entry.result = savedCapture({ assetId, target, destination, ruleName, tags });
+      if (existing) Object.assign(entry.result, { existing: true, message: '已有此素材，可在采集记录中查看。' });
     }).catch(error => {
       const timedOut = error?.name === 'TimeoutError' || error?.code === 'ETIMEDOUT';
       entry.result = { ok: false, message: timedOut ? '读取图片超时，请在网页重新加载图片后重试。' : importErrorMessage(error) };
@@ -755,7 +786,7 @@ class BrowserCapture {
       else if (targets) result = await this.#targets(authorization);
       else if (route) result = await this.#previewRoute(body, authorization);
       else if (collection) result = await this.#createCollection(body, authorization);
-      else if (captureStatus) result = this.#captureStatus(body?.requestId, authorization);
+      else if (captureStatus) result = body?.probePost === true ? await this.#probePost(body, authorization) : this.#captureStatus(body?.requestId, authorization);
       else if (locate) result = await this.#locateCapture(body?.requestId, authorization);
       else {
         request.setTimeout(60_000);

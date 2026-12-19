@@ -367,3 +367,13 @@
   .curation-footer { padding-block: 7px; }
   .curation-bar { padding-block: 4px; }
 }
+
+.curation-rule-editor { width: min(94vw, 530px); max-height: 92dvh; overflow: auto; }
+.curation-rule-editor > label { display: block; text-align: left; margin-top: 14px; }
+.curation-rule-editor p { font-size: 14px; margin: 8px 0 16px; color: var(--muted); }
+.curation-rule-inputs:not([hidden]) { display: grid; text-align: left; gap: 10px; }
+.curation-rule-inputs .intake-field { display: grid; gap: 4px; min-width: 0; }
+.curation-rule-inputs input, .curation-rule-inputs select {
+  color: var(--ink); background: var(--dialog-field); border: 1px solid var(--dialog-rule);
+  min-width: 0; padding: 7px 10px; font: inherit; border-radius: 8px;
+}

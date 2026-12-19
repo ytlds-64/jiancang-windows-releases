@@ -173,3 +173,144 @@
   if (typeof window !== 'undefined') window.createBrowseHandoff = create;
   if (typeof module !== 'undefined') module.exports = { decode, create };
 })();
+
+// Format-6 post covers. Pages belong to an installation, not a browser session.
+// Never put local item IDs, full source URLs or post text into a sidecar.
+(() => {
+  const limit = 1024, kind = 'post-covers';
+  const post = /^(?:(?:xhs|short-dy|short-xhs)\/[a-zA-Z0-9_-]{5,96}|dy\/[0-9]{5,96})$/;
+  const sha = /^[a-f0-9]{64}$/;
+  const valid = (key, c) => post.test(key) && typeof c?.sha256 === 'string' && sha.test(c.sha256) &&
+    Number.isSafeInteger(c.updatedMS) && c.updatedMS > 0 && c.updatedMS <= Date.now() + 300000;
+  const later = (a, b) => !b || a.updatedMS > b.updatedMS || (a.updatedMS === b.updatedMS && a.sha256 > b.sha256);
+  function decodeCovers(raw) {
+    if (typeof raw !== 'string' || raw.length > 384 * 1024) return;
+    let page;
+    try { page = JSON.parse(raw); } catch { return; }
+    if (page?.version !== 1 || !page.covers || typeof page.covers !== 'object' || Array.isArray(page.covers)) return;
+    const entries = Object.entries(page.covers);
+    if (entries.length > limit || !entries.every(([key, c]) => valid(key, c))) return;
+    return new Map(entries.map(([key, { sha256, updatedMS }]) => [key, { sha256, updatedMS }]));
+  }
+
+  function createSyncedPostCovers({ bridge, libraries, changed, warn, storage = globalThis.localStorage }) {
+    const sources = new Map(), caches = new Map();
+    const eligible = s => s.kind === 'jiancang' && s.format === 6 && !!s.libraryId && s.status === 'available';
+    const current = s => libraries().find(t => eligible(t) && t.id === s.id && t.libraryId === s.libraryId);
+    const cacheKey = s => 'jiancang.postCovers.v1.' + s.libraryId.toLowerCase();
+    function save(c) {
+      try { storage.setItem(c.key, JSON.stringify({ ownID: c.ownID, choices: [...c.choices], pending: [...c.pending] })); }
+      catch { warn('无法保存本机组封面缓存，本次选择仍有效。'); }
+    }
+    function load(s) {
+      const key = cacheKey(s);
+      if (caches.has(key)) return caches.get(key);
+      const c = { key, choices: new Map(), pending: new Set(), last: 0 };
+      try {
+        const data = JSON.parse(storage.getItem(key));
+        if (data) {
+          c.ownID = data.ownID;
+          for (const [k, choice] of data.choices) if (valid(k, choice)) c.choices.set(k, choice);
+          for (const k of data.pending) if (c.choices.has(k)) c.pending.add(k);
+        }
+      } catch { /* Rebuild from shared records after a damaged local cache. */ }
+      caches.set(key, c);
+      return c;
+    }
+    async function synchronize(s, c) {
+      const rows = await bridge.studioList(s.id, kind);
+      if (!current(s)) return;
+      const remote = new Map();
+      let own = new Map(), token = null, update = false;
+      for (const row of rows) {
+        const page = decodeCovers(row.payload);
+        if (!page) { if (row.id === c.ownID) c.ownID = null; continue; }
+        if (row.id === c.ownID) { own = page; token = row.token; }
+        for (const [key, choice] of page) if (later(choice, remote.get(key))) remote.set(key, choice);
+      }
+      for (const [key, choice] of remote) if (later(choice, c.choices.get(key))) {
+        c.choices.set(key, choice);
+        update = true;
+      }
+      if (update) { save(c); changed(); }
+      if (!c.pending.size || !current(s)?.syncWritable) return;
+      const batch = [...c.pending].slice(0, limit).map(k => [k, c.choices.get(k)]);
+      const delta = batch.filter(([key, choice]) => later(choice, remote.get(key)));
+      if (delta.length) {
+        if (!c.ownID || own.size + delta.filter(([key]) => !own.has(key)).length > limit) {
+          c.ownID = crypto.randomUUID();
+          own = new Map();
+          token = null;
+          save(c);
+        }
+        for (const [key, choice] of delta) own.set(key, choice);
+        const payload = JSON.stringify({ version: 1, covers: Object.fromEntries(own) });
+        await bridge.studioWrite(s.id, kind, null, c.ownID, payload, token);
+      }
+      for (const [key, choice] of batch) if (choice === c.choices.get(key)) c.pending.delete(key);
+      save(c);
+      if (c.pending.size) schedule(s, c);
+    }
+    function run(s, c) {
+      if (!current(s)) return;
+      if (c.task) return c.task;
+      c.last = Date.now();
+      c.task = synchronize(s, c).catch(() => {
+        if (current(s) && c.pending.size && !c.warned) {
+          c.warned = true;
+          warn('组封面已保存到本机，将在下次同步时重试。');
+        }
+      }).finally(() => { c.task = null; });
+      return c.task;
+    }
+    function schedule(s, c) {
+      clearTimeout(c.timer);
+      c.timer = setTimeout(async () => {
+        if (c.task) await c.task;
+        if (c.pending.size) await run(s, c);
+      }, 450);
+    }
+    function refresh(force = false) {
+      const jobs = [];
+      sources.clear();
+      for (const s of libraries().filter(eligible)) {
+        const c = load(s);
+        sources.set(s.id, c);
+        if (force || Date.now() - c.last >= 5000) jobs.push(run(s, c));
+      }
+      return Promise.all(jobs);
+    }
+    function pin(raw, asset) {
+      const [id, key] = JSON.parse(raw);
+      const s = libraries().find(item => item.id === id && eligible(item));
+      if (!s || asset?.sourceLibraryId !== id || asset.trashed || !post.test(key) ||
+          typeof asset.sourceAssetId !== 'string' || !sha.test(asset.sourceAssetId)) return;
+      const c = load(s);
+      const updatedMS = Math.max(Date.now(), (c.choices.get(key)?.updatedMS ?? 0) + 1);
+      c.choices.set(key, { sha256: asset.sourceAssetId, updatedMS });
+      if (s.syncWritable) c.pending.add(key);
+      else c.pending.delete(key);
+      save(c);
+      if (s.syncWritable) schedule(s, c);
+    }
+    function cover(raw, members) {
+      const [id, key] = JSON.parse(raw);
+      const choice = sources.get(id)?.choices.get(key);
+      if (choice) return members.find(m => m.sourceLibraryId === id && m.sourceAssetId === choice.sha256);
+    }
+    // Sidecar-only updates must not force a catalog reload. Re-read their
+    // small scope when the window regains focus and periodically while open.
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      const poll = () => { if (!document.hidden) void refresh(); };
+      window.addEventListener('focus', poll);
+      const timer = window.setInterval(poll, 60000);
+      window.addEventListener('pagehide', () => {
+        window.clearInterval(timer);
+        window.removeEventListener('focus', poll);
+      }, { once: true });
+    }
+    return { pin, cover, refresh };
+  }
+  if (typeof window !== 'undefined') window.createSyncedPostCovers = createSyncedPostCovers;
+  if (typeof module !== 'undefined') Object.assign(module.exports, { decodeCovers, createSyncedPostCovers });
+})();

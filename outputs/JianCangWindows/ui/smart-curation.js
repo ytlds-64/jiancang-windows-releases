@@ -3,10 +3,13 @@
 // Metadata-only helpers, shared by tag management, visual filters and import reminders.
 (() => {
   const facets = {
-    构图: ['中心构图', '三分法', '对称构图', '对角线构图', '框架构图', '留白'],
+    构图: ['中心构图', '三分法', '对称构图', '对角线构图', '框架构图', '留白', '引导线构图'],
     景别: ['特写', '近景', '中景', '全景', '远景'],
     光线: ['自然光', '逆光', '侧光', '顶光', '柔光', '硬光'],
     氛围: ['温暖', '宁静', '清新', '复古', '梦幻', '冷峻'],
+    视角: ['俯拍', '仰拍', '平视', '高角度', '低角度'],
+    场景: ['室内', '户外', '街景', '海边', '夜景', '森林'],
+    色调: ['暖色', '冷色', '黑白', '高饱和', '低饱和'],
   };
   const equivalents = [
     ['暖色', '暖色调', '暖调'], ['冷色', '冷色调', '冷调'],
@@ -15,6 +18,11 @@
     ['框架构图', '框式构图'], ['留白', '留白构图'], ['逆光', '逆光照明'],
     ['柔光', '柔和光线', '柔和光'], ['硬光', '硬质光'], ['自然光', '自然光线'],
     ['高角度', '高机位拍摄'], ['低角度', '低机位拍摄'], ['黑白', '黑白色调'],
+    ['人像', '肖像'], ['户外', '室外'], ['侧光', '侧面光'],
+    ['俯拍', '俯视拍摄', '俯视视角'], ['仰拍', '仰视拍摄', '仰视视角'],
+    ['平视', '平视视角', '平拍'], ['高饱和', '高饱和度'], ['低饱和', '低饱和度'],
+    ['引导线构图', '引导线式构图'], ['特写', '特写镜头'], ['近景', '近景镜头'],
+    ['胶片感', '胶片质感'], ['逆光人像', '逆光肖像'],
     ['复古', '复古风', '复古风格'], ['极简', '极简风', '极简主义'],
   ];
   const variants = {
@@ -50,7 +58,7 @@
     return proposals;
   }
 
-  const tagKey = tag => canonical(tag.normalize('NFC').trim().toLowerCase());
+  const tagKey = tag => canonical(tag.normalize('NFKC').trim().toLowerCase());
   const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   const bump = (counts, key) => counts.set(key, 1 + (counts.get(key) || 0));
   function bucket(map, key) {
@@ -72,8 +80,8 @@
     return prefixes;
   }
 
-  function metadataHits(asset, prefixes) {
-    const text = ((asset.name || '').slice(0, 128) + ' ' + (asset.note || '').slice(0, 256)).normalize('NFC').toLowerCase();
+  function metadataHits(asset, prefixes, precise = false) {
+    const text = ((asset.name || '').slice(0, 128) + ' ' + (asset.note || '').slice(0, 256)).normalize('NFKC').toLowerCase();
     const latin = c => c && /[a-z0-9]/.test(c);
     const hits = new Set();
     for (let i = 0; i < text.length && hits.size < 8; i++) {
@@ -83,7 +91,7 @@
         if (!text.startsWith(word, i)) continue;
         const end = i + word.length;
         if (latin(text[end - 1]) && latin(text[end])) continue;
-        hits.add(word);
+        if (!precise || !/(?:没有|并非|不是|无|非|不含|not |no |without )$/u.test(text.slice(Math.max(0, i - 12), i))) hits.add(word);
         i = end - 1;
         break;
       }
@@ -173,18 +181,103 @@
     return results;
   }
 
+  // Never derive a post from filenames. Only the gallery's validated URL
+  // parser can link two images, and then only inside one registration.
+  function postGroups(assets, postKey) {
+    const groups = new Map();
+    if (!postKey) return groups;
+    for (const asset of assets) {
+      if (asset.trashed || asset.importing || !asset.sourceURL || (asset.kind !== 'image' && asset.extension !== 'livp')) continue;
+      const post = postKey(asset.sourceURL);
+      if (!post) continue;
+      const key = JSON.stringify([asset.sourceLibraryId, post]);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(asset);
+    }
+    return groups;
+  }
+
+  function representative(members, postKey) {
+    const order = typeof window === 'undefined' ? require('./photo-stacks.js').inPostOrder : window.jianCangPostOrder;
+    return order ? order(members, postKey(members[0].sourceURL))[0] : members[0];
+  }
+
+  function analysisTargets(selected, features, postKey, known = selected) {
+    const skip = new Set(features.keys());
+    if (postKey) {
+      const cached = postGroups(known.filter(a => features.has(a.id)), postKey);
+      for (const [key, members] of postGroups(selected, postKey)) {
+        const first = cached.has(key) ? null : representative(members, postKey);
+        for (const item of members) if (item !== first) skip.add(item.id);
+      }
+    }
+    return selected.filter(a => !skip.has(a.id));
+  }
+
+  function withPostHints(assets, features, postKey) {
+    if (!postKey || !features.size) return features;
+    const result = new Map(features);
+    for (const members of postGroups(assets, postKey).values()) {
+      const cached = members.filter(item => features.has(item.id));
+      if (!cached.length) continue;
+      const source = features.get(representative(cached, postKey).id);
+      for (const item of members) {
+        // Ephemeral tags only. Never cache a sibling's title or caption as
+        // observed evidence, or count it as a second vote for a new topic.
+        if (!features.has(item.id)) result.set(item.id, { tags: source.tags || [], inherited: true });
+      }
+    }
+    return result;
+  }
+
+  function parseRule(raw) {
+    const split = value => {
+      const input = Array.isArray(value) ? value : (value || '').split(/[,，、\n]/u);
+      const words = new Map();
+      for (const text of input) {
+        const value = text.trim();
+        if (!value) continue;
+        if ([...value].length > 32 || /[\p{Cc}\p{Cs}]/u.test(value)) throw new Error('每个词最多 32 字，请检查输入。');
+        if (!words.has(tagKey(value))) words.set(tagKey(value), value);
+      }
+      if (words.size > 12) throw new Error('每栏最多 12 个词。');
+      return [...words.values()];
+    };
+    const required = split(raw.required), excluded = split(raw.excluded), tags = split(raw.tags);
+    const blocked = new Set(excluded.map(tagKey));
+    if ([...required, ...tags].some(term => blocked.has(tagKey(term)))) throw new Error('排除词不能与必含词或建议标签相同。');
+    return required.length || excluded.length || tags.length ? { required, excluded, tags } : null;
+  }
+
+  function eligible(rule, terms) {
+    return !rule || rule.required.every(word => terms.has(tagKey(word))) && !rule.excluded.some(word => terms.has(tagKey(word)));
+  }
+
   // Model output is deliberately independent of the catalogue. Rebuild the
   // ranking with today's folders, tagged examples and local decisions.
   function assisted({ library, assets, collections, canFile, pathFor, tagsOnly = false, mode = 'hybrid',
-    features = new Map(), history = [] }) {
+    features = new Map(), history = [], collectionRules = new Map(), postKey }) {
     const own = assets.filter(a => a.sourceLibraryId === library && !a.trashed);
     const folders = new Map(collections.filter(c => c.id.startsWith(library + ':')).map(c => [c.id, c]));
     const rules = mode === 'ai' ? [] : recommendations(own, [...folders.values()], canFile, Infinity, tagsOnly);
     if (mode === 'rules') return rules;
+    features = withPostHints(own, features, postKey);
+    const custom = new Map(), byTerm = new Map();
+    const vocabularyKeys = new Set([...termsForStyle, '人像', '胶片感']);
+    for (const [id, entry] of collectionRules) {
+      if (!folders.has(id)) continue;
+      let rule;
+      try { rule = parseRule(entry); } catch { continue; }
+      if (!rule) continue;
+      custom.set(id, rule);
+      for (const term of rule.required) bucket(byTerm, tagKey(term)).set(id, true);
+      for (const term of [...rule.required, ...rule.excluded]) vocabularyKeys.add(tagKey(term));
+    }
+    const prefixes = vocabulary(vocabularyKeys);
     const local = new Map(rules.map(row => [row.asset.id, row]));
     const examples = new Map(), paths = new Map(), names = new Map(), samples = new Map();
     const signals = new Map(), themes = new Map(), preferred = new Map(), disliked = new Map();
-    const tagVotes = new Map(), rejected = new Map();
+    const tagVotes = new Map(), rejected = new Map(), blockedTags = new Map(), spellings = new Map();
     const words = values => [...new Set(values.filter(Boolean).map(tagKey).filter(Boolean))];
     const vote = (index, term, id, value) => {
       const map = bucket(index, term);
@@ -201,6 +294,7 @@
       const filed = a.collectionIds.length > 0;
       const visual = features.get(a.id);
       const existing = words(a.tags || []);
+      for (const name of a.tags || []) bump(bucket(spellings, tagKey(name)), name);
       if (filed && existing.length) {
         for (const id of a.collectionIds) {
           if (!folders.has(id)) continue;
@@ -211,11 +305,14 @@
       if (filed !== tagsOnly || filed && existing.length || !canFile(a)) continue;
       if (!local.has(a.id) && a.kind !== 'image' && a.extension !== 'livp') continue;
       const source = local.get(a.id);
-      const terms = words([visual?.topic, ...(visual?.tags || []), ...(mode === 'ai' ? [] : existing),
+      const recognized = visual && !visual.inherited ?
+        metadataHits({ name: visual.title, note: visual.reason }, prefixes, true) : [];
+      const hints = custom.size && mode !== 'ai' ? metadataHits(a, prefixes, true) : [];
+      const terms = words([visual?.topic, ...(visual?.tags || []), ...recognized, ...hints, ...(mode === 'ai' ? [] : existing),
         ...(source?.evidence || []), ...(tagsOnly && mode !== 'ai' ? a.collectionIds.map(id => 'folder:' + id) : [])]);
       signals.set(a.id, terms);
       pending.push(a);
-      if (filed) continue;
+      if (filed || visual?.inherited) continue;
       // Use an explicit subject, not a generic style such as "自然光", as a theme.
       const topic = visual?.topic || (mode !== 'ai' && a.tags?.[0]);
       if (!topic || [...topic].length < 2 || [...topic].length > 32 || /[\p{Cc}\p{Cs}/\\]/u.test(topic) ||
@@ -223,6 +320,10 @@
       const key = tagKey(topic);
       if (!themes.has(key)) themes.set(key, { id: 'theme:' + key, create: true, name: topic.trim(), count: 0 });
       themes.get(key).count++;
+    }
+    const display = new Map();
+    for (const [key, counts] of spellings) {
+      display.set(key, [...counts].sort(([a, x], [b, y]) => y - x || compareText(a, b))[0][0]);
     }
     const resolve = target => target?.id || (target?.name && (names.get(tagKey(target.name)) || 'theme:' + tagKey(target.name)));
     for (const event of history) {
@@ -233,7 +334,9 @@
       const yes = resolve(event.accepted), no = resolve(event.declined);
       if (no) bucket(rejected, event.id).set(no, true);
       if (yes) rejected.get(event.id)?.delete(yes);
-      for (const term of event.terms) {
+      for (const tag of event.rejectedTags || []) bucket(blockedTags, event.id).set(tagKey(tag), true);
+      for (const tag of event.tags || []) blockedTags.get(event.id)?.delete(tagKey(tag));
+      for (const term of words(event.terms)) {
         if (yes) vote(preferred, term, yes, no ? 10 : 4);
         if (no) vote(disliked, term, no, -9);
         for (const tag of event.tags || []) vote(tagVotes, term, tag, 3);
@@ -244,10 +347,11 @@
     for (const asset of pending) {
       const rule = local.get(asset.id), visual = features.get(asset.id);
       const terms = signals.get(asset.id);
+      const observed = new Set(terms);
       const ranked = new Map(), labels = new Map();
       const add = (id, score, reason) => {
         const folder = folders.get(id);
-        if (!folder || rejected.get(asset.id)?.has(id)) return;
+        if (!folder || rejected.get(asset.id)?.has(id) || !eligible(custom.get(id), observed)) return;
         if (!ranked.has(id)) ranked.set(id, { collection: folder, score: 0, reasons: new Set() });
         const item = ranked.get(id);
         item.score += score;
@@ -256,11 +360,16 @@
       const known = new Set(words(asset.tags || []));
       const label = (name, score, source, count) => {
         const key = tagKey(name);
-        if (known.has(key)) return;
+        if (known.has(key) || blockedTags.get(asset.id)?.has(key)) return;
         const previous = labels.get(key);
-        labels.set(key, { name: previous?.name || name, score: score + (previous?.score || 0),
+        labels.set(key, { name: previous?.name || display.get(key) || (aliases.has(key) ? key : name), score: score + (previous?.score || 0),
           source: previous?.source || source, count: previous?.count ?? count });
       };
+      if (!tagsOnly) {
+        const matches = new Set();
+        for (const term of terms) for (const id of byTerm.get(term)?.keys() || []) matches.add(id);
+        for (const id of matches) add(id, 25, '符合集合规则「' + custom.get(id).required.join('、') + '」');
+      }
       if (rule && !tagsOnly) add(rule.collection.id, 6, (rule.evidenceSource === 'tags' ? '标签' : '名称或备注') +
         '匹配「' + rule.evidence.join('、') + '」');
       for (const term of terms) {
@@ -289,9 +398,17 @@
       if (rule && rule.collection === collection) {
         for (const tag of rule.suggestions) label(tag.name, 2, '常用标签', tag.count);
       }
-      for (const tag of visual?.tags || []) label(tag, 3, 'AI');
+      const activeRule = custom.get(collection?.id);
+      if (activeRule && eligible(activeRule, observed)) {
+        for (const tag of activeRule.tags) label(tag, 5, '集合规则');
+      }
+      for (const tag of visual?.tags || []) label(tag, 3, visual.inherited ? '同帖参考' : 'AI');
+      if (visual && !visual.inherited) {
+        const recognized = metadataHits({ name: visual.title, note: visual.reason }, prefixes, true);
+        for (const tag of recognized) if (!labels.has(tagKey(tag))) label(tag, 2, '画面描述');
+      }
       const suggestions = [...labels.values()].filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 8);
-      const reason = [visual?.reason && '画面 · ' + visual.reason,
+      const reason = [visual?.inherited && '同帖参考', visual?.reason && '画面 · ' + visual.reason,
         tagsOnly ? rule && '参考集合内 ' + rule.samples + ' 份已标注素材' :
           [...(candidates[0]?.reasons || [])].slice(0, 3).join('，')].filter(Boolean).join('　');
       result.push({ asset, collection, suggestions, candidates, terms, visual, reason,
@@ -301,6 +418,77 @@
       compareText(b.asset.importedAt || '', a.asset.importedAt || '') || compareText(a.asset.id, b.asset.id));
   }
   const termsForStyle = new Set(Object.values(facets).flat().map(tagKey));
+
+  // Compile once per submitted description, never once per thumbnail. The
+  // caller passes only the current image's revision-checked local evidence.
+  const lookups = [
+    ['人像', '人物', 'portrait', 'people', 'person'], ['室内', 'indoor', 'indoors', 'interior'],
+    ['户外', 'outdoor', 'outdoors'], ['海报', '宣传画', 'poster'], ['建筑', '楼宇', 'architecture'],
+    ['夜景', '夜晚', 'night'], ['海边', '海滩', 'beach'], ['街景', 'street'], ['森林', 'forest'],
+    ['暖色', 'warm tones', 'warm', '橙色', '红色', '黄色', '棕色'], ['冷色', 'cool tones', 'cool', '蓝色', '青色'],
+    ['逆光', '背光', 'backlight', 'backlit'], ['自然光', '窗光', 'natural light'], ['柔光', '柔和的光', 'soft light'],
+    ['侧光', 'side light'], ['硬光', 'hard light'], ['高角度', '高机位', 'high angle'],
+    ['低角度', '低机位', 'low angle'], ['俯拍', '俯视', 'overhead'], ['仰拍', '仰视'], ['平视', 'eye level'],
+    ['中心构图', '居中', '画面中央', 'centered composition'], ['三分法', 'rule of thirds'],
+    ['对称构图', '左右对称', 'symmetry'], ['复古', '怀旧', 'vintage', 'retro'], ['胶片感', 'film look'],
+    ['竖图', '竖版', '竖屏', 'vertical'], ['横图', '横版', '横屏', 'horizontal'],
+  ];
+  const searchNames = new Map();
+  for (const [name, ...other] of [...Object.values(facets).flat().map(x => [x]), ...lookups]) {
+    const family = equivalents.find(group => group[0] === name) || [name];
+    const phrases = [...new Set([...family, ...other])];
+    for (const phrase of phrases) searchNames.set(phrase, phrases);
+  }
+  for (const color of ['橙色', '红色', '黄色', '棕色', '蓝色', '青色']) searchNames.set(color, [color]);
+  const longestFirst = [...searchNames.keys()].sort((a, b) => b.length - a.length);
+  const filler = /^(?:请帮我|帮我|我想|找一下|找出|找找|查找|搜索|找|一些|几张|图片|素材|的|和|与|风格|(?:find|a|the|an|and|of|with|show|me|some|images?)\b|[\s，。、,;；]+)/u;
+  const negative = /^(?:不要|不含|排除|去掉|没有|非|(?:without|not)\b)/u;
+  function phraseIn(text, phrase) {
+    let i = text.indexOf(phrase);
+    while (i >= 0) {
+      const left = /[a-z0-9]/u.test(phrase[0]) && /[a-z0-9]/u.test(text[i - 1] || '');
+      const right = /[a-z0-9]/u.test(phrase.at(-1)) && /[a-z0-9]/u.test(text[i + phrase.length] || '');
+      if (!left && !right && !/(?:没有|并非|不是|不含|无|非|no |not |without )$/u.test(text.slice(Math.max(0, i - 12), i))) return true;
+      i = text.indexOf(phrase, i + phrase.length);
+    }
+    return false;
+  }
+
+  function localMatcher(query) {
+    const conditions = [];
+    let rest = query.slice(0, 240).normalize('NFKC').trim().toLowerCase(), exclude = false, unknown = '';
+    const consume = names => { conditions.push({ names, exclude }); exclude = false; };
+    const flush = () => { if (unknown) consume([unknown]); unknown = ''; };
+    while (rest) {
+      const skip = rest.match(filler), negate = rest.match(negative);
+      if (skip || negate) {
+        flush();
+        if (negate) exclude = true;
+        rest = rest.slice((skip || negate)[0].length);
+        continue;
+      }
+      const term = longestFirst.find(word => rest.startsWith(word) &&
+        (!/[a-z]$/u.test(word) || !/[a-z0-9]/u.test(rest[word.length] || '') && !/[a-z0-9]$/u.test(unknown)));
+      if (!term) { unknown += rest[0]; rest = rest.slice(1); continue; }
+      flush();
+      consume(searchNames.get(term));
+      rest = rest.slice(term.length);
+    }
+    flush();
+    if (!conditions.some(item => !item.exclude)) return () => false;
+    return (asset, visual) => {
+      const text = [asset.name, asset.note, ...(asset.tags || []), visual?.title, visual?.topic,
+        visual?.reason, ...(visual?.tags || [])].join(' ').normalize('NFKC').toLowerCase();
+      return conditions.every(({ names, exclude }) => {
+        const key = names[0];
+        let hit;
+        if ((key === '竖图' || key === '横图') && asset.width > 0 && asset.height > 0) {
+          hit = key === '竖图' ? asset.height > asset.width : asset.width > asset.height;
+        } else hit = names.some(word => phraseIn(text, word));
+        return exclude !== hit;
+      });
+    };
+  }
 
   // A strict, local-only preview comparison. With at most seven differing bits one byte must match.
   function hasSimilar(imported, records) {
@@ -339,7 +527,7 @@
     return false;
   }
 
-  const api = { facets, normalize, matches, merges, recommendations, assisted, hasSimilar };
+  const api = { facets, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.jianCangCuration = api;
 })();

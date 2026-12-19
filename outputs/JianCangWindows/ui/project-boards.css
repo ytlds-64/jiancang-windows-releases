@@ -78,3 +78,15 @@
   .board-actions { justify-content: start; }
   .board-cards { grid-template-columns: minmax(0, 1fr); }
 }
+
+.board-swatches:not(:empty) { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-top: 8px; }
+.board-swatch { width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--line); }
+.board-freeform { width: min(96vw, 1000px); max-width: none; max-height: 96dvh; padding: 16px; background: var(--paper); color: var(--ink); }
+.board-stage-controls { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.board-stage-controls input { accent-color: var(--accent); }
+.board-stage { width: min(100%, 70dvh); aspect-ratio: 1; margin: 12px auto 0; background: #f3f4f6; position: relative; overflow: hidden; }
+.board-stage-item { position: absolute; display: block; aspect-ratio: 1; container-type: inline-size; padding: 0; background: #fff; color: #232a35; border: 0; border-radius: 0; cursor: grab; touch-action: none; }
+.board-stage-item.is-active { outline: 2px solid var(--accent); outline-offset: -2px; }
+.board-stage-item:active { cursor: grabbing; }
+.board-stage-item img { display: block; width: 100%; height: 86%; object-fit: contain; pointer-events: none; }
+.board-stage-item span { display: block; text-align: center; width: 94%; margin-inline: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 6.5cqw; line-height: 14cqw; }

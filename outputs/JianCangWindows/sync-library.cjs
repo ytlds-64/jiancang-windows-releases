@@ -1,5 +1,6 @@
 'use strict';
 
+const { postKey, position } = require('./ui/photo-stacks.js');
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
@@ -467,7 +468,16 @@ function projectAssets(entities, collections, format) {
         if (collections.has(collection) && dominates(version.operation.clock, entities.collection.get(collection).deletions)) collectionIds.push(collection);
       }
     }
+    // Retain the original ordinal from the immutable capture event after AI renaming.
+    const key = postKey(valueOf('sourceURL', null));
+    let postPosition;
+    if (key) for (const birth of state.births) {
+      if (postKey(birth.changes.get('sourceURL')) !== key) continue;
+      const index = position(birth.changes.get('name'), key);
+      if (index && (!postPosition || index < postPosition.index)) postPosition = { key, index };
+    }
     assets.push({
+      ...(postPosition && { postPosition }),
       id, name: valueOf('name', '素材').trim(), kind: info.kind, extension: info.fileExtension, byteCount: info.blob.byteCount,
       width: info.pixelWidth, height: info.pixelHeight, duration: info.duration ?? null,
       createdAt: dateISO(valueOf('createdAt', info.createdAt + appleEpoch)), importedAt: dateISO(info.importedAt + appleEpoch),
@@ -589,7 +599,7 @@ async function readMappedLocations(base, identities) {
 // A check never writes .locations or moves a blob. Its private, process-local
 // cache only saves repeated reads. Consumers still verify the original handle.
 function originalStamp(stat) {
-  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+  return [stat.dev, stat.ino, stat.size, stat.birthtimeNs, stat.mtimeNs, stat.ctimeNs].join(':');
 }
 
 async function inspectOriginalBatch(root, batch, audit, budget, recover) {
@@ -603,7 +613,12 @@ async function inspectOriginalBatch(root, batch, audit, budget, recover) {
     if (cached && cached.stamp === originalStamp(item.stat)) {
       audit.results.set(item.file, cached);
       row.digest = cached.digest;
-    } else if (audit?.requested || recover) fresh.push(row);
+    } else if (audit?.requested || recover) {
+      // A full byte budget still permits reusing verified matches. Skip
+      // expensive cloud-provider attribute probes for the rest of this pass.
+      if (Number(item.stat.size) > localRecoveryByteBudget) row.status = 'oversized';
+      else if (Number(item.stat.size) <= budget.left) fresh.push(row);
+    }
   }
   if (!fresh.length) return rows;
   // Group the attribute queries: a PowerShell process per file would block
@@ -613,7 +628,6 @@ async function inspectOriginalBatch(root, batch, audit, budget, recover) {
     if (flags[i] == null) { row.status = 'unreadable'; continue; }
     if (flags[i] & 0x441000) { row.status = 'cloud'; continue; }
     const bytes = Number(row.stat.size);
-    if (bytes > localRecoveryByteBudget) { row.status = 'oversized'; continue; }
     if (bytes > budget.left) continue;
     budget.left -= bytes;
     try {
@@ -677,8 +691,11 @@ async function recoverLocalOriginals(root, files, assets, found, states, audit) 
   const alreadyMapped = new Set([...found.values()].flatMap(paths => [...paths]));
   const budget = { left: localRecoveryByteBudget };
   files.sort(compare);
-  for (let offset = 0; offset < files.length && pending.size && budget.left > 0; offset += localRecoveryBatchSize) {
-    const batch = files.slice(offset, offset + localRecoveryBatchSize).filter(file => !alreadyMapped.has(file));
+  for (let offset = 0; offset < files.length && pending.size; offset += localRecoveryBatchSize) {
+    // A new, large file must not evict a previously matched original farther
+    // down the sorted directory when it consumes the entire per-pass budget.
+    const batch = files.slice(offset, offset + localRecoveryBatchSize).filter(file =>
+      !alreadyMapped.has(file) && (budget.left > 0 || audit?.previous?.has(file) || audit?.results.has(file)));
     const candidates = (await Promise.all(batch.map(async file => {
       const stat = await fs.lstat(file, { bigint: true }).catch(() => null);
       if (!stat?.isFile() || !pending.has(Number(stat.size))) return null;
@@ -715,6 +732,27 @@ async function locateOriginals(root, format, identities, assets, audit) {
   const base = path.join(root, 'blobs');
   const incomingDirectory = path.join(base, '.incoming');
   const stack = [{ directory: base, depth: 0, inLiveDirectory: false }];
+  // Bound concurrent provider calls and reduce in directory order so two
+  // equivalent candidate paths always retain the same priority.
+  const candidatesToCheck = [];
+  async function inspectCandidates() {
+    const statuses = await Promise.all(candidatesToCheck.map(({ filename, candidate }) =>
+      availablePath(filename, candidate.byteCount)));
+    for (const [index, { identity, filename, candidate, isShort }] of candidatesToCheck.entries()) {
+      if (!statuses[index]) { unreadable += 1; continue; }
+      const prior = foundByIdentity.get(identity);
+      const top = path.relative(base, filename).split(path.sep)[0];
+      const rating = (top === '历史原件' || top === '.incoming' ? 0 : 4) + (isShort ? 2 : identity.includes('.') ? 1 : 0);
+      if (format >= 6) {
+        if (!layoutFallbacks.has(identity)) layoutFallbacks.set(identity, []);
+        const paths = layoutFallbacks.get(identity);
+        if (paths.length < 32 || top === '.incoming') paths.push({ id: candidate.id, filename, rating });
+      } else if (!prior || rating > prior.rating || rating === prior.rating && filename < prior.filename) {
+        foundByIdentity.set(identity, { id: candidate.id, filename, rating });
+      }
+    }
+    candidatesToCheck.length = 0;
+  }
   let count = 0;
   let unreadable = 0;
   while (stack.length) {
@@ -750,27 +788,11 @@ async function locateOriginals(root, format, identities, assets, audit) {
         if (seenShortPaths.has(identity)) ambiguous.add(identity);
         seenShortPaths.add(identity);
       }
-      if (!await availablePath(filename, candidate.byteCount)) {
-        unreadable += 1;
-        continue;
-      }
-      const prior = foundByIdentity.get(identity);
-      // Palpable collection files are a better match than history when the
-      // provider briefly exposes both sides of a move. Versioned paths take
-      // precedence over a legacy hash-only fallback of the same content.
-      const top = path.relative(base, filename).split(path.sep)[0];
-      const rating = (top === '历史原件' || top === '.incoming' ? 0 : 4) + (isShort ? 2 : identity.includes('.') ? 1 : 0);
-      if (format >= 6) {
-        if (!layoutFallbacks.has(identity)) layoutFallbacks.set(identity, []);
-        const paths = layoutFallbacks.get(identity);
-        if (paths.length < 32 || top === '.incoming') paths.push({ id: candidate.id, filename, rating });
-        continue;
-      }
-      if (!prior || rating > prior.rating || rating === prior.rating && filename < prior.filename) {
-        foundByIdentity.set(identity, { id: candidate.id, filename, rating });
-      }
+      candidatesToCheck.push({ identity, filename, candidate, isShort });
+      if (candidatesToCheck.length === maxConcurrentRecordReads) await inspectCandidates();
     }
   }
+  if (candidatesToCheck.length) await inspectCandidates();
   if (format >= 6) {
     const mapped = await readMappedLocations(base, identities);
     const found = new Map();

@@ -193,3 +193,30 @@ test('cached OCR errors do not destroy color or automatically retry recognition'
     assert.deepEqual(index.lookup([ref], { includeFailures: true }), [record]);
   } finally { await index.close(); }
 });
+
+
+test('temporary reference preview searches current cached candidates without importing the reference', async t => {
+  const red = image([225, 68, 45, 255]);
+  const blue = image([25, 48, 205, 255]);
+  const references = [reference(1), reference(2)];
+  let reads = 0;
+  const { index } = await fixture(t, { getImage: async ref => {
+    reads++;
+    return ref.assetId === references[0].assetId ? red : blue;
+  } });
+  try {
+    index.start(references);
+    assert.equal((await complete(index)).indexed, 2);
+    const before = index.lookup(references);
+    const png = image([225, 68, 45, 255], { width: 128, height: 96, shade: 1 }).toString('base64');
+    for (let count = 0; count < 50; count++) {
+      assert.deepEqual(index.similarPreview(png, references).map(item => item.assetId), [references[0].assetId]);
+    }
+    assert.equal(index.similarPreview(png, [references[1]]).length, 0);
+    assert.equal(index.similarPreview(png, [reference(1, { revision: 'new' })]).length, 0);
+    assert.throws(() => index.similarPreview('invalid', references), /解码/);
+    assert.throws(() => index.similarPreview(image([0, 0, 0, 255], { width: 257 }).toString('base64'), references), /尺寸/);
+    assert.deepEqual(index.lookup(references), before);
+    assert.equal(reads, 2);
+  } finally { await index.close(); }
+});

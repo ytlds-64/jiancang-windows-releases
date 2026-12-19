@@ -557,3 +557,30 @@ test('the extension manifest pins the companion origin and deployment retains th
   assert.deepEqual((await fs.readdir(directory)).sort(), [...extensionFiles].sort());
   assert.deepEqual(await fs.readFile(path.join(directory, 'background.js')), await fs.readFile(path.join(bundle, 'background.js')));
 });
+
+test('post probe only reuses matching originals after authorization and preserves the ordinal of missing captures', async t => {
+  const root = await workspace(t), port = await reservePort();
+  const target = { targetId, libraryId:'b2', collectionId:'旅行参考' };
+  const imported = [];
+  const bridge = new BrowserCapture({ port, settingsFile: path.join(root, 'capture.json'),
+    resolveTarget: () => target, approveConnection: () => true,
+    checkPost: (selected, key, index) => key === 'xhs/123456' && selected.libraryId === 'b2' && index === 1 ? { id:fakeAsset, name:'已改名' } : null,
+    importAsset(task) { imported.push(task); return { id:'b'.repeat(64) }; }
+  });
+  t.after(() => bridge.close());
+  await bridge.configure({targetId});
+  const request = client(port);
+  const {token} = await (await request('connect', {})).json();
+  const probe = { kind:'image', pageURL:'https://www.xiaohongshu.com/explore/123456', url:'https://images.example.org/image.png',
+    requestId:randomUUID(), postIndex:1, probePost:true, target };
+  assert.equal((await request('capture-status',probe)).status,401);
+  const found = await (await request('capture-status',probe,token)).json();
+  assert.equal(found.existing,true);
+  assert.equal(found.assetId,fakeAsset);
+  const second = { ...probe, requestId:randomUUID(), postIndex:2 };
+  assert.equal((await (await request('capture-status',second,token)).json()).existing,false);
+  assert.equal((await request('capture',{ ...second, probePost:false, postNote:'标题', imageData:'data:image/png;base64,' + pngBase64 },token)).status,200);
+  assert.equal(imported.length,1);
+  assert.equal(imported[0].source.postName,'小红书-123456-2');
+  assert.equal(imported[0].source.postNote,'标题');
+});

@@ -110,6 +110,7 @@ function validAsset(asset, id) {
     typeof asset.favorite === 'boolean' && Number.isInteger(asset.rating) && asset.rating >= 0 && asset.rating <= 5;
 }
 
+const { postKey, position } = require('./ui/photo-stacks.js');
 function parseManifest(content) {
   let manifest;
   try { manifest = JSON.parse(content); }
@@ -1092,6 +1093,9 @@ function importLocalAsset(root, input) {
       favorite: input.favorite === true, rating: ratingValue(input.rating ?? 0), note: cleanText(input.note, 12_288, true),
       sourceURL, trashed: false, duration: Number.isFinite(input.duration) && input.duration >= 0 ? input.duration : null,
     };
+    const key = postKey(sourceURL);
+    const ordinal = position(name, key);
+    if (ordinal) asset.postPosition = { key, index: ordinal };
     const originalRoot = path.join(root, ORIGINALS);
     const originalIdentity = await directoryIdentity(originalRoot);
     const target = fileForAsset(root, asset);

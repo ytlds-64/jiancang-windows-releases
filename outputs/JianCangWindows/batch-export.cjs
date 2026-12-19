@@ -87,4 +87,14 @@ async function exportBatch({ items, destination, libraryRoots, copy, signal, onP
   return { written, failed };
 }
 
-module.exports = { exportBatch };
+function nameConvertedImages(items, options) {
+  if (options?.naming == null || options.naming === 'name') return items;
+  const prefix = typeof options.prefix === 'string' ? options.prefix.trim() : '';
+  if (options.naming !== 'numbered' || !prefix || prefix.length > 48 || /[<>:"/\\|?*\x00-\x1f]/.test(prefix)) {
+    throw new Error('请设置有效的导出文件名前缀。');
+  }
+  const digits = Math.max(3, String(items.length).length);
+  return items.map((item, index) => ({ ...item, name: prefix + '-' + String(index + 1).padStart(digits, '0') }));
+}
+
+module.exports = { exportBatch, nameConvertedImages };

@@ -161,6 +161,44 @@
     });
   }
 
+  function boardPalette(image) {
+    // Sample a small preview on demand. Ignore transparent padding and merge close colours.
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 96;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0, 96, 96);
+    const bytes = context.getImageData(0, 0, 96, 96).data;
+    const bins = new Map();
+    for (let index = 0; index < bytes.length; index += 4) {
+      const opacity = bytes[index + 3] / 255;
+      if (!opacity) continue;
+      const r = bytes[index], g = bytes[index + 1], b = bytes[index + 2];
+      const key = (r >> 5) * 64 + (g >> 5) * 8 + (b >> 5);
+      const bin = bins.get(key) ?? [0, 0, 0, 0];
+      bin[0] += opacity;
+      bin[1] += r * opacity; bin[2] += g * opacity; bin[3] += b * opacity;
+      bins.set(key, bin);
+    }
+    const selected = [];
+    for (const [weight, ...values] of [...bins.values()].sort((a, b) => b[0] - a[0])) {
+      const rgb = values.map(value => Math.round(value / weight));
+      if (selected.some(color => Math.hypot(...color.map((value, i) => value - rgb[i])) < 34)) continue;
+      selected.push(rgb);
+      if (selected.length >= 6) break;
+    }
+    return selected.map(rgb => '#' + rgb.map(channel => channel.toString(16).padStart(2, '0')).join('').toUpperCase());
+  }
+
+  function boardFrame(value, index, length) {
+    const columns = Math.ceil(Math.sqrt(length));
+    const cell = 1 / columns;
+    const width = Math.min(1, Math.max(.065, Number.isFinite(value?.width) ? value.width : .94 * cell));
+    const bound = (point, offset) => Math.min(1 - width / 2, Math.max(width / 2,
+      Number.isFinite(point) ? point : (offset + .5) * cell));
+    return { width, x: bound(value?.x, index % columns), y: bound(value?.y, Math.floor(index / columns)),
+      layer: Number.isSafeInteger(value?.layer) && value.layer >= 0 && value.layer < 1000000 ? value.layer : index };
+  }
+
   function paintCard(context, card, image, x, y) {
     context.fillStyle = '#ffffff';
     context.fillRect(x, y, cardWidth, card.height);
@@ -666,6 +704,7 @@
       const src = previewFor(entry, asset);
       if (src) {
         const image = element('img');
+        if (window.jiancangTauriPlatform) image.crossOrigin = 'anonymous';
         image.loading = 'lazy';
         image.decoding = 'async';
         image.alt = entry.title;
@@ -763,10 +802,37 @@
         card.classList.remove('board-drop');
         reorder(board, key, index, 'grip');
       });
-      group.append(grip, previous, next, remove);
+      const bed = imageBed(entry);
+      const swatches = element('div', 'board-swatches');
+      const sample = button('取色', 'board-mini', () => {
+        const image = bed.querySelector('img');
+        if (!image?.naturalWidth) { say('请等待图片加载后再取色。', true); return; }
+        let palette;
+        try { palette = boardPalette(image); }
+        catch { say('无法读取当前图片的配色。', true); return; }
+        if (!palette.length) { say('图片没有可用配色。', true); return; }
+        swatches.replaceChildren(...palette.map(color => {
+          const swatch = describe(button('', 'board-swatch', async () => {
+            const result = await bridge.copyVisualColor(color).catch(() => null);
+            say(result?.ok ? '已复制 ' + color : '无法复制 ' + color, !result?.ok);
+          }), '复制 ' + color);
+          swatch.style.backgroundColor = color;
+          return swatch;
+        }));
+        swatches.append(button('加入说明', 'board-mini', () => {
+          const hex = palette.join(' ');
+          if (note.value.includes(hex)) return;
+          const value = note.value ? note.value + '\n' + hex : hex;
+          if (value.length > noteLength) { say('说明字数已达上限，请先缩短说明。', true); return; }
+          note.value = value;
+          entry.note = value;
+          updateBoard(board);
+        }));
+      });
+      group.append(sample, grip, previous, next, remove);
       bottom.append(group);
-      details.append(caption, note, bottom);
-      card.append(imageBed(entry), details);
+      details.append(caption, note, swatches, bottom);
+      card.append(bed, details);
       return card;
     }
 
@@ -840,6 +906,127 @@
       }
       search.addEventListener('input', () => { picker.query = search.value; picker.limit = 80; results(); });
       results();
+    }
+
+    function openCanvas(board) {
+      if (!board.entries.length || exporting) return;
+      const storage = 'jiancang.board-canvas.v1.' + board.id;
+      let saved;
+      try { saved = JSON.parse(localStorage.getItem(storage)); } catch {}
+      const items = board.entries.map((entry, index) => {
+        const image = element('img');
+        image.draggable = false;
+        image.alt = entry.title;
+        if (window.jiancangTauriPlatform) image.crossOrigin = 'anonymous';
+        const url = previewFor(entry);
+        if (url) image.src = url;
+        const label = (entry.note || entry.title).replace(/\s+/gu, ' ');
+        return { entry, image, label, frame: boardFrame(saved?.[entry.key], index, board.entries.length) };
+      });
+      const editor = element('dialog', 'board-freeform');
+      editor.setAttribute('aria-label', '自由排版');
+      const stage = element('div', 'board-stage');
+      const controls = element('div', 'board-stage-controls');
+      const size = element('input');
+      size.type = 'range'; size.min = '0.065'; size.max = '1'; size.step = '0.001';
+      size.setAttribute('aria-label', '图片大小');
+      const target = element('select');
+      target.setAttribute('aria-label', '选择参考图');
+      let active = items[0];
+      let busy = false;
+      function place(item, value) {
+        const index = items.indexOf(item);
+        item.frame = boardFrame(value, index, items.length);
+        const { x, y, width, layer } = item.frame;
+        Object.assign(item.tile.style, { left: (x - width / 2) * 100 + '%', top: (y - width / 2) * 100 + '%',
+          width: width * 100 + '%', zIndex: String(layer) });
+      }
+      function select(item, raise = false) {
+        active.tile?.classList.remove('is-active');
+        active = item;
+        active.tile.classList.add('is-active');
+        target.value = String(items.indexOf(item));
+        size.value = String(item.frame.width);
+        if (raise) place(item, { ...item.frame, layer: Math.max(...items.map(card => card.frame.layer)) + 1 });
+      }
+      items.forEach((item, index) => {
+        target.append(new Option('第 ' + (index + 1) + ' 张', String(index)));
+        const tile = item.tile = element('button', 'board-stage-item');
+        tile.append(item.image, element('span', '', item.label));
+        tile.title = item.label;
+        stage.append(tile);
+        place(item, item.frame);
+        let start = null;
+        tile.addEventListener('pointerdown', event => {
+          if (busy || event.button || !event.isPrimary) return;
+          select(item, true);
+          start = { pointer: event.pointerId, x: event.clientX, y: event.clientY, frame: item.frame, side: stage.clientWidth };
+          tile.setPointerCapture(event.pointerId);
+        });
+        tile.addEventListener('pointermove', event => {
+          if (busy || !start || event.pointerId !== start.pointer) return;
+          place(item, { ...start.frame, x: start.frame.x + (event.clientX - start.x) / start.side,
+            y: start.frame.y + (event.clientY - start.y) / start.side });
+        });
+        tile.addEventListener('lostpointercapture', () => { start = null; });
+        tile.addEventListener('keydown', event => {
+          if (busy || !['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+          event.preventDefault();
+          select(item);
+          const axis = ['ArrowLeft', 'ArrowRight'].includes(event.key) ? 'x' : 'y';
+          const step = ['ArrowUp', 'ArrowLeft'].includes(event.key) ? -.01 : .01;
+          place(item, { ...item.frame, [axis]: item.frame[axis] + step });
+        });
+      });
+      select(active);
+      target.addEventListener('change', () => select(items[Number(target.value)]));
+      size.addEventListener('input', () => place(active, { ...active.frame, width: size.valueAsNumber }));
+      const message = element('p', 'board-feedback', '拖动图片或用方向键排版，布局保存在本机。参考图显示一行标注，长图保留完整说明。');
+      const save = button('导出参考图', 'primary-button', async () => {
+        if (busy) return;
+        busy = true;
+        controls.inert = stage.inert = true;
+        message.textContent = '正在导出参考图…';
+        try {
+          const canvas = document.createElement('canvas');
+          const side = canvas.width = canvas.height = 2400;
+          const context = canvas.getContext('2d', { alpha: false });
+          context.fillStyle = paper;
+          context.fillRect(0, 0, side, side);
+          for (const item of items.slice().sort((a, b) => a.frame.layer - b.frame.layer)) {
+            const { image, frame, label } = item;
+            if (!image.naturalWidth || !image.naturalHeight) throw new Error('请先确认所有图片加载完成。');
+            const width = frame.width * side, x = frame.x * side, y = frame.y * side;
+            context.fillStyle = 'white';
+            context.fillRect(x - width / 2, y - width / 2, width, width);
+            const fit = Math.min(width / image.naturalWidth, width * .86 / image.naturalHeight);
+            const w = fit * image.naturalWidth, h = fit * image.naturalHeight;
+            context.drawImage(image, x - w / 2, y - width * .07 - h / 2, w, h);
+            context.font = String(width * .065) + 'px ' + fonts;
+            context.textAlign = 'center';
+            context.textBaseline = 'middle';
+            context.fillStyle = ink;
+            const firstLine = wordLines(context, label, width * .86)[0] ?? '';
+            context.fillText(firstLine + (firstLine.length < label.length ? '…' : ''), x, y + width * .43, width * .94);
+          }
+          const result = await exportBoard({ format: 'png', name: board.name, data: (await encode(canvas, 'image/png')).data });
+          if (!result?.ok && result !== true && !result?.cancelled) throw new Error(result?.message || '无法保存参考图。');
+          message.textContent = result?.cancelled ? '已取消。' : '已导出参考图。';
+        } catch (error) { message.textContent = error.message; }
+        finally { controls.inert = stage.inert = false; busy = false; }
+      });
+      controls.append(target, size, button('置顶', 'outline-button', () => select(active, true)),
+        button('重排', 'outline-button', () => { items.forEach(item => place(item)); select(active); }),
+        save, button('完成', 'outline-button', () => editor.close()));
+      editor.append(controls, message, stage);
+      editor.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+      editor.addEventListener('close', () => {
+        try { localStorage.setItem(storage, JSON.stringify(Object.fromEntries(items.map(item => [item.entry.key, item.frame])))); }
+        catch { say('本次排版未能保存在本机。', true); }
+        editor.remove();
+      }, { once: true });
+      document.body.append(editor);
+      editor.showModal();
     }
 
     async function exportCurrent(format) {
@@ -943,7 +1130,9 @@
       originals.disabled = png.disabled;
       project.disabled = exporting;
       remove.disabled = exporting;
-      actions.append(remove, copy, select, png, pdf, project);
+      const canvas = button('自由排版', 'outline-button board-layout', () => openCanvas(board));
+      canvas.disabled = png.disabled;
+      actions.append(remove, copy, select, canvas, png, pdf, project);
       if (exportOriginals) actions.append(originals);
       if (!board.shared && syncLibraries().length) {
         const share = button('同步到资料库…', 'outline-button', () => chooseSyncLibrary(board));

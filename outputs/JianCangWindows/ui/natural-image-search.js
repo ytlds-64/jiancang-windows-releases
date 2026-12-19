@@ -41,7 +41,7 @@
     const queryLabel = node('label', 'intake-field', '想找什么画面');
     const query = node('input');
     query.type = 'search';
-    query.placeholder = '例如：黄昏逆光的人像，背景有树';
+    query.placeholder = '例如 暖色调、室内、逆光的人像，排除夜景';
     query.required = true;
     query.maxLength = 240;
     query.autocomplete = 'off';
@@ -61,15 +61,19 @@
     const actions = node('div', 'local-intake-actions visual-actions');
     const setup = button('AI 服务设置');
     const stop = button('停止找图');
-    const apply = button('开始找图', 'primary-button');
+    const local = button('本机匹配');
+    local.id = 'natural-local-search';
+    local.title = '仅通过名称、标签、备注和当前模型已有的智能整理缓存匹配，不上传图片。';
+    const apply = button('AI 找图', 'primary-button');
     apply.type = 'submit';
-    actions.append(setup, stop, apply);
+    actions.append(setup, stop, local, apply);
     form.append(queryLabel, rangeLabel, disclosure, actions, progress, feedback, issue, results);
     dialog.append(head, form);
     document.body.append(dialog);
 
     let profile = null;
     let loading = false;
+    let localRun = null;
     let starting = false;
     let stopping = false;
     let opening = 0;
@@ -121,15 +125,18 @@
       stop.hidden = !running;
       stop.disabled = stopping;
       apply.hidden = running;
+      local.hidden = running;
+      local.disabled = busy || !photos.length || !query.value.trim();
+      local.textContent = localRun ? '本机匹配中…' : '本机匹配';
       apply.disabled = busy || loading || !profile?.configured || !query.value.trim() || !photos.length || photos.length > maximumImages;
-      apply.textContent = job?.phase === 'failed' || job?.phase === 'cancelled' || job?.skipped ? '重新找图' : '开始找图';
+      apply.textContent = job?.phase === 'failed' || job?.phase === 'cancelled' || job?.skipped ? '重新 AI 找图' : 'AI 找图';
       if (loading) disclosure.textContent = '正在读取 AI 服务设置…';
-      else if (!profile?.configured) disclosure.textContent = '请在 AI 服务设置中配置支持图片输入的 LM Studio 或 OpenAI 兼容模型。';
+      else if (!profile?.configured) disclosure.textContent = '本机匹配会查找名称、标签和备注，不上传图片。如需 AI 找图，请先配置支持图片输入的服务。';
       else if (!photos.length) disclosure.textContent = '此范围没有可搜索的图片。';
       else {
         const host = new URL(profile.endpoint).hostname;
         const recipient = ['127.0.0.1', '[::1]'].includes(host) ? profile.label : `外部服务 ${profile.label}`;
-        disclosure.textContent = `开始后，会向 ${recipient}（${profile.model}）发送查找描述、画面摘要（可复用该模型生成的标题、标签和备注），以及本组最多 ${photos.length} 张尚无摘要的缩略图。摘要保存在本机供下次使用。`;
+        disclosure.textContent = `本机匹配只检查名称、标签、备注和已有的智能整理缓存。点击「AI 找图」会向 ${recipient}（${profile.model}）发送查找描述、画面摘要（可复用该模型生成的标题、标签和备注），以及本组最多 ${photos.length} 张尚无摘要的缩略图。摘要保存在本机供下次使用。`;
       }
       progress.hidden = !running;
       progress.max = job?.total || 1;
@@ -145,7 +152,8 @@
         cancelled: `已停止，已分析的图片可在下次复用${count ? `，已找到 ${count} 张` : ''}。`,
         failed: count ? `已找到 ${count} 张，剩余图片可以重试。` : '查找未完成。',
       };
-      feedback.textContent = messages[job?.phase] || '';
+      feedback.textContent = job?.local ? '本机匹配「' + job.query + '」 · ' + count + ' 张' + cache +
+        (job.skipped ? ' · 部分缓存不可用，已按素材信息匹配' : '') : messages[job?.phase] || '';
       feedback.hidden = !feedback.textContent;
       issue.textContent = error || job?.error || '';
       issue.hidden = !issue.textContent;
@@ -193,12 +201,60 @@
       void refreshProfile();
       dialog.showModal();
       void bridge.naturalSearchStatus().then(snapshot => {
-        if (starting || snapshot?.ok === false) return;
+        if (starting || job?.local && !active(snapshot) || snapshot?.ok === false) return;
         if (snapshot && !query.value) query.value = snapshot.query;
         setJob(snapshot);
       }).catch(() => {});
     });
 
+    local.addEventListener('click', async () => {
+      if (local.disabled || active(job)) return;
+      const run = localRun = {};
+      const text = query.value.trim();
+      const photos = scopes.get(range.value);
+      const groups = new Map(), captions = new Map();
+      let skipped = false;
+      error = '';
+      starting = true;
+      render();
+      try {
+        const match = window.jianCangCuration.localMatcher(text);
+        for (const asset of photos) {
+          const ref = refFor(asset);
+          if (!groups.has(ref.registrationId)) groups.set(ref.registrationId, []);
+          groups.get(ref.registrationId).push({ ...ref, id: ref.assetId });
+        }
+        if (profile?.configured && bridge.curationCache) {
+          for (const [id, refs] of groups) {
+            for (let i = 0; i < refs.length; i += 100) {
+              if (localRun !== run) return;
+              try {
+                const result = checked(await bridge.curationCache(id, refs.slice(i, i + 100)));
+                for (const item of result.items) captions.set(id + ':' + item.id, item.features);
+              } catch { skipped = true; }
+            }
+          }
+        }
+        if (localRun !== run || active(job)) return;
+        const results = [];
+        for (const asset of photos) {
+          const reference = refFor(asset);
+          const visual = captions.get(reference.registrationId + ':' + reference.assetId);
+          if (getAsset(reference) && match(asset, visual)) {
+            results.push({ reference, description: visual?.reason || asset.note || (asset.tags || []).join('、') });
+          }
+        }
+        setJob({ id: 'local-' + Date.now(), local: true, phase: 'completed', query: text, results,
+          total: photos.length, cached: captions.size, skipped });
+      } catch (caught) { if (localRun === run) error = caught.message || '本机匹配失败。'; }
+      finally {
+        if (localRun === run) { localRun = null; starting = false; render(); }
+      }
+    });
+    dialog.addEventListener('close', () => {
+      if (localRun) { localRun = null; starting = false; }
+      if (job?.local) { job = null; displayed.clear(); results.replaceChildren(); }
+    });
     close.addEventListener('click', () => dialog.close());
     setup.addEventListener('click', async () => {
       setup.disabled = true;

@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { test } = require('node:test');
-const { exportBatch } = require('../batch-export.cjs');
+const { exportBatch, nameConvertedImages } = require('../batch-export.cjs');
 const { exportReadOnly, exportVerified } = require('../original-file.cjs');
 
 async function workspace(t) {
@@ -129,4 +129,19 @@ test('progress follows exported files and cancellation leaves successful copies 
   assert.deepEqual(result, { written: 1, failed: [] });
   assert.deepEqual(await fs.readdir(destination), ['A.png']);
   assert.deepEqual(progress.map(value => [value.current, value.processed]), [['A', 0], ['B', 1], ['', 1]]);
+});
+
+
+test('batch conversion assigns sequence names in display order and does not rename source items', async t => {
+  const { destination } = await workspace(t);
+  const items = ['Z.jpg', 'A.jpg', '2.jpg'].map(name => ({ name, extension: 'png' }));
+  assert.equal(nameConvertedImages(items, {}), items);
+  assert.throws(() => nameConvertedImages(items, { naming: 'numbered', prefix: '../escape' }), /前缀/);
+  const numbered = nameConvertedImages(items, { naming: 'numbered', prefix: '  参考  ' });
+  assert.deepEqual(numbered.map(item => item.name), ['参考-001', '参考-002', '参考-003']);
+  assert.deepEqual(items.map(item => item.name), ['Z.jpg', 'A.jpg', '2.jpg']);
+  const result = await exportBatch({ items: numbered, destination, libraryRoots: [],
+    copy: (item, target) => fs.writeFile(target, item.name) });
+  assert.equal(result.written, 3);
+  assert.deepEqual((await fs.readdir(destination)).sort(), numbered.map(item => item.name + '.png'));
 });

@@ -377,11 +377,28 @@ class VisualIndex {
     });
   }
 
-  similar(reference, references, { limit = 60, threshold = 12, exactOnly = false } = {}) {
+  similar(reference, references, options) {
     const origin = checkedReference(reference);
     if (!this.#db) return [];
     const source = this.#read(origin);
     if (!source) return [];
+    return this.#matches(source, references, origin, options);
+  }
+
+  // The external query is a temporary, downsampled preview. Never register it
+  // as an asset or put it in the persistent library index.
+  similarPreview(previewPNG, references) {
+    if (typeof previewPNG !== 'string' || previewPNG.length > 400000) throw new Error('参考图预览无效。');
+    const png = readPNG(Buffer.from(previewPNG, 'base64'));
+    if (png.readUInt32BE(16) > 256 || png.readUInt32BE(20) > 256) throw new Error('参考图预览尺寸超出限制。');
+    const raster = analyzeRaster(png);
+    if (!this.#db) return [];
+    return this.#matches({ hash: raster.visualHash, preview_hash: raster.previewHash,
+      color: raster.primaryColor, aspect: raster.width / raster.height, flat: raster.flat },
+      references, {}, { limit: 200, threshold: 20 });
+  }
+
+  #matches(source, references, origin, { limit = 60, threshold = 12, exactOnly = false } = {}) {
     const maxDistance = Number.isFinite(threshold) ? Math.min(24, Math.max(0, Math.floor(threshold))) : 12;
     const maxCount = Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.floor(limit))) : 60;
     const matches = [];

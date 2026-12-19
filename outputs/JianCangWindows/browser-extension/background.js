@@ -684,6 +684,10 @@ async function capture(payload, clicked, { quick = true, retry = false, quiet = 
         return await finishCapture(result, payload, connection, quiet);
       }
     }
+    if (payload.kind === 'image' && payload.target && Number.isInteger(payload.postIndex) && !payload.imageData) {
+      const previous = await post('capture-status', { ...payload, postNote: undefined, probePost: true }, { timeout: 5000 }).catch(() => null);
+      if (previous?.existing && previous.assetId && previous.target) return await finishCapture(previous, payload, connection, quiet);
+    }
     if (payload.kind === 'image' && clicked && !payload.imageData) {
       if (typeof payload.url !== 'string' || !/^(?:https?:|blob:|data:image\/)/i.test(payload.url)) {
         throw new Error('无法读取这张图片，请尝试使用右键采集。');
@@ -764,7 +768,7 @@ async function batchDraft(sender, pageURL, update) {
     if (!url || ![entry.width, entry.height].every(size => Number.isSafeInteger(size) && size >= 1 && size <= 100000)) {
       return [];
     }
-    return [{ url, pageURL: sameOriginPage(entry.pageURL, pageURL), sourceLink: httpURL(entry.sourceLink),
+    return [{ url, postIndex: entry.postIndex, postNote: entry.postNote, pageURL: sameOriginPage(entry.pageURL, pageURL), sourceLink: httpURL(entry.sourceLink),
       name: typeof entry.name === 'string' ? entry.name.slice(0, 140) : '', width: entry.width, height: entry.height }];
   });
   const write = batchDraftWrites.then(() => images.length
@@ -834,6 +838,7 @@ function browserMessage(message, sender) {
       });
     case 'jiancang:collector-image':
       return capture({ kind: 'image', url: message.url,
+        postIndex: message.batch ? message.postIndex : undefined, postNote: message.batch ? message.postNote : undefined,
         pageURL: message.batch ? sameOriginPage(message.pageURL, pageURL) : pageURL, sourceLink: httpURL(message.sourceLink),
         title: typeof message.name === 'string' ? message.name.slice(0, 140) : undefined,
         target: message.target, requestId: message.requestId },

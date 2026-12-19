@@ -1,5 +1,6 @@
 'use strict';
 
+const { postKey, position } = require('../../ui/photo-stacks.js');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -80,7 +81,12 @@ class CaptureService {
     this.#capture = new BrowserCapture({
       settingsFile: path.join(profile, 'browser-capture.json'),
       port,
-      resolveTarget: (selection, options) => library.captureTarget(selection, options),
+      resolveTarget: async (selection, options) => {
+        // The extension can reconnect before the first catalog read has finished.
+        // A missing in-memory catalog is not evidence of a missing original.
+        if (!options?.allowPending && !library.catalogs?.has(selection?.targetId)) await library.startup;
+        return library.captureTarget(selection, options);
+      },
       ...(production && { defaultTarget: () => {
         const available = library.captureLibraries();
         const selected = library.registry.selectedId;
@@ -93,6 +99,21 @@ class CaptureService {
       approveConnection: signal => this.#requestApproval(signal),
       importAsset: task => library.importCapture(task),
       onHistoryChanged: () => { this.#historyRevision++; },
+      checkPost: async (target, key, index) => {
+        const entry = library.registry.entries.find(item => item.id === target.targetId && item.libraryId === target.libraryId);
+        const catalog = entry && library.catalogs.get(entry.id);
+        if (!catalog || !index) return;
+        for (const asset of catalog.assets.values()) {
+          if (asset.trashed || !asset.available || asset.kind !== 'image' ||
+              (target.collectionId && !asset.collectionIds.includes(target.collectionId))) continue;
+          const ordinal = asset.postPosition?.key === key ? asset.postPosition.index : position(asset.name, key);
+          if (ordinal !== index || postKey(asset.sourceURL) !== key) continue;
+          try {
+            await library.revealAsset(asset.id, entry.id);
+            return asset;
+          } catch { /* A stale thumbnail isn't evidence of a local original. */ }
+        }
+      },
       locateAsset: ({ assetId, target }) => {
         const entry = library.registry.entries.find(item => item.id === target.targetId && item.libraryId === target.libraryId);
         const catalog = entry && library.catalogs.get(entry.id);

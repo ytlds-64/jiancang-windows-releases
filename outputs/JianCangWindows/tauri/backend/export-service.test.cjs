@@ -176,3 +176,15 @@ test('converts three formats without upscaling and keeps transparent pixels or f
     }
   }
 });
+
+
+test('image conversion saves custom sequence names and rejects invalid prefixes', { skip: !ffmpeg }, async t => {
+  const { library, exporter, reference, destination } = await fixture(t);
+  library.ffmpeg = ffmpeg;
+  const { token } = await exporter.command('structured-export:choose', [destination]);
+  const settings = { format: 'png', maximumSide: 96, quality: 90, naming: 'numbered', prefix: '我的参考' };
+  await assert.rejects(exporter.command('image-conversion:start', [[reference], { ...settings, prefix: 'X/Y' }, token]), /前缀/);
+  const result = await exporter.command('image-conversion:start', [[reference], settings, token]);
+  assert.equal(result.written, 1);
+  assert.deepEqual(imageDimensions(await fs.readFile(path.join(destination, '我的参考-001.png'))), [96, 48]);
+});

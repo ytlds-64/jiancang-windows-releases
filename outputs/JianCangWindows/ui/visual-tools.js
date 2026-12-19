@@ -173,7 +173,9 @@
     const useTheme = button('选用此主题', 'tool-button');
     const clear = button('清除缓存', 'tool-button');
     const forget = button('重置偏好', 'tool-button');
-    modelBar.append(method, analyse, configure, topics, useTheme, clear, forget);
+    const editRules = button('整理规则', 'tool-button');
+    editRules.id = 'curation-rules';
+    modelBar.append(method, analyse, configure, editRules, topics, useTheme, clear, forget);
     controls.insertBefore(modelBar, origins);
     const stop = button('停止分析');
     stop.hidden = true;
@@ -206,6 +208,88 @@
     let rows = [], matches = [], visible = [], assets = [], folders = [], history = [], profileKey = '';
     let preview = null, previousPage = 0, previousScroll = 0, running = null;
     const historyKey = () => 'jiancang.curation.decisions.v1.' + library.value;
+    const ruleKey = () => 'jiancang.curation.rules.v1.' + library.value;
+    let collectionRules = new Map(), grouped = true;
+    const postKey = () => grouped ? window.jianCangPostKey : undefined;
+
+    function loadRules() {
+      collectionRules = new Map();
+      grouped = true;
+      try {
+        const saved = JSON.parse(localStorage.getItem(ruleKey()) || '{}');
+        grouped = saved.grouped !== false;
+        for (const [id, value] of saved.rules || []) {
+          if (typeof id !== 'string' || !id.startsWith(library.value + ':')) continue;
+          const rule = smart.parseRule(value);
+          if (rule) collectionRules.set(id, rule);
+        }
+      } catch { feedback.textContent = '部分整理规则暂时无法读取。'; }
+    }
+
+    editRules.onclick = () => {
+      if (busy || preview || !library.value) return;
+      const editor = element('dialog', { class: 'curation-confirm curation-rule-editor', 'aria-label': '整理规则' });
+      const group = element('input', { type: 'checkbox', id: 'curation-grouped' });
+      group.checked = grouped;
+      const reuse = element('label');
+      reuse.append(group, ' 同帖复用分析');
+      const explanation = element('p', {}, '同一篇小红书或抖音帖子只分析本页所选范围内的代表图。其余图片标明「同帖参考」，可以关闭后逐张分析。');
+      const modes = folders.map(c => [c.id, collectionFullPath(c) + (collectionRules.has(c.id) ? ' · 已设规则' : '')]);
+      const { label, select } = choice('目标集合', modes, 'curation-rule-folder');
+      if (folder.value && collectionRules.has(folder.value)) select.value = folder.value;
+      const form = element('div', { class: 'curation-rule-inputs' });
+      form.append(label);
+      const inputs = {};
+      for (const [key, title, placeholder] of [['required', '必须包含', '室内、人像'],
+        ['excluded', '排除', '夜景'], ['tags', '建议补充标签', '室内写真']]) {
+        const label = element('label', { class: 'intake-field' }, title);
+        const field = inputs[key] = element('input', { type: 'text', maxlength: '512',
+          id: 'curation-rule-' + key, autocomplete: 'off', placeholder: '例如 ' + placeholder });
+        label.append(field);
+        form.append(label);
+      }
+      const error = element('div', { role: 'status', class: 'local-intake-error' });
+      const cancel = button('取消'), save = button('保存', 'primary-button');
+      save.id = 'curation-rule-save';
+      const note = element('p', {}, '每栏最多 12 个词，以逗号或顿号分开。满足所有必含词优先推荐，命中任一排除词则略过。留空必含词只调整已有推荐。清空三栏并保存可移除规则。规则只保存在本机当前库，适用于混合与 AI 模式。');
+      if (!folders.length) {
+        form.hidden = true;
+        note.textContent = '请先创建普通集合，再设置匹配词和建议标签。';
+      }
+      const show = () => {
+        const rule = collectionRules.get(select.value);
+        for (const [key, field] of Object.entries(inputs)) field.value = (rule?.[key] || []).join('、');
+      };
+      select.onchange = show;
+      form.oninput = () => {
+        const original = collectionRules.get(select.value);
+        select.disabled = Object.entries(inputs).some(([key, field]) => field.value !== (original?.[key] || []).join('、'));
+        error.textContent = '';
+      };
+      show();
+      cancel.onclick = () => editor.close();
+      save.onclick = async () => {
+        const next = new Map(collectionRules);
+        try {
+          if (select.value) {
+            const rule = smart.parseRule(Object.fromEntries(Object.entries(inputs).map(([key, field]) => [key, field.value])));
+            if (rule) next.set(select.value, rule);
+            else next.delete(select.value);
+          }
+          if (selected.size && !await ask('重新生成整理建议？', '应用规则会清空未提交的选择，不会修改素材。', '重新生成')) return;
+          localStorage.setItem(ruleKey(), JSON.stringify({ grouped: group.checked, rules: [...next] }));
+          editor.close();
+          if (method.value === 'rules') method.value = 'hybrid';
+          refresh();
+          feedback.textContent = '已保存本库整理规则。';
+        } catch (caught) { error.textContent = caught.message || '规则保存失败。'; }
+      };
+      editor.append(element('h2', {}, '整理规则'), reuse, explanation, form, note, error, cancel, save);
+      document.body.append(editor);
+      editor.onclose = () => editor.remove();
+      editor.showModal();
+    };
+
     function remember(events) {
       history = events.slice(-600);
       try { localStorage.setItem(historyKey(), JSON.stringify(history)); return true; }
@@ -236,6 +320,7 @@
       }
       try { history = JSON.parse(localStorage.getItem(historyKey()) || '[]'); } catch { history = []; }
       if (!Array.isArray(history)) history = [];
+      loadRules();
       rebuild();
     }
 
@@ -246,7 +331,7 @@
         if (selected.has(row.asset.id) && row.collection && !manual.has(row.asset.id)) manual.set(row.asset.id, row.collection);
       }
       rows = smart.assisted({ library: library.value, assets, collections: folders, canFile, pathFor: collectionFullPath,
-        tagsOnly, mode: method.value, features, history });
+        tagsOnly, mode: method.value, features, history, collectionRules, postKey: postKey() });
       const filter = folder.value, theme = topics.value;
       folderNames.clear();
       targets.clear();
@@ -308,7 +393,7 @@
       all.indeterminate = count > 0 && !all.checked;
       all.disabled = !visible.length;
       analyse.disabled = !visible.some(analysable);
-      clear.disabled = forget.disabled = !library.value;
+      editRules.disabled = clear.disabled = forget.disabled = !library.value;
       useTheme.hidden = !topics.value || tagsOnly;
       popular.disabled = !!preview || !visible.some(({ asset, suggestions }) => suggestions.length &&
         selected.has(asset.id) && !selected.get(asset.id).has(suggestions[0].name));
@@ -487,7 +572,8 @@
 
     async function analysePage() {
       if (busy || preview || method.value === 'rules') return;
-      const candidates = visible.filter(analysable).map(({ asset }) => {
+      const requested = visible.filter(analysable).map(row => row.asset);
+      const candidates = requested.map(asset => {
         const ref = refFor(asset);
         return { id: ref.assetId, registrationId: ref.registrationId, revision: ref.revision };
       });
@@ -511,13 +597,20 @@
           updated = true;
         }
         profileKey = nextKey;
-        const remaining = candidates.filter(ref => !items.some(item => item.id === ref.id));
+        // This service is authoritative. A clear in another window must also
+        // invalidate a previously loaded representative on the current page.
+        for (const asset of requested) updated = features.delete(asset.id) || updated;
         for (const item of items) features.set(owner + ':' + item.id, { ...item.features,
           revision: candidates.find(ref => ref.id === item.id).revision });
         updated ||= !!items.length;
+        const leads = smart.analysisTargets(requested, features, postKey(), assets);
+        const ids = new Set(leads.map(a => a.id));
+        const remaining = candidates.filter((ref, index) => ids.has(requested[index].id));
+        const shared = candidates.length - remaining.length - items.length;
         if (remaining.length) {
           const consent = await ask('发送 ' + remaining.length + ' 张缩略图进行分析？',
             library.selectedOptions[0].text + ' · 本页可分析图片 ' + candidates.length + ' 张，已缓存 ' + items.length + ' 张。\n' +
+            (shared ? '同帖参考 ' + shared + ' 张，仅发送代表图及独立图片。\n' : '') +
             (['127.0.0.1', 'localhost', '[::1]'].includes(new URL(profile.endpoint).hostname) ? '本机服务 · ' : '外部服务 · ') +
             profile.label + ' · ' + profile.model + '\n' + profile.endpoint + '\n' +
             '本次仅发送剩余图片的缩略图（最长边 640 像素）。图片可能包含敏感信息。文件名、备注、标签、集合和偏好留在本机。' +
@@ -547,7 +640,8 @@
           }
         }
         feedback.textContent = [active.stopped && '已停止', '已分析 ' + completed + ' 张',
-          items.length && '复用 ' + items.length + ' 份缓存', failed && failed + ' 张失败',
+          items.length && '复用 ' + items.length + ' 份缓存',
+          shared && '同帖少发 ' + shared + ' 张', failed && failed + ' 张失败',
           remaining.length > completed + failed && '还有 ' + (remaining.length - completed - failed) + ' 张未分析',
           errorText].filter(Boolean).join(' · ');
       } catch (error) {
@@ -843,7 +937,62 @@
     const settingLabel = element('label');
     settingLabel.append(toggle, document.createTextNode('导入后在本机分析新图片，发现相似项时提醒'));
     const openCuration = createCuration(options, settingLabel);
-    body.append(scope, status, progress, colors.container, text.container, facetGroup, issue);
+    const external = button('以图搜图 · 选择或拖入一张图片', 'outline-button visual-reference-drop');
+    const upload = element('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif', hidden: '' });
+    external.title = '图片仅在本机比对，不导入素材库。也可右键点击库内图片，选择「查找相似图片」。';
+    external.addEventListener('click', () => upload.click());
+    upload.addEventListener('change', () => {
+      const file = upload.files[0];
+      upload.value = '';
+      if (file) void compareFile(file);
+    });
+    for (const name of ['dragover', 'dragenter', 'drop']) dialog.addEventListener(name, event => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = external.disabled ? 'none' : 'copy';
+      if (name !== 'drop' || external.disabled) return;
+      const files = event.dataTransfer.files;
+      if (files.length === 1) void compareFile(files[0]);
+      else errors('请拖入一张图片。');
+    });
+    bridge.onNativeFileDrop?.(event => {
+      if (dialog.open && event.phase === 'drop') errors('当前系统仅支持选取文件，请点「以图搜图」选择参考图。');
+    });
+    body.append(scope, status, progress, external, upload, colors.container, text.container, facetGroup, issue);
+
+    async function compareFile(file) {
+      if (!dialog.open || external.disabled) return;
+      if (!/^image\/(jpeg|png|webp|gif|bmp|avif)$/i.test(file.type) || !file.size || file.size > 64 * 1024 ** 2) {
+        errors('请选择 64 MB 以内的 JPEG、PNG、WebP、GIF、BMP 或 AVIF 图片。');
+        return;
+      }
+      const session = dialogSession;
+      comparing = true;
+      showState();
+      errors('');
+      try {
+        const image = await createImageBitmap(file);
+        let previewPNG;
+        try {
+          if (!dialog.open || session !== dialogSession) return;
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 256 / Math.max(image.width, image.height));
+          canvas.width = Math.max(1, Math.round(image.width * scale));
+          canvas.height = Math.max(1, Math.round(image.height * scale));
+          const context = canvas.getContext('2d');
+          context.imageSmoothingQuality = 'high';
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          previewPNG = canvas.toDataURL('image/png').split(',')[1];
+        } finally { image.close(); }
+        if (!previewPNG) throw new Error();
+        await open({ previewPNG, name: file.name });
+      } catch {
+        if (dialog.open && dialogSession === session) errors('图片无法解码，请尝试其他参考图。');
+      } finally {
+        if (dialogSession === session) { comparing = false; showState(); }
+      }
+    }
     dialog.append(header, body, actions);
     document.body.append(dialog);
     trigger.addEventListener('click', () => void open());
@@ -884,6 +1033,8 @@
       const recognized = assets.filter(asset => hasResult(asset, true)).length;
       title.textContent = seed ? '查找相似图片' : '智能查找';
       total.textContent = `当前范围 ${assets.length} 张图片`;
+      external.hidden = !!seed && !seed.previewPNG;
+      external.disabled = comparing || comparisonQueued || untilStarted || job?.status === 'running';
       scope.hidden = !seed;
       scope.textContent = seed ? `参考图片「${seed.name}」` : '';
       colors.count.textContent = `已分析 ${indexed} / ${assets.length}`;
@@ -1050,16 +1201,16 @@
       comparing = true;
       showState();
       try {
-        const results = await bridge.findSimilar(refFor(current), references);
+        const results = await bridge.findSimilar(current.previewPNG ? { previewPNG: current.previewPNG } : refFor(current), references);
         if (!isCurrent()) return;
         if (!Array.isArray(results)) throw new Error(results?.message || '暂时无法比较这些图片。');
         const ranks = new Map();
-        ranks.set(current.id, 0);
+        if (!current.previewPNG) ranks.set(current.id, 0);
         for (const record of results) {
           const id = refKey(record.reference || record);
           if (id !== current.id) ranks.set(id, ranks.size);
         }
-        if (ranks.size === 1) { errors('当前范围内没有找到匹配的图片。'); return; }
+        if (ranks.size === (current.previewPNG ? 0 : 1)) { errors('当前范围内没有找到匹配的图片。'); return; }
         similar = { name: current.name, ranks };
         dialog.close();
         renderChips();
@@ -1078,9 +1229,10 @@
       const retryFailures = comparisonRetry;
       const session = dialogSession;
       const assets = usableAssets().filter(asset => canAnalyze(asset) || hasResult(asset, false));
-      const candidates = assets.some(asset => asset.id === current.id) ? assets : [current, ...assets];
-      if (candidates.length > 10_000 || candidates.length < 2) {
-        errors(candidates.length < 2 ? '当前范围内没有其他可比较的图片。'
+      const candidates = current.previewPNG || assets.some(asset => asset.id === current.id) ? assets : [current, ...assets];
+      const minimum = current.previewPNG ? 1 : 2;
+      if (candidates.length > 10_000 || candidates.length < minimum) {
+        errors(candidates.length < minimum ? '当前范围内没有其他可比较的图片。'
           : '当前范围超过 10,000 张，请进入较小的素材库或集合再查找。');
         showState();
         return;
@@ -1088,7 +1240,7 @@
       const references = candidates.map(refFor);
       const missing = missingRecords(candidates, false, retryFailures);
       const compare = () => {
-        if (hasResult(current, false)) return runComparison(current, references, session);
+        if (current.previewPNG || hasResult(current, false)) return runComparison(current, references, session);
         if (dialog.open && dialogSession === session) {
           errors('参考图片暂无可用的分析结果。可以点击「重新查找」重试。');
           showState();

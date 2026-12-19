@@ -39,7 +39,13 @@ async function openLibrary({ directory, kind, checkOriginals, previousChecks }) 
   if (!end.isDirectory() || end.isSymbolicLink() || folderIdentity(end) !== identity) {
     throw new Error('素材库位置已变化，请重新读取。');
   }
-  return { root, library, identity, fingerprint: libraryFingerprint(library), sourceChecks: audit.results };
+  // Return only aggregate counts to the UI. Keep file paths and stamps private.
+  let reused = 0;
+  if (audit.requested) for (const [file, result] of audit.results) {
+    if (previousChecks?.get(file) === result) reused++;
+  }
+  return { root, library, identity, fingerprint: libraryFingerprint(library), sourceChecks: audit.results,
+    ...(audit.requested && { audit: { reused, checked: audit.results.size - reused } }) };
 }
 
 async function reply(data, send) {

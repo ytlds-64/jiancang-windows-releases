@@ -42,3 +42,21 @@ test('10000 assets keep order with cold and warm lookup, source edit invalidates
   items[1].sourceURL = 'https://douyin.com/video/12345678';
   assert.equal(stacks.project(items).length,5001);
 });
+
+test('original numbering stays independent of gallery order and synced custom cover', () => {
+  const items = [10,2,1].map(i => ({ ...row(0), id: String(i), name: '小红书-100000-' + i }));
+  items[1].postPosition = { key:'xhs/100000', index:2 };
+  items[1].name = '改过的名字';
+  let pin;
+  const stacks = create({ getItem:()=>null, setItem:()=>{} }, undefined, {
+    cover: (_, members) => members.find(item => item === pin), pin: (key, asset) => { pin = asset; }
+  });
+  assert.equal(stacks.project(items)[0].id,'1');
+  assert.deepEqual(stacks.selectGroup('1'), ['1','2','10']);
+  assert.equal(stacks.action('10','stack-cover'),true);
+  assert.equal(pin.id,'10');
+  assert.deepEqual(stacks.project(items).map(a=>a.id), ['1','2','10']);
+  stacks.action('10','stack-toggle');
+  assert.equal(stacks.project(items)[0].id,'10');
+  assert.equal(stacks.project(items.slice(1))[0].id,'1');
+});

@@ -18,7 +18,24 @@
       if (/^\d{5,96}$/.test(id || '')) return 'dy/' + id;
     }
   }
-  function create(storage, warn = () => {}) {
+  function position(name, key) {
+    if (!key || typeof name !== 'string') return;
+    const prefix = key.startsWith('xhs/') ? '小红书-' + key.slice(4).toLowerCase() + '-'
+      : key.startsWith('dy/') ? '抖音-' + key.slice(3) + '-' : null;
+    if (!prefix || !name.startsWith(prefix)) return;
+    const n = name.slice(prefix.length);
+    if (/^[1-9][0-9]*$/.test(n) && Number.isSafeInteger(+n)) return +n;
+  }
+  function inPostOrder(items, key) {
+    if (!key || key.startsWith('manual/')) return items;
+    const rank = item => item.postPosition?.key === key && item.postPosition.index > 0
+      ? item.postPosition.index : position(item.name, key) ?? Number.MAX_SAFE_INTEGER;
+    const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+    return [...items].sort((a, b) => rank(a) - rank(b) ||
+      compare(a.importedAt || '', b.importedAt || '') ||
+      compare(a.sha256 || a.sourceAssetId || a.id, b.sha256 || b.sourceAssetId || b.id) || compare(a.id, b.id));
+  }
+  function create(storage, warn = () => {}, syncedCovers) {
     const pref = 'jiancang.gallery.stacks.v1';
     let enabled = true, manual = new Map(), excluded = new Set(), covers = new Map();
     const expanded = new Set(), sources = new Map(), keys = new Map(), badges = new Map(), groups = new Map();
@@ -64,10 +81,14 @@
         const members = groups.get(key);
         if (!members || members.length < 2) { result.push(asset); continue; }
         if (members[0] !== asset) continue;
-        const cover = covers.has(key) && members.find(item => item.id === covers.get(key)) || asset;
-        result.push(cover);
+        const ordered = inPostOrder(members, JSON.parse(key)[1]);
+        const cover = syncedCovers?.cover(key, members) || members.find(item => item.id === covers.get(key)) || ordered[0];
         const open = expanded.has(key);
-        if (open) for (const member of members) if (member !== cover) result.push(member);
+        if (!open) result.push(cover);
+        else if (ordered === members) {
+          result.push(cover);
+          for (const member of members) if (member !== cover) result.push(member);
+        } else for (const member of ordered) result.push(member);
         badges.set(cover.id, open ? -members.length : members.length);
       }
       return result;
@@ -86,6 +107,12 @@
       const key = keys.get(id), count = groups.get(key)?.length;
       return count > 1 ? { expanded: expanded.has(key), count } : null;
     }
+    function selectGroup(id) {
+      const key = keys.get(id);
+      if (!status(id)) return [];
+      expanded.add(key);
+      return inPostOrder(groups.get(key), JSON.parse(key)[1]).map(item => item.id);
+    }
     function action(id, type) {
       const key = keys.get(id);
       if (!status(id)) return false;
@@ -93,7 +120,11 @@
       else if (type === 'stack-reveal') {
         if (expanded.has(key) || badges.has(id)) return false;
         expanded.add(key);
-      } else if (type === 'stack-cover') { covers.set(key, id); save(); }
+      } else if (type === 'stack-cover') {
+        covers.set(key, id);
+        syncedCovers?.pin(key, groups.get(key).find(item => item.id === id));
+        save();
+      }
       else if (type === 'stack-detach') {
         manual.delete(id); excluded.add(id);
         if (covers.get(key) === id) covers.delete(key);
@@ -109,9 +140,13 @@
       save();
       return true;
     }
-    return { project, badges, memberCovers, status, action, group, get enabled() { return enabled; },
+    return { project, selectGroup, badges, memberCovers, status, action, group, get enabled() { return enabled; },
       setEnabled(value) { enabled = value; expanded.clear(); save(); } };
   }
-  if (typeof module !== 'undefined' && module.exports) module.exports = { create, postKey };
-  else window.createJianCangPhotoStacks = create;
+  if (typeof module !== 'undefined' && module.exports) module.exports = { create, postKey, position, inPostOrder };
+  else {
+    window.createJianCangPhotoStacks = create;
+    window.jianCangPostKey = postKey;
+    window.jianCangPostOrder = inPostOrder;
+  }
 })();

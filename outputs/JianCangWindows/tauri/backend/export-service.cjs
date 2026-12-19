@@ -6,7 +6,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { exportBatch } = require('../../batch-export.cjs');
+const { exportBatch, nameConvertedImages } = require('../../batch-export.cjs');
 const { planStructuredExport, runStructuredExport } = require('../../structured-export.cjs');
 const { writeBoardExport, readBoardProject, projectExtension } = require('../../board-export.cjs');
 const { writeVideoMarkers } = require('../../video-markers.cjs');
@@ -494,7 +494,7 @@ class ExportService {
         const name = item.name.toLowerCase().endsWith(suffix) ? item.name.slice(0, -suffix.length) : item.name;
         return { ...item, name, extension };
       });
-      const result = await exportBatch({ items, signal, destination: chosen.directory,
+      const result = await exportBatch({ items: nameConvertedImages(items, settings), signal, destination: chosen.directory,
         libraryRoots: [...chosen.roots, ...this.roots()], onProgress: report,
         copy: (item, target, roots) => this.convert(item, target, roots, chosen, settings, signal) });
       return { ...result, cancelled: signal.aborted, total: items.length };

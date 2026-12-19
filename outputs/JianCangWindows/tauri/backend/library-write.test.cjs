@@ -799,6 +799,9 @@ test('sync health runs in read-only mode, hides private cache entries and refuse
     assert.equal(result.state.libraries.find(i => i.id === id).syncWritable, false);
     assert.equal(JSON.stringify(result).includes('sourceChecks'), false);
     assert.equal(service.catalogs.get(id).sourceChecks.size, 1);
+    assert.deepEqual(result.audit, { reused: 0, checked: 1 });
+    const again = await service.command('sync:check-originals', [id]);
+    assert.deepEqual(again.audit, { reused: 1, checked: 0 });
     const pending = service.command('sync:check-originals', [id]);
     await assert.rejects(service.command('sync:check-originals', [id]), /正在检查/);
     service.catalogs.get(id).cacheKey = randomUUID();

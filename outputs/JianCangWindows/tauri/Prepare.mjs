@@ -78,6 +78,8 @@ try {
     "      image.onerror = () => { clearTimeout(timer); fail(); };\n      image.crossOrigin = 'anonymous';\n      image.src = src;"));
 
   await mkdir(join(backend, 'tauri/backend'), { recursive: true });
+  await mkdir(join(backend, 'ui'), { recursive: true });
+  await copyFile(join(app, 'ui/photo-stacks.js'), join(backend, 'ui/photo-stacks.js'));
   for (const entry of await readdir(app, { withFileTypes: true })) {
     if (entry.isFile() && /^[a-z-]+\.cjs$/.test(entry.name)
       && !['main.cjs', 'preload.cjs', 'reference-preload.cjs'].includes(entry.name)) {

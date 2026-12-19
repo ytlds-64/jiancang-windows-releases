@@ -1,12 +1,18 @@
-# 见藏 Windows 0.40.3 源码
+# 见藏 Windows 0.41.0 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Node.js 素材服务、Edge / Chrome 采集插件 1.4.6、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Node.js 素材服务、Edge / Chrome 采集插件 1.4.7、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取 Node.js Windows x64 运行时、依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
 
+## 0.41.0 同帖采集与设计工作流
+
+- 同帖素材按原帖序号展开，可以单独指定折叠封面、一次选中整组，或暂存后跨集合处理。可写的格式 6 同步库支持手动封面同步。
+- 智能整理可按同帖代表图给出标签参考，支持为集合设置必含、排除和补充标签。描述查找可组合色调、场景、构图和排除条件。规则保存在当前设备，分析建议需确认才会写入。
+- 本地原件复检复用未变化文件的校验结果，发现异常后可进一步检查。支持外图查找、2 至 4 张图联动对照、灵感板拖动排版与取色、导出预设和顺序命名。灵感板的自由排版坐标保存在本机。
+- 更新 Edge 或 Chrome 采集插件至 1.4.7 后，批量采集会保留可识别的小红书和抖音图片序号，采集前检查目标位置中已有的可读原件。
 ## 0.40.3 新增
 
 - 智能整理支持规则、AI 分析和混合推荐。确认服务、范围和发送内容后才分析图片。已分析的图片可直接复用结果。

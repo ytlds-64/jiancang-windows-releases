@@ -412,6 +412,7 @@
       menuItem('打开预览', 'preview', !!previewable),
       ...(options?.stack ? [
         menuItem(options.stack.expanded ? '收起这组' : '展开这组（' + options.stack.count + '）', 'stack-toggle'),
+        menuItem('选中整组（' + options.stack.count + '）', 'stack-select'),
         menuItem('设为组封面', 'stack-cover'),
         menuItem('从组中取出', 'stack-detach'),
       ] : []),

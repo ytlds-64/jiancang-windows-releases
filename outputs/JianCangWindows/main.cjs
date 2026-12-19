@@ -16,7 +16,7 @@ const { isWithin, openContainedFile, openOriginal, openVerifiedOriginal, readSta
 const { createRegistry, readRegistry, writeRegistry, registerLibrary, detachLibrary, locationMatches,
   parseAssetRoute, assetForCatalog } = require('./library-registry.cjs');
 const { readLivePhotoPart } = require('./live-photo.cjs');
-const { exportBatch } = require('./batch-export.cjs');
+const { exportBatch, nameConvertedImages } = require('./batch-export.cjs');
 const { createThumbnailCache, sourceStamp, thumbnailSourceRevision } = require('./thumbnail-cache.cjs');
 const { createLibraryWatcher, folderIdentity } = require('./library-watcher.cjs');
 const { createLocalLibrary, openLocalOriginal, importLocalAsset, mutateLocalLibrary, replaceLocalPicture,
@@ -2340,7 +2340,7 @@ async function startImageConversion(references, settings, token) {
   const target = exportDestinations.get(token);
   if (!target) throw new Error('请重新选择导出目录。');
   if (exporting) throw new Error('正在导出另一批素材，请稍后再试。');
-  const items = imageConversionItems(references, format === 'jpeg' ? 'jpg' : format);
+  const items = nameConvertedImages(imageConversionItems(references, format === 'jpeg' ? 'jpg' : format), settings);
   const abort = new AbortController();
   activeImageConversion = abort;
   exporting = true;
@@ -2798,6 +2798,9 @@ function handleFeatureActions() {
     return { ok: true };
   });
   feature('visual:similar', (seed, references, options) => {
+    if (typeof seed?.previewPNG === 'string') {
+      return requireVisualIndex().similarPreview(seed.previewPNG, featureReferences(references));
+    }
     const image = currentFeatureReference(seed);
     if (!image) throw new Error('这张图片已变化，请重新打开素材。');
     return requireVisualIndex().similar(image, featureReferences(references), { limit: 200, exactOnly: options?.exactOnly === true });

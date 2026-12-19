@@ -216,6 +216,7 @@ test('ignores filesystem bookkeeping without missing library paths', () => {
   assert.equal(visibleChange('jiancang', 'blobs\\.locations\\item.json'), true);
   assert.equal(visibleChange('jiancang', 'blobs/.incoming/file.tmp'), false);
   assert.equal(visibleChange('jiancang', 'changes/00000000-0000-4000-a000-000000000001/.materialshelf-publish-00000000-0000-4000-a000-000000000002'), false);
+  assert.equal(visibleChange('jiancang', 'blobs/.studio/v1/post-covers/fake.json'), false);
   assert.equal(visibleChange('jiancang', 'unrelated.txt'), false);
   assert.equal(visibleChange('jiancang', undefined), true);
 });

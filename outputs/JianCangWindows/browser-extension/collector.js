@@ -234,6 +234,7 @@
     }
     const seen = new Set();
     const images = [];
+    const usedOrdinals = new Set();
     for (const image of candidates) {
       const url = visibleImageURL(image);
       const side = douyin ? minimumSlideSide : 60;
@@ -244,8 +245,29 @@
           /\/douyinDefault\.[^/]+$/i.test(URL.parse(url)?.pathname ?? '') || getComputedStyle(image).filter.includes('blur(')))) continue;
       if (images.length === batchImageLimit) return { images, truncated: true };
       seen.add(url);
-      images.push({ url, pageURL: location.href, sourceLink: captureLinkForImage(image), name: (image.alt || '').trim().slice(0, 140),
+      // The first visible slide may be a cloned last slide. Never renumber a filtered batch.
+      let postIndex, postNote;
+      if (xiaohongshu || douyin) {
+        const slide = image.closest('[data-swiper-slide-index], [aria-posinset]');
+        const explicit = slide?.getAttribute('data-swiper-slide-index');
+        const index = explicit != null ? Number(explicit) + 1 : Number(slide?.getAttribute('aria-posinset'));
+        if (Number.isInteger(index) && index > 0 && index <= 200) {
+          if (usedOrdinals.has(index)) continue;
+          usedOrdinals.add(index);
+          postIndex = index;
+        }
+        if (xiaohongshu && xhsNotePath.test(location.pathname) || douyin && (/^\/(?:note|video)\/\d+/.test(location.pathname) || URL.parse(location.href)?.searchParams.has('modal_id'))) {
+          const fields = ['og:title', 'og:description', 'article:published_time'].map(property =>
+            document.querySelector('meta[property="' + property + '"]')?.content?.trim()).filter(Boolean);
+          postNote = [...new Set(fields)].join('\n').slice(0, 1800);
+        }
+      }
+      images.push({ url, postIndex, postNote, pageURL: location.href, sourceLink: captureLinkForImage(image), name: (image.alt || '').trim().slice(0, 140),
         width: image.naturalWidth, height: image.naturalHeight });
+    }
+    if ((xiaohongshu || douyin) && images.length > 1 && !usedOrdinals.size &&
+        (xiaohongshu && xhsNotePath.test(location.pathname) || douyin && /^\/(?:note|video)\/\d+/.test(location.pathname))) {
+      images.forEach((image, index) => { image.postIndex = index + 1; });
     }
     return { images, truncated: false };
   }
@@ -968,7 +990,7 @@
       const destination = captureTarget();
       for (const entry of entries) {
         entry.payload ??= { url: entry.image.url, pageURL: entry.image.pageURL, sourceLink: entry.image.sourceLink,
-          name: entry.image.name, target: destination, requestId: requestId() };
+          name: entry.image.name, postIndex: entry.image.postIndex, postNote: entry.image.postNote, target: destination, requestId: requestId() };
         entry.state = 'pending';
         entry.message = '等待保存';
       }
@@ -982,7 +1004,7 @@
           try {
             const result = await send('image', { ...entry.payload, batch: true, retry: retrying });
             entry.state = result.waiting ? 'pending' : 'saved';
-            entry.message = result.waiting ? result.message : result.destination ? `已保存 · ${result.destination}` : '已保存';
+            entry.message = result.waiting || result.existing ? result.message : result.destination ? `已保存 · ${result.destination}` : '已保存';
             entry.checkbox.checked = false;
           } catch (error) {
             entry.state = 'failed';

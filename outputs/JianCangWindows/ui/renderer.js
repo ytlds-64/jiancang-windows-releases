@@ -129,7 +129,10 @@ let busy = false;
 let toastTimer;
 let visibleAssets = [];
 const visiblePositions = new Map();
-const photoStacks = window.createJianCangPhotoStacks(localStorage, message => showToast(message));
+const syncedCovers = window.createSyncedPostCovers({
+  bridge, libraries: () => state.libraries, changed: () => renderGallery({ preserveViewport: true }), warn: showToast
+});
+const photoStacks = window.createJianCangPhotoStacks(localStorage, showToast, syncedCovers);
 const stackOption = document.getElementById('post-stack-enabled');
 stackOption.checked = photoStacks.enabled;
 stackOption.addEventListener('change', () => {
@@ -137,6 +140,15 @@ stackOption.addEventListener('change', () => {
   renderGallery({ animateStacks: true, preserveViewport: true });
 });
 function changeStack(id, type) {
+  if (type === 'stack-select') {
+    const ids = photoStacks.selectGroup(id);
+    if (ids.length > 1) {
+      renderGallery({ animateStacks: true, preserveViewport: true });
+      batchAnchor = id;
+      applyAssetSelection(new Set(ids), id);
+    }
+    return;
+  }
   if (photoStacks.action(id, type)) {
     const toggle = type === 'stack-toggle';
     renderGallery({ animate: toggle, animateStacks: toggle, preserveViewport: true });
@@ -1397,6 +1409,7 @@ function revealCollectionAncestors(id) {
 
 function setState(next, { scopeChanged = false, navigationBookmark = null } = {}) {
   state = next;
+  void syncedCovers.refresh();
   catalogEdits.reconcile(next);
   reconcileTrashWrites();
   reconcileInspectorWrites();
@@ -6532,7 +6545,8 @@ byId('sync-health-run').addEventListener('click', async () => {
     if (!result?.ok || !result.state) throw new Error(result?.message || '未完成校验，请重试。');
     setState(result.state);
     const summary = syncHealthSummary(result.state.catalogs.find(item => item.libraryId === id)?.library);
-    showToast(`本轮检查结束，已校验 ${summary.matched} / ${summary.total} 份，自动重连 ${summary.reconnected} 份。`);
+    const audit = result.audit ? '新校验 ' + result.audit.checked + ' 份，复用 ' + result.audit.reused + ' 份。' : '';
+    showToast(audit + `已校验 ${summary.matched} / ${summary.total} 份，自动重连 ${summary.reconnected} 份。`);
   } catch (error) {
     const message = error.message || '原件检查失败，请重试。';
     if (syncPanelId === id && byId('sync-write-dialog').open) syncPanelError = message;

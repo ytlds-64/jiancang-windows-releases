@@ -298,7 +298,7 @@ class LibraryService {
         this.keepCatalog(id, loaded);
         this.statuses.set(id, { status: 'available' });
         this.notify();
-        return { ok: true, state: this.state() };
+        return { ok: true, state: this.state(), audit: loaded.audit };
       });
     } finally { this.checkingOriginals = false; }
   }
@@ -773,6 +773,10 @@ class LibraryService {
     return this.serial(async () => {
       this.captureTarget(selection, { allowPending: true });
       const entry = this.writable(targetId);
+      if (input.kind === 'image') {
+        if (source.postName) input.name = source.postName;
+        if (source.postNote) input.note = source.postNote;
+      }
       const result = await this.commitImport(entry, task, { ...input, tags: task.tags });
       if (result.pending) throw new Error(result.error || '同步素材尚未写入，请确认 iCloud Drive 可用后重试。');
       return { ...result, ...(browserCapture && { browserCapture }) };

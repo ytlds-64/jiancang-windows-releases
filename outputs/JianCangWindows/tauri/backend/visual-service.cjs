@@ -179,6 +179,9 @@ class VisualService {
       case 'visual:status': return this.index.status();
       case 'visual:cancel': return this.index.cancel(args[0]);
       case 'visual:similar': {
+        if (typeof args[0]?.previewPNG === 'string') {
+          return this.index.similarPreview(args[0].previewPNG, this.refs(args[1]));
+        }
         const seed = this.current(args[0]);
         if (!seed) throw new Error('这张图片已变化，请重新打开素材。');
         return this.index.similar(seed.reference, this.refs(args[1]), { limit: 200, exactOnly: args[2]?.exactOnly === true });
