@@ -568,11 +568,11 @@
       });
     }
 
-    function addToCollections(asset, collections) {
+    function addToCollections(asset, collections, targets = [asset]) {
       const registrationId = asset.sourceLibraryId;
       const membership = new Set(asset.collectionIds.map(id => rawId(registrationId, id)));
       open({
-        title: '加入集合', subtitle: assetSummary([asset]), submitText: '加入所选集合', mode: 'collections',
+        title: '加入集合', subtitle: assetSummary(targets), submitText: '加入所选集合', mode: 'collections',
         build(body) {
           const choices = collectionChoices(registrationId, collections, asset.collectionIds, '选择集合', { lockSelected: true });
           body.append(choices.group);
@@ -581,7 +581,7 @@
         async submit(read, status) {
           const addCollectionIds = read().filter(id => !membership.has(id));
           if (!addCollectionIds.length) throw new Error('请选择要加入的集合。');
-          const result = await request(registrationId, { action: 'edit', ids: assetIds([asset]), addCollectionIds });
+          const result = await request(registrationId, { action: 'edit', ids: assetIds(targets), addCollectionIds });
           status.close();
           notify(result.message || `已加入 ${addCollectionIds.length} 个集合。`);
         },

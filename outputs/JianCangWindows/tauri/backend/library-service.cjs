@@ -28,7 +28,7 @@ const syncImportRefreshInterval = 10_000;
 const localActions = new Set(['edit', 'trash', 'restore', 'rename', 'planRename', 'planTagChange', 'changeTag', 'planTagMerges', 'mergeTags',
   'createCollection', 'editCollection', 'deleteCollection', 'undo', 'redo', 'applySuggestion', 'applyCuration']);
 const eagleBulkFields = new Set(['action', 'ids', 'expected', 'rating', 'note', 'sourceURL', 'addTags', 'removeTags',
-  'addCollectionIds', 'removeCollectionIds']);
+  'addCollectionIds', 'removeCollectionIds', 'numberStack', 'name']);
 const externalOpenExtensions = new Set([
   'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif', 'heic', 'heif', 'tif', 'tiff', 'psd',
   'mp4', 'mov', 'm4v', 'mkv', 'webm', 'avi', 'wmv', 'mpeg', 'mpg',
@@ -631,7 +631,22 @@ class LibraryService {
       const changes = Object.fromEntries(['rating', 'note', 'sourceURL'].filter(key => Object.hasOwn(command, key)).map(key => [key, command[key]]));
       const edits = { tags: { add: command.addTags, remove: command.removeTags },
         collectionIds: { add: command.addCollectionIds, remove: command.removeCollectionIds } };
-      requests = [...new Set(command.ids)].map(assetId => ({ id: assetId, changes, expected: command.expected?.[assetId], edits }));
+      const ids = [...new Set(command.ids)];
+      let names;
+      if (Object.hasOwn(command, 'name')) {
+        if (command.numberStack !== true || ids.length < 2 || typeof command.name !== 'string' || !command.name.trim()) {
+          throw new Error('请单独修改名称或选择整组编号。');
+        }
+        const stem = Array.from(command.name).slice(0, 156).join('').trimEnd();
+        names = planEagleRename(this.catalogs.get(id).assets, ids.map((key, i) => ({
+          id: key, name: stem + '-' + String(i + 1).padStart(2, '0'),
+        }))).entries;
+      }
+      requests = ids.map((assetId, i) => ({
+        id: assetId, edits,
+        changes: names ? { ...changes, name: names[i].name } : changes,
+        expected: names ? { ...command.expected?.[assetId], name: names[i].oldName } : command.expected?.[assetId],
+      }));
     } else throw new Error('Eagle 批量整理不支持这项操作。');
 
     await this.eagleApi.checkLibrary(entry.root);

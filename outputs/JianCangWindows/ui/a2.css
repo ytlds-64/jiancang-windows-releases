@@ -93,7 +93,6 @@ body .brand { gap: 9px; font-size: 19px; letter-spacing: .03em; padding: 0; }
 .a2-row .thumbnail-control input { width: 142px; }
 .a2-row label > span { display: none; }
 .a2-filter-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding-block: 6px; margin-block: 3px; border-block: 1px solid var(--line); }
-.a2-filter-tools #visual-filter-slot { display: flex; flex-wrap: wrap; gap: 2px; }
 #toggle-captions { display: flex; justify-content: start; gap: 10px; width: 100%; padding: 8px; font-size: 14px; margin-top: 6px; }
 :is(.preview-panel,.viewer) .icon-button svg { stroke-width: 1.7; }
 .preview-panel .preview-head { height: 63px; padding-inline: 16px; border-bottom: 0; }

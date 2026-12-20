@@ -100,7 +100,7 @@
       </button>
       <div class="search" id="search-shell" hidden>
         <button id="search-options-button" type="button" class="icon-button search-options-button" popovertarget="search-options"
-          aria-label="搜索范围和最近搜索" aria-controls="search-options" aria-expanded="false">
+          aria-label="画面搜索、搜索范围和最近搜索" aria-controls="search-options" aria-expanded="false">
           <span data-icon="search" aria-hidden="true"></span><span id="search-field-label" hidden></span>
           <span class="search-chevron" data-icon="chevronDown" aria-hidden="true"></span>
         </button>
@@ -108,6 +108,11 @@
         <kbd id="search-key">Ctrl F</kbd>
         <button id="clear-search" type="button" class="icon-button clear-search" aria-label="清除搜索" data-icon="close" hidden></button>
         <div id="search-options" class="search-options" popover="auto" role="region" aria-label="搜索选项">
+          <section class="search-discovery" aria-labelledby="search-visual-title">
+            <h2 id="search-visual-title">画面搜索</h2>
+            <div id="visual-filter-slot"></div>
+            <p class="search-syntax-hint">带入搜索词，在当前范围内查找。AI 找图需另行确认。</p>
+          </section>
           <section aria-labelledby="search-fields-title">
             <h2 id="search-fields-title">搜索范围</h2>
             <div class="search-fields">
@@ -187,7 +192,7 @@
           <nav id="library-views" aria-label="素材分类"></nav>
           <div class="navigation-row"><button id="curation-button" type="button" class="navigation-button" aria-haspopup="dialog" aria-controls="curation-dialog"><span data-icon="sparkle" aria-hidden="true"></span><span class="navigation-name">智能整理</span></button></div>
           <nav class="review-tools" aria-label="素材整理">
-            <div class="navigation-row"><button id="tag-manager-button" type="button" class="navigation-button"><span data-icon="untagged" aria-hidden="true"></span><span class="navigation-name">标签管理</span></button></div>
+            <div class="navigation-row"><button id="tag-manager-button" type="button" class="navigation-button" aria-haspopup="dialog" aria-controls="curation-dialog"><span data-icon="untagged" aria-hidden="true"></span><span class="navigation-name">标签管理</span></button></div>
             <div class="navigation-row"><button id="duplicate-review-button" type="button" class="navigation-button"><span data-icon="compare" aria-hidden="true"></span><span class="navigation-name">重复素材整理</span></button></div>
             <div class="navigation-row"><button id="folder-inbox-button" type="button" class="navigation-button"><span data-icon="folderOpen" aria-hidden="true"></span><span class="navigation-name">监视文件夹</span></button></div>
           </nav>
@@ -247,7 +252,6 @@
               <option value="date" hidden>按添加日期</option>
             </select>
             </div><div class="a2-filter-tools"><span id="advanced-filter-slot"></span>
-            <span id="visual-filter-slot"></span>
             </div><div class="a2-row"><span>布局</span>
             <label class="layout-control"><span data-icon="layout" aria-hidden="true"></span>
               <select id="layout-select" aria-label="浏览布局">

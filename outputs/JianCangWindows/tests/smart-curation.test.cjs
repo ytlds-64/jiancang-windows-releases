@@ -265,3 +265,47 @@ test('bulk selection is limited atomically and never drops tags or edits outside
   smart.selectMatching(selected, rows.slice(0, 2), 'keep', 24);
   assert.deepEqual([...selected.keys()], [0, 1]);
 });
+
+test('page and filtered bulk operations select actual suggestions, skip empty rows and preserve manual destinations', () => {
+  const collection = { id: 'a:chosen' };
+  const rows = Array.from({ length: 24 }, (_, i) => ({
+    asset: { id: i, tags: [] }, collection,
+    candidates: [{ collection: { id: 'a:top' } }, { collection }],
+    suggestions: [{ name: '木桌' }, { name: '斜射光' }],
+  }));
+  rows.push({ asset: { id: 24 }, collection, suggestions: [] });
+  const selected = new Map([[0, new Set(['自填'])]]);
+  smart.selectMatching(selected, rows.slice(0, 20), 'select', Infinity, true);
+  assert.deepEqual([...selected.get(0)], ['自填', '木桌', '斜射光']);
+  assert.deepEqual(smart.selectionState(selected, rows, true), { eligible:24, picked:20, full:20 });
+  smart.selectMatching(selected, rows, 'select', Infinity, true);
+  assert.equal(selected.size, 24);
+  assert.ok([...selected.values()].every(tags => tags.has('斜射光') && tags.has('木桌')));
+  selected.get(23).delete('木桌');
+  assert.equal(smart.selectionState(selected, rows, true).full, 23);
+  smart.selectMatching(selected, rows.slice(20), 'remove', Infinity, true);
+  assert.equal(selected.size, 20);
+  smart.selectMatching(selected, rows, 'select', Infinity, false);
+  assert.equal(selected.size, 25);
+  assert.equal(rows[0].collection.id, 'a:chosen');
+  smart.selectMatching(selected, rows, 'clear-tags', Infinity, false);
+  assert.equal(selected.size, 25);
+  assert.equal(selected.get(0).size, 0);
+  smart.selectMatching(selected, rows, 'clear-tags', Infinity, true);
+  assert.equal(selected.size, 1);
+  smart.selectMatching(selected, rows, 'remove');
+  assert.equal(selected.size, 0);
+});
+
+test('all matching rows are eligible across write batches and label limits are respected', () => {
+  const rows = Array.from({ length: 604 }, (_, id) => ({ asset:{ id }, suggestions:[{name:'a'},{name:'b'}] }));
+  rows[0].asset.tags = Array(255).fill('x');
+  rows[1].asset.tags = Array(256).fill('y');
+  rows[2].suggestions = [];
+  const selected = new Map();
+  smart.selectMatching(selected, rows, 'select');
+  assert.deepEqual([...selected.get(0)], ['a']);
+  assert.equal(selected.has(1), false);
+  assert.equal(selected.has(2), false);
+  assert.deepEqual(smart.selectionState(selected, rows), { eligible:602, picked:602, full:602 });
+});

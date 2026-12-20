@@ -606,3 +606,29 @@ test('applies reviewed AI fields atomically with collision-safe naming, additive
   assert.equal(assets.find(asset => asset.id === first).note, '原始备注');
   assert.deepEqual(assets.find(asset => asset.id === other).tags, []);
 });
+
+test('stack edits keep individual tags, plan numbered names together and undo as one change', async t => {
+  const { ingest, mutate, read } = await library(t);
+  const ids = [];
+  for (const filename of ['a.jpg', 'b.jpg', '拍摄-01.jpg']) {
+    ids.push((await ingest({ jobId: filename, filename, bytes: Buffer.from(filename) })).id);
+  }
+  await mutate({ action: 'edit', ids: [ids[1]], tags: ['单独', '旧'], rating: 4 });
+  const targets = ids.slice(0, 2);
+  await assert.rejects(mutate({ action: 'edit', ids: targets, name: '拍摄' }), /单独/);
+  await mutate({ action: 'edit', ids: targets, name: '拍摄', numberStack: true, note: '全组',
+    addTags: ['新'], removeTags: ['旧'] });
+  const rows = (await read()).assets;
+  const [a, b, c] = ids.map(id => rows.find(row => row.id === id));
+  assert.equal(a.name, '拍摄-01（2）');
+  assert.equal(b.name, '拍摄-02');
+  assert.deepEqual(a.tags, ['新']);
+  assert.deepEqual(b.tags, ['单独', '新']);
+  assert.equal(b.rating, 4);
+  assert.equal(b.note, '全组');
+  assert.notEqual(c.note, '全组');
+  await mutate({ action: 'undo' });
+  const restored = (await read()).assets.find(item => item.id === ids[1]);
+  assert.equal(restored.name, 'b');
+  assert.deepEqual(restored.tags, ['单独', '旧']);
+});

@@ -638,3 +638,23 @@ test('LM Studio tag analysis handles cancellation, bad output, redirects and rec
   assert.deepEqual((await analyse())[0].tags, ['胶卷', '胶片卷']);
   assert.equal(requests.length, 6);
 });
+
+test('only chosen tag candidates are applied, validating each index and preserving the original analysis', async t => {
+  const { service, endpoint, params, writes } = await fixture(t, response => response.end(JSON.stringify(visionResponse())));
+  await service.saveSettings({ endpoint, model: 'vision-fixture', key: sampleKey });
+  await service.start(refs(1));
+  const { taskId } = (await waitUntil(() => finished(service))).tasks[0];
+  for (const tagIndices of [[], ['0'], [-1], [1, 1], [2], [1.2], true]) {
+    await assert.rejects(service.applySelected([{ taskId, fields:['tags'], tagIndices }]), /重新勾选/);
+  }
+  await assert.rejects(service.applySelected([{ taskId, fields:['title'], tagIndices:[0] }]), /重新勾选/);
+  assert.equal(writes.length, 0);
+  const applied = await service.applySelected([{ taskId, fields:['tags'], tagIndices:[1] }]);
+  assert.equal(applied.applied, 1);
+  assert.deepEqual(writes[0].patch.tags, ['斜射光']);
+  assert.deepEqual(applied.batch.tasks[0].acceptedTagIndices, [1]);
+  assert.deepEqual(applied.batch.tasks[0].suggestion.tags, ['木桌','斜射光']);
+  const restored = new AssetSuggestions(params);
+  await restored.initialize();
+  assert.deepEqual(restored.getBatch().tasks[0].acceptedTagIndices, [1]);
+});

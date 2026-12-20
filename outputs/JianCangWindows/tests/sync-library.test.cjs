@@ -36,11 +36,12 @@ async function workspace(t, version = 4) {
   return root;
 }
 
-async function publish(root, { deviceID = a, counter, number, clock, entityKind = 'asset', entityID = sha256, changes }) {
+async function publish(root, { deviceID = a, counter, number, clock, entityKind = 'asset', entityID = sha256, changes, postPosition }) {
   const operation = {
     id: id(number), libraryID, version: 1, deviceID, counter, clock: { ...clock, [deviceID]: counter }, entityKind, entityID, changes,
   };
   if (entityKind === 'asset') operation.asset = media;
+  if (postPosition) operation.postPosition = postPosition;
   const dir = path.join(root, 'changes', deviceID);
   await fs.mkdir(dir, { recursive: true });
   const filename = path.join(dir, `${counter}-${operation.id}.json`);
@@ -350,4 +351,17 @@ test('health check puts a verified mapped fallback first and excludes trash and 
   const unresolved = await readLibrary(root, { audit: { requested: true, results: new Map() } });
   assert.equal(unresolved.originals.has(sha256), false);
   assert.equal(unresolved.assets[0].originalHealth, 'mismatch');
+});
+
+test('Apple titled media keeps the birth ordinal after a rename and rejects cross-post and invalid hints', async t => {
+  for (const hint of [{ key: 'xhs/100000', index: 3 }, { key: 'xhs/200000', index: 1 },
+    { key: 'xhs/100000', index: 1.5 }, { key: 'xhs/100000', index: 37 }, undefined]) {
+    const root = await workspace(t);
+    await publish(root, { counter: 1, number: 20, postPosition: hint,
+      changes: assetFields({ name: string('日落-03'), sourceURL: string('https://www.xiaohongshu.com/explore/100000') }) });
+    await publish(root, { counter: 2, number: 21, changes: { name: string('重新命名-01') } });
+    const { assets } = await readLibrary(root);
+    assert.equal(assets[0].name, '重新命名-01');
+    assert.deepEqual(assets[0].postPosition, hint?.index === 3 ? hint : undefined);
+  }
 });

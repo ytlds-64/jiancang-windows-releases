@@ -111,7 +111,7 @@
     return { label, select };
   }
 
-  function createCuration({ glyph, bridge, refFor, openAISettings, getAllAssets, getCollections, canFile, thumbnailURL, libraryLabel, collectionFullPath,
+  function createCuration({ glyph, bridge, refFor, openAISettings, getTagManager, getAllAssets, getCollections, canFile, thumbnailURL, libraryLabel, collectionFullPath,
     applyCuration, undoCuration, canUndoCuration }, settingLabel) {
     const dialog = element('dialog', { id: 'curation-dialog', 'aria-labelledby': 'curation-title' });
     const header = element('header', { class: 'dialog-head' });
@@ -125,7 +125,9 @@
     const controls = element('div', { class: 'curation-controls' });
     const modes = element('div', { class: 'curation-modes', role: 'group', 'aria-label': '整理方式' });
     const filing = button('推荐集合', 'tool-button'), completion = button('补全标签', 'tool-button');
-    modes.append(filing, completion);
+    const manageTags = button('标签管理', 'tool-button');
+    manageTags.hidden = !getTagManager;
+    modes.append(filing, completion, manageTags);
     const library = element('select', { 'aria-label': '选择素材库', id: 'curation-library' });
     const origins = element('p');
     const filters = element('div', { class: 'curation-filters intake-field' });
@@ -144,8 +146,11 @@
     const all = element('input', { type: 'checkbox' });
     const selectPage = element('label');
     selectPage.append(all, '全选本页');
-    const popular = button('勾选首个建议标签', 'tool-button');
-    popular.title = '勾选本页已选素材的首个建议标签，保留手动选择';
+    const across = element('input', { type: 'checkbox' });
+    const selectMatches = element('label');
+    const selectText = element('span');
+    selectMatches.append(across, selectText);
+    selectMatches.title = selectPage.title = '勾选全部可用标签，集合保留手动选择或采用首选推荐。没有建议的素材会跳过。';
     const previous = button('', 'icon-button'), next = button('', 'icon-button');
     previous.setAttribute('aria-label', '上一页');
     previous.append(glyph('chevronLeft'));
@@ -159,9 +164,10 @@
     const addAll = new Option('全选筛选结果', 'select');
     const removeAll = new Option('取消选择筛选结果', 'remove');
     const keep = new Option('仅保留筛选内的选择', 'keep');
-    const tagAll = new Option('为筛选内已选项勾选首个标签', 'tags');
-    range.append(rangeLabel, addAll, removeAll, keep, tagAll);
-    bar.append(previewLabel, selectPage, popular, range, paging);
+    const tagAll = new Option('勾选筛选内已选素材的全部标签', 'tags');
+    const clearTags = new Option('取消筛选内已选素材的标签', 'clear-tags');
+    range.append(rangeLabel, addAll, removeAll, keep, tagAll, clearTags);
+    bar.append(previewLabel, selectPage, selectMatches, range, paging);
 
     const list = element('div', { class: 'curation-list', 'aria-label': '整理建议', role: 'list' });
     const footer = element('footer', { class: 'curation-footer' });
@@ -219,7 +225,8 @@
     let matchingIDs = new Set();
     const selected = new Map(), manual = new Map(), customTags = new Map(), features = new Map();
     const updateRows = [], folderNames = new Map(), targets = new Map(), lastBatch = new Map();
-    let tagsOnly = false, busy = false, page = 0;
+    let tagsOnly = false, managing = false, busy = false, page = 0;
+    let managerAssets;
     let rows = [], matches = [], visible = [], assets = [], folders = [], history = [], profileKey = '';
     let preview = null, previousPage = 0, previousScroll = 0, running = null;
     const historyKey = () => 'jiancang.curation.decisions.v1.' + library.value;
@@ -326,8 +333,7 @@
       preview = null;
       page = 0;
       search.value = folder.value = topics.value = review.value = '';
-      filing.setAttribute('aria-pressed', String(!tagsOnly));
-      completion.setAttribute('aria-pressed', String(tagsOnly));
+      updateTabs();
       assets = getAllAssets().filter(asset => asset.sourceLibraryId === library.value);
       folders = getCollections().filter(c => c.id.startsWith(library.value + ':'));
       for (const asset of assets) {
@@ -373,6 +379,8 @@
             source: customTags.get(row.asset.id)?.has(tag) ? '自填' : '已选' });
         }
       }
+      const currentIDs = new Set(rows.map(row => row.asset.id));
+      for (const id of selected.keys()) if (!currentIDs.has(id)) selected.delete(id);
       const options = [...folderNames].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'));
       folder.replaceChildren(new Option('全部集合', ''));
       for (const [id, name] of options) folder.add(new Option(name, id));
@@ -404,34 +412,39 @@
 
     const analysable = ({ asset }) => (asset.kind === 'image' || asset.extension === 'livp') && asset.available !== false;
     function updateSelection() {
-      const count = visible.filter(row => selected.has(row.asset.id)).length;
-      all.checked = count > 0 && count === visible.length;
-      all.indeterminate = count > 0 && !all.checked;
-      all.disabled = !visible.length;
+      const pageState = smart.selectionState(selected, visible, tagsOnly);
+      const result = smart.selectionState(selected, matches, tagsOnly);
+      for (const [box, state] of [[all, pageState], [across, result]]) {
+        box.checked = !!state.eligible && state.full === state.eligible;
+        box.indeterminate = !!state.picked && !box.checked;
+        box.disabled = !state.eligible;
+      }
+      selectText.textContent = '全选筛选结果 · ' + result.eligible + ' 项';
       analyse.disabled = !visible.some(analysable);
       showQueue();
       editRules.disabled = clear.disabled = forget.disabled = !library.value;
       useTheme.hidden = !topics.value || tagsOnly;
-      popular.disabled = !!preview || !visible.some(({ asset, suggestions }) => suggestions.length &&
-        selected.has(asset.id) && !selected.get(asset.id).has(suggestions[0].name));
-      const missing = rows.filter(({ asset, collection }) => selected.has(asset.id) &&
-        (tagsOnly || !collection) && !selected.get(asset.id).size).length;
-      const tagCount = [...selected.values()].reduce((sum, tags) => sum + tags.size, 0);
+      const tagCount = preview ? preview.reduce((sum, row) => sum + row.tags.length, 0) :
+        [...selected.values()].reduce((sum, tags) => sum + tags.size, 0);
       const limitExceeded = selected.size > batchLimit;
       const newCount = preview && new Set(preview.filter(r => r.collection?.create).map(r => r.collection.id)).size;
       total.textContent = preview ? '确认变更 · ' + preview.length + ' 项 · 新增 ' + tagCount + ' 个标签' +
         (newCount ? ' · 新建 ' + newCount + ' 个集合' : '') :
-        '已选 ' + selected.size + ' 项' + (limitExceeded ? ' · 每次最多 ' + batchLimit + ' 项' :
-          missing ? ' · 还有 ' + missing + ' 项待' + (tagsOnly ? '勾选标签' : '选择集合或标签') : '');
+        '已选 ' + selected.size + ' 项 · ' + tagCount + ' 个标签';
+      if (limitExceeded) total.textContent += ' · 本批 ' + batchLimit + ' 项，余下保留勾选';
+      if (!preview && matches.length > result.eligible) total.textContent += ' · ' + (matches.length - result.eligible) + ' 项暂无建议';
       let outside = 0;
       for (const id of selected.keys()) if (!matchingIDs.has(id)) outside++;
       if (outside) total.textContent += ' · 含筛选外 ' + outside + ' 项';
-      addAll.text = '全选筛选结果（' + matches.length + ' 项）';
-      addAll.disabled = !matches.length || matches.length === selected.size - outside;
-      removeAll.disabled = tagAll.disabled = selected.size === outside;
+      addAll.text = '全选筛选结果（' + result.eligible + ' 项）';
+      addAll.disabled = across.disabled || across.checked;
+      removeAll.disabled = !result.picked;
+      tagAll.disabled = result.full === result.picked;
+      clearTags.disabled = !matches.some(row => selected.get(row.asset.id)?.size);
       keep.disabled = !outside;
       range.disabled = !matches.length && !outside;
-      apply.disabled = !selected.size || !!missing || limitExceeded;
+      apply.disabled = !selected.size;
+      apply.textContent = preview ? '确认应用' : limitExceeded ? '预览前 ' + batchLimit + ' 项' : '预览变更';
       reset.hidden = !selected.size || !!preview;
       undo.hidden = !!preview || !library.value || !canUndoCuration?.(library.value);
     }
@@ -499,11 +512,11 @@
           item.collection = targets.get(select.value);
           manual.set(asset.id, item.collection);
           select.title = folderNames.get(select.value) || '仅添加标签';
-          if (!selected.has(asset.id)) selected.set(asset.id, new Set());
-          check.checked = true;
+          if (item.collection && !selected.has(asset.id)) selected.set(asset.id, new Set());
+          if (!item.collection && !selected.get(asset.id)?.size) selected.delete(asset.id);
           showReason();
-          if (folder.value || search.value) filterRows(true);
-          else updateSelection();
+          if (folder.value || search.value || review.value) filterRows(true);
+          else updatePageSelection();
         });
         detail.append(select);
       }
@@ -518,27 +531,34 @@
         tag.addEventListener('change', () => {
           const chosen = selected.get(asset.id) || new Set();
           if (tag.checked) chosen.add(name); else chosen.delete(name);
-          check.checked = !tagsOnly || chosen.size > 0;
-          if (check.checked) selected.set(asset.id, chosen); else selected.delete(asset.id);
-          updateSelection();
+          if ((!tagsOnly && item.collection) || chosen.size) selected.set(asset.id, chosen);
+          else selected.delete(asset.id);
+          updatePageSelection();
         });
         label.append(tag, element('span', {}, name), element('small', {}, count ? count + '/' + samples : source));
         choices.append(label);
       }
       const inputs = choices.querySelectorAll('input');
-      updateRows.push(() => {
+      const toggleTags = button('', 'tool-button curation-tag-toggle');
+      toggleTags.hidden = !suggestions.length;
+      const refreshChecks = () => {
         const chosen = selected.get(asset.id);
-        check.checked = !!chosen;
-        inputs.forEach((tag, i) => { tag.checked = !!chosen?.has(suggestions[i].name); });
-      });
-      check.addEventListener('change', () => {
-        if (check.checked) selected.set(asset.id, new Set());
-        else {
-          selected.delete(asset.id);
-          for (const tag of inputs) tag.checked = false;
-        }
-        updateSelection();
-      });
+        const state = smart.selectionState(selected, [item], tagsOnly);
+        check.checked = !!state.full;
+        check.indeterminate = !!chosen && !state.full;
+        check.disabled = !state.eligible;
+        check.title = check.disabled ? '暂无建议，可手动补充' : '勾选或取消此项全部建议';
+        toggleTags.textContent = state.full ? '取消标签' : '全选标签';
+        toggleTags.disabled = (asset.tags?.length || 0) >= 256;
+        inputs.forEach((tag, i) => {
+          tag.checked = !!chosen?.has(suggestions[i].name);
+          tag.disabled = !tag.checked && (asset.tags?.length || 0) + (chosen?.size || 0) >= 256;
+        });
+      };
+      updateRows.push(refreshChecks);
+      refreshChecks();
+      check.addEventListener('change', () => bulk([item], check.checked ? 'select' : 'remove'));
+      toggleTags.onclick = () => bulk([item], check.checked ? 'clear-tags' : 'select');
       const edit = element('div', { class: 'curation-edit' });
       const field = element('input', { type: 'text', maxlength: '128', placeholder: '自填标签',
         'aria-label': asset.name + ' 的自填标签' });
@@ -548,6 +568,10 @@
         if (!value) return;
         if (asset.tags?.some(tag => normalize(tag) === normalize(value))) {
           feedback.textContent = '已有该标签。';
+          return;
+        }
+        if ((asset.tags?.length || 0) + (selected.get(asset.id)?.size || 0) >= 256) {
+          feedback.textContent = '每项素材最多 256 个标签。';
           return;
         }
         const tag = suggestions.find(tag => normalize(tag.name) === normalize(value))?.name || value;
@@ -563,7 +587,7 @@
       field.onkeydown = event => {
         if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); add.click(); }
       };
-      edit.append(field, add);
+      edit.append(toggleTags, field, add);
       if (method.value !== 'rules' && (item.suggested || suggestions.length)) {
         const reject = button('不采纳', 'tool-button');
         reject.title = '记住这次拒绝，本库相似建议会降低排序';
@@ -770,7 +794,6 @@
     };
     method.onchange = () => {
       feedback.textContent = '';
-      popular.textContent = method.value === 'rules' ? '勾选首个常用标签' : '勾选首个建议标签';
       refresh();
     };
 
@@ -782,7 +805,7 @@
       previous.disabled = !page;
       next.disabled = page + 1 >= pages;
       previous.hidden = next.hidden = pages === 1;
-      controls.hidden = selectPage.hidden = popular.hidden = range.hidden = !!preview;
+      controls.hidden = selectPage.hidden = selectMatches.hidden = range.hidden = !!preview;
       previewLabel.hidden = !preview;
       previewLabel.textContent = preview ? '变更预览 · ' + library.selectedOptions[0].text : '';
       back.hidden = !preview;
@@ -815,8 +838,28 @@
           lastBatch.set(library.value, batch);
           saved = remember([...history, ...preview.map(row => decision(row, false, batch))]);
         }
-        refresh();
-        feedback.textContent = (revert ? '已撤销 ' : '已整理 ') + count + ' 项' + (saved ? '' : '，偏好保存失败');
+        if (!revert && selected.size > preview.length) {
+          // Keep the next preview anchored to the choices the user actually reviewed.
+          // The writer still verifies the snapshot and permissions for each batch.
+          const done = new Set(preview.map(row => row.asset.id));
+          for (const id of done) selected.delete(id);
+          const created = new Map(getCollections().filter(c => c.id.startsWith(library.value + ':') && !c.parentId &&
+            !targets.has(c.id)).map(c => [normalize(c.name), c]));
+          rows = rows.filter(row => !done.has(row.asset.id));
+          for (const row of rows) {
+            if (!row.collection?.create) continue;
+            const target = created.get(normalize(row.collection.name));
+            if (!target) continue;
+            row.collection = target;
+            targets.set(target.id, target);
+            folderNames.set(target.id, collectionFullPath(target));
+            manual.set(row.asset.id, target);
+          }
+          preview = null;
+          filterRows();
+        } else refresh();
+        feedback.textContent = (revert ? '已撤销 ' : '已整理 ') + count + ' 项' +
+          (selected.size ? '，剩余 ' + selected.size + ' 项可继续预览。' : '') + (saved ? '' : '，偏好保存失败');
       } catch (error) {
         feedback.textContent = error.message || '整理失败，请重试。';
         updateSelection();
@@ -825,11 +868,33 @@
       }
     }
 
+    function updateTabs() {
+      filing.setAttribute('aria-pressed', String(!managing && !tagsOnly));
+      completion.setAttribute('aria-pressed', String(!managing && tagsOnly));
+      manageTags.setAttribute('aria-pressed', String(managing));
+      dialog.classList.toggle('managing-tags', managing);
+    }
+    function showManager(preferred) {
+      if (!getTagManager || busy || preview) return;
+      const manager = getTagManager();
+      managerAssets = getAllAssets();
+      managing = true;
+      updateTabs();
+      if (!manager.panel.isConnected) dialog.append(manager.panel);
+      manager.panel.hidden = false;
+      manager.open(dialog, preferred);
+    }
+    manageTags.onclick = () => showManager(library.value);
     function changeMode(nextMode) {
-      if (nextMode === tagsOnly) return;
+      const reload = tagsOnly !== nextMode || managing && managerAssets !== getAllAssets();
+      if (managing) getTagManager().panel.hidden = true;
+      managing = false;
       tagsOnly = nextMode;
-      feedback.textContent = '';
-      refresh();
+      updateTabs();
+      if (reload) {
+        feedback.textContent = '';
+        refresh();
+      }
     }
     filing.addEventListener('click', () => changeMode(false));
     completion.addEventListener('click', () => changeMode(true));
@@ -838,8 +903,8 @@
     folder.addEventListener('change', filterRows);
     review.addEventListener('change', filterRows);
     function bulk(rows, action) {
-      const ok = smart.selectMatching(selected, rows, action, batchLimit);
-      feedback.textContent = ok ? '' : '每次最多整理 ' + batchLimit + ' 项，请缩小筛选范围或按页选择。';
+      const ok = smart.selectMatching(selected, rows, action, Infinity, tagsOnly);
+      feedback.textContent = '';
       updatePageSelection();
       return ok;
     }
@@ -855,7 +920,7 @@
       updateSelection();
     }
     all.addEventListener('change', () => bulk(visible, all.checked ? 'select' : 'remove'));
-    popular.addEventListener('click', () => bulk(visible, 'tags'));
+    across.addEventListener('change', () => bulk(matches, across.checked ? 'select' : 'remove'));
     reset.addEventListener('click', () => { selected.clear(); updatePageSelection(); });
     apply.addEventListener('click', () => {
       if (preview) return void commit(false);
@@ -863,7 +928,7 @@
       previousScroll = list.scrollTop;
       page = 0;
       feedback.textContent = '';
-      preview = rows.filter(row => selected.has(row.asset.id))
+      preview = rows.filter(row => selected.has(row.asset.id)).slice(0, batchLimit)
         .map(row => ({ ...row, tags: [...selected.get(row.asset.id)] }));
       render();
       back.focus();
@@ -879,6 +944,9 @@
     dialog.addEventListener('cancel', event => { if (busy) { event.preventDefault(); cancelAnalysis(); } });
     dialog.addEventListener('close', () => {
       if (dialog.open) return;
+      if (managing) getTagManager().panel.hidden = true;
+      managing = false;
+      managerAssets = null;
       rows = []; matches = []; matchingIDs.clear(); visible = []; preview = null;
       features.clear(); manual.clear(); customTags.clear(); targets.clear();
       assets = []; folders = []; history = []; profileKey = '';
@@ -888,7 +956,7 @@
       list.replaceChildren();
     });
 
-    return function openCuration() {
+    return function openCuration(tab) {
       if (dialog.open || !smart || !getCollections) return;
       const libraries = new Map();
       for (const asset of getAllAssets()) {
@@ -903,6 +971,7 @@
       feedback.textContent = '';
       refresh();
       dialog.showModal();
+      if (tab === 'tags') showManager();
     };
   }
 
@@ -1074,7 +1143,10 @@
     }
     dialog.append(header, body, actions);
     document.body.append(dialog);
-    trigger.addEventListener('click', () => void open());
+    let transferredQuery = '';
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.title = '按颜色、图片文字、画面特征或参考图查找';
+    trigger.addEventListener('click', () => void open(null, '', options.searchQuery?.() || ''));
     dismiss.addEventListener('click', () => dialog.close());
 
     function errors(message) {
@@ -1399,21 +1471,24 @@
       startPendingComparison();
     }
 
-    async function open(asset = null, sourceColor = '') {
+    async function open(asset = null, sourceColor = '', query = '') {
       const session = ++dialogSession;
+      transferredQuery = query;
       comparisonQueued = false;
       comparing = false;
       seed = asset;
       if (!dialog.open) dialog.showModal();
       errors('');
       copiedColor = '';
-      hex.value = (hexColor(sourceColor) || hexColor(filter.color)).toUpperCase();
-      selectColors(hex.value ? [] : filter.colors ?? [filter.color].filter(Boolean));
+      const colorQuery = query.startsWith('#') ? hexColor(query) : '';
+      const shade = query ? shades.find(([, name]) => query === name + '色') : null;
+      hex.value = (colorQuery || hexColor(sourceColor) || (!query && hexColor(filter.color)) || '').toUpperCase();
+      selectColors(shade ? [shade[0]] : hex.value || query ? [] : filter.colors ?? [filter.color].filter(Boolean));
       colorMatch.select.value = filter.colorMatch || 'primary';
       tolerance.select.value = filter.tolerance || 'standard';
-      ocrMode.select.value = filter.ocrMode || 'phrase';
-      ocr.value = filter.ocr;
-      for (const [key, control] of selectors) control.value = filter.facets?.[key] || '';
+      ocrMode.select.value = query ? 'phrase' : filter.ocrMode || 'phrase';
+      ocr.value = query ? colorQuery || shade ? '' : query.slice(0, 256) : filter.ocr;
+      for (const [key, control] of selectors) control.value = query ? '' : filter.facets?.[key] || '';
       showState();
       if (sourceColor) hex.focus();
       try {
@@ -1504,6 +1579,7 @@
           return;
         }
         dialog.close();
+        options.consumeQuery?.(transferredQuery);
         restore(selected);
         if (incomplete) notify(`已用 ${scoped.length - incomplete} 张图片的已有结果筛选，${incomplete} 张暂无${needsText ? '文字识别' : '分析'}结果。`);
       };

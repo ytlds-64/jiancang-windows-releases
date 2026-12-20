@@ -46,6 +46,16 @@
     const rememberLabel = element('label', 'tag-remember');
     rememberLabel.append(remember, ' 记住本次合并的别名，用于搜索和下次整理');
     const skipped = new Set();
+    const select = element('input');
+    select.type = 'checkbox';
+    const selectLabel = element('label', 'tag-cleanup-select-all');
+    selectLabel.append(select, '全选合并建议');
+    selectLabel.hidden = true;
+    select.onchange = () => {
+      skipped.clear();
+      if (!select.checked) for (const group of groups) skipped.add(group);
+      void preview();
+    };
     const exit = () => { if (!writing) dialog.close(); };
     const { header, close } = dialogHeader(dialog, 'tag-cleanup-title', '标签整理', exit);
     const settings = button('AI 设置', 'outline-button', async () => {
@@ -60,6 +70,7 @@
     const intro = element('section', 'tag-cleanup-intro');
     intro.append(scope, note);
     if (memoryTools) intro.append(rememberLabel);
+    intro.append(selectLabel);
     const list = element('div', 'tag-cleanup-list');
     const status = element('div', 'tag-cleanup-status');
     status.setAttribute('role', 'status');
@@ -77,7 +88,7 @@
       secondary.hidden = !alt;
       secondary.textContent = alt;
       secondary.onclick = other;
-      remember.disabled = rules.disabled = list.inert = settings.disabled = !label || writing;
+      select.disabled = remember.disabled = rules.disabled = list.inert = settings.disabled = !label || writing;
       close.disabled = writing;
     }
     function fail(error) {
@@ -90,6 +101,10 @@
     }
     function showGroups(editable) {
       const scroll = list.scrollTop;
+      selectLabel.hidden = !editable || !groups.length;
+      const chosen = groups.filter(group => !skipped.has(group)).length;
+      select.checked = !!chosen && chosen === groups.length;
+      select.indeterminate = !!chosen && !select.checked;
       list.replaceChildren();
       if (!groups.length) list.append(element('p', '', editable ? '没有发现需要合并的近义标签。' : '本地暂无匹配，可用 AI 识别更多近义词。'));
       const counts = new Map(review.tags.map(t => [t.name, t.count]));
@@ -124,11 +139,16 @@
           }));
           const skip = skipped.has(group);
           row.classList.toggle('is-skipped', skip);
-          row.append(button(skip ? '恢复' : '跳过', 'outline-button tag-cleanup-skip', () => {
-            if (skip) skipped.delete(group);
+          const check = element('input', 'tag-cleanup-skip');
+          check.type = 'checkbox';
+          check.checked = !skip;
+          check.setAttribute('aria-label', '合并 ' + group.tags.join('、'));
+          check.onchange = () => {
+            if (check.checked) skipped.delete(group);
             else skipped.add(group);
             void preview();
-          }));
+          };
+          row.prepend(check);
         }
         list.append(row);
       }
@@ -175,7 +195,7 @@
           } catch { warning = ' 部分别名未保存，请检查记忆与规则。'; }
         }
         plan = null;
-        settings.hidden = rules.hidden = rememberLabel.hidden = true;
+        selectLabel.hidden = settings.hidden = rules.hidden = rememberLabel.hidden = true;
         list.querySelectorAll('.tag-keep').forEach(label => label.replaceWith(label.firstChild));
         list.querySelectorAll('.tag-cleanup-skip, .tag-cleanup-exclude, .is-skipped').forEach(node => node.remove());
         const undo = async () => {
@@ -239,6 +259,7 @@
     async function scan() {
       plan = null;
       skipped.clear();
+      selectLabel.hidden = true;
       list.replaceChildren();
       scope.textContent = entry.name;
       note.textContent = '扫描整个素材库，跳过回收站。';

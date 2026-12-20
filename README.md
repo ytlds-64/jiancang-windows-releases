@@ -1,4 +1,4 @@
-# 见藏 Windows 0.50.0 源码
+# 见藏 Windows 0.51.0 源码
 
 此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Node.js 素材服务、Edge / Chrome 采集插件 1.4.8、构建与安装打包脚本和自动化测试。
 
@@ -6,6 +6,14 @@
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取 Node.js Windows x64 运行时、依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.51.0 搜索、智能整理和整组编辑
+
+- 在主搜索框点放大镜旁的下拉箭头或按 ↓，可带入关键词进入智能查找、按描述找图。回车默认在本机匹配，请求外部模型前仍需确认。
+- 标签管理并入智能整理。补全标签、推荐集合都能一次勾选筛选结果中的有效建议，保留手动选择，超过 500 项分批预览确认。
+- AI 整理建议支持按任务、页面、素材或字段切换选择，单个标签可单独取消。
+- 修改折叠组资料可选仅此素材或整组。整组修改按差量增删标签和集合，整组改名添加序号。
+- 同步时识别按帖子标题命名的素材顺序，保留同帖封面和补缺位置。
 
 ## 0.50.0 从采集、整理到跨端接续
 

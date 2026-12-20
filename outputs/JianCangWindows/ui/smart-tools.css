@@ -183,7 +183,16 @@
 .visual-job-label { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); }
 .visual-job-label:empty { display: none; }
 .visual-progress { height: 7px; width: 100%; accent-color: var(--accent); }
-#visual-filter-slot { display: inline-flex; gap: 2px; }
+.search-discovery { border-bottom: 1px solid var(--line); margin-bottom: 11px; padding-bottom: 10px; }
+#visual-filter-slot { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+#visual-filter-slot .visual-trigger {
+  min-height: 36px; justify-content: center; gap: 5px; padding: 6px; color: var(--active-ink);
+  background: var(--accent-tint); border: 1px solid transparent; border-radius: 8px;
+}
+#visual-filter-slot .visual-trigger:hover { border-color: var(--accent); }
+#visual-filter-slot svg { width: 16px; height: 16px; }
+.natural-search-consent p { overflow-wrap: anywhere; }
+.natural-search-consent strong { display: block; text-align: left; overflow-wrap: anywhere; }
 .natural-search-results {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
@@ -386,3 +395,15 @@
   color: var(--ink); background: var(--dialog-field); border: 1px solid var(--dialog-rule);
   min-width: 0; padding: 7px 10px; font: inherit; border-radius: 8px;
 }
+
+/* Keep all three workspaces under the same header and scope controls. */
+#curation-dialog.managing-tags > :is(.curation-bar, .curation-list, .curation-footer),
+#curation-dialog.managing-tags .curation-controls > :not(.curation-modes),
+#curation-dialog.managing-tags .dialog-head label { display: none; }
+#curation-dialog.managing-tags .dialog-head button { margin-left: auto; }
+#curation-dialog .curation-edit { flex-wrap: wrap; }
+#curation-dialog .curation-edit input { min-width: 72px; }
+#curation-dialog .curation-tag-toggle { color: var(--active-ink); }
+#curation-dialog .curation-modes { max-width: 100%; flex-wrap: wrap; }
+#curation-dialog .curation-row > input:indeterminate { accent-color: var(--accent); }
+#curation-dialog .curation-row:has(> input:indeterminate) { background: color-mix(in srgb, var(--accent) 4%, var(--paper)); }

@@ -360,8 +360,10 @@ async function applyCuration(rows) {
   return { count: result.count };
 }
 
-const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets,
+const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets, getTagManager: () => tags,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
+  searchQuery: () => searchInput.value.trim(),
+  consumeQuery(value) { if (value && value === searchInput.value.trim()) assetSearch.restore(''); },
   getCollections: () => browseCatalog?.collections || [], canFile: writableAsset,
   thumbnailURL: asset => assetURL('thumbnail', asset),
   libraryLabel: asset => libraryName(state.libraries.find(entry => entry.id === asset.sourceLibraryId)),
@@ -376,16 +378,28 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
 const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: visualReference,
   scope() {
     const selection = currentSelectionIds();
-    const current = visibleAssets.filter(asset => !asset.trashed && (asset.kind === 'image' || asset.extension === 'livp'));
+    // A sentence in the search box is a draft, not a prerequisite for visual matching.
+    const scope = browseCatalog ? browseAssets({ withoutSearch: true }) : [];
+    const current = scope.filter(asset => !asset.trashed && (asset.kind === 'image' || asset.extension === 'livp'));
     const selected = current.filter(asset => selection.has(asset.id));
-    const videos = visibleAssets.filter(asset => !asset.trashed && asset.kind === 'video');
-    return { current, videos, ...(selected.length > 0 && { selected }) };
+    const videos = scope.filter(asset => !asset.trashed && asset.kind === 'video');
+    return { current, videos, queryText: searchInput.value.trim(), ...(selected.length > 0 && { selected }) };
   },
   getAsset: naturalSearchAsset,
   getImage: asset => assetURL(asset.kind === 'video' ? 'thumbnail' : 'board-image', asset),
   openAsset(reference, dialog) {
     const asset = naturalSearchAsset(reference);
-    if (!asset || !canPreview(asset) || !visibleAssets.some(item => item.id === asset.id)) return false;
+    if (!asset || !canPreview(asset) || !browseCatalog) return false;
+    if (!visibleAssets.some(item => item.id === asset.id)) {
+      if (!browseAssets({ withoutSearch: true }).some(item => item.id === asset.id)) return false;
+      if (searchInput.value || visual.active) {
+        assetSearch.restore('');
+        visual.restore({}, false);
+        renderGallery({ animate: false });
+      }
+      if (photoStacks.action(asset.id, 'stack-reveal')) renderGallery({ animate: false });
+      if (!visibleAssets.some(item => item.id === asset.id)) return false;
+    }
     dialog.close();
     if (batchMode) selectAsset(asset.id);
     openViewer(asset, continuous.renderedCard(asset.id));
@@ -2019,6 +2033,14 @@ function labelImportDestination(row, libraryId, name, collection = '') {
 async function addAssetsToCollection(registrationId, item, ids) {
   try {
     const collectionId = item.id.slice(registrationId.length + 1);
+    if (ids.length === 1) {
+      const asset = assetById.get(collectionKey(registrationId, ids[0]));
+      if (asset && photoStacks.badges.get(asset.id) > 1) {
+        const targets = await stackEditTargets(asset, '集合');
+        if (!targets.length) return;
+        ids = targets.map(target => target.sourceAssetId);
+      }
+    }
     const result = await mutateLocal(registrationId, { action: 'edit', ids, addCollectionIds: [collectionId] });
     if (!result?.ok) throw new Error(result?.message || '无法加入集合。');
     showToast(result.message || (result.count ? `已将 ${result.count} 项素材加入「${item.name}」。` : `所选素材已在「${item.name}」。`));
@@ -2304,10 +2326,14 @@ async function showAssetMenu(asset, card, media, event) {
         if (action === 'purge-trash') purgeSelectedTrash([current]);
       } else {
         if (action === 'favorite-local') toggleFavoriteAsset(current);
-        if (action === 'add-collections-local') organizer.addToCollections(current, localCollections(current.sourceLibraryId));
+        if (action === 'add-collections-local') {
+          void stackEditTargets(current, '集合').then(targets => {
+            if (targets.length) organizer.addToCollections(current, localCollections(current.sourceLibraryId), targets);
+          });
+        }
         if (action === 'trash-local') organizer.trash(current.sourceLibraryId, [current]);
         const rating = /^rate-local-([0-5])$/.exec(action);
-        if (rating) void organizer.setRating(current, Number(rating[1]));
+        if (rating) void setAssetRating(current, Number(rating[1]));
       }
     }
   } catch { showToast('素材已变化，请刷新后重试。'); }
@@ -2737,13 +2763,13 @@ function visualScopeAssets() {
   return browseCatalog?.assets.filter(asset => !asset.trashed && insideView(asset, section, collectionId, directories)) || [];
 }
 
-function browseAssets() {
+function browseAssets({ withoutSearch = false } = {}) {
   const type = assetFilters.kind;
-  const matchesSearch = assetSearch.matcher();
+  const matchesSearch = !withoutSearch && assetSearch.matcher();
   const matchesSmart = smart.matcher();
-  const comparison = visual.comparison;
+  const comparison = !withoutSearch && visual.comparison;
   const candidates = browseCatalog.assets.filter(asset => {
-    if (!insideView(asset, section, collectionId, directories) || !visual.matches(asset)) return false;
+    if (!insideView(asset, section, collectionId, directories) || (!withoutSearch && !visual.matches(asset))) return false;
     if (matchesSmart && !matchesSmart(asset)) return false;
     if (comparison) return true;
     const kind = asset.extension === 'livp' ? 'image' : asset.kind;
@@ -2751,7 +2777,7 @@ function browseAssets() {
     if (!assetFilters.matches(asset)) return false;
     return true;
   });
-  pdfTextIndex.update(candidates, comparison ? null : assetSearch.pdfTerms());
+  if (!withoutSearch) pdfTextIndex.update(candidates, comparison ? null : assetSearch.pdfTerms());
   const matching = comparison || !matchesSearch ? candidates : candidates.filter(matchesSearch);
   const sort = sortSelect.value;
   if (comparison) return matching.sort((a, b) => comparison.ranks.get(a.id) - comparison.ranks.get(b.id));
@@ -3461,14 +3487,18 @@ function selectedLibraryGroups(assets) {
   return [...groups.values()];
 }
 
-function batchOrganize(mode, rating) {
+async function batchOrganize(mode, rating) {
   if (batchWorking || section === 'trash') return;
-  const selected = selectedBatchAssets();
+  let selected = selectedBatchAssets();
+  if (selected.length === 1 && photoStacks.badges.get(selected[0].id) > 1) {
+    selected = await stackEditTargets(selected[0], ({ rating: '评分', favorite: '收藏' })[mode] || '信息');
+    if (!selected.length) return;
+  }
   const local = selectedLocalAssets(selected);
   if (local.length) {
     if (mode === 'favorite') void organizer.toggleFavorite(local);
     else if (mode === 'rating') void organizer.setRatings(local, rating);
-    else batchLocal('editAssets');
+    else organizer.editAssets(local[0].sourceLibraryId, local, localCollections(local[0].sourceLibraryId));
     return;
   }
   const editable = mode === 'favorite' ? selectedWritableAssets(selected) : selectedMetadataAssets(selected);
@@ -3507,7 +3537,8 @@ function removableCollection(assets) {
   return folder;
 }
 
-function removeCollectionMembership(assets) {
+async function removeCollectionMembership(assets) {
+  if (assets.length === 1) assets = await stackEditTargets(assets[0], '集合');
   const folder = removableCollection(assets);
   if (folder) organizer.removeFromCollection(assets[0].sourceLibraryId, assets, folder);
 }
@@ -3549,8 +3580,71 @@ function completeFavorite(write, current, error) {
   refreshFavoriteControls(current ?? write.asset);
 }
 
-function toggleFavoriteAsset(asset) {
+// The badge identifies the visible, collapsed projection. Keep that selection
+// immutable until the user chooses, even if a sync refresh arrives meanwhile.
+async function stackEditTargets(asset, fields) {
+  const members = photoStacks.collapsedMembers(asset.id);
+  if (members.length < 2) return [asset];
+  if (document.querySelector('.stack-edit-scope[open]')) return [];
+  const registration = state.libraries.find(item => item.id === asset.sourceLibraryId);
+  const revision = inspectorCatalog(asset).revision;
+  const dialog = node('dialog', 'stack-edit-scope');
+  dialog.setAttribute('aria-labelledby', 'stack-scope-title');
+  dialog.setAttribute('aria-describedby', 'stack-scope-detail');
+  const title = node('h2', '', '将修改应用到哪里？');
+  title.id = 'stack-scope-title';
+  const detail = node('p', '', '「' + asset.name + '」所在的组有 ' + members.length + ' 份素材。本次修改' + fields + '。');
+  detail.id = 'stack-scope-detail';
+  const footer = node('footer');
+  const choice = (label, value, style) => makeButton(label, null, style, () => dialog.close(value));
+  const single = choice('仅此素材', 'one', 'primary-button');
+  single.autofocus = true;
+  footer.append(choice('取消', '', 'status-button'), choice('整组素材（' + members.length + '）', 'all', 'outline-button'), single);
+  dialog.append(title, detail);
+  if (fields.includes('名称')) dialog.append(node('p', '', '整组改名会按组内顺序添加编号。'));
+  dialog.append(footer);
+  document.body.append(dialog);
+  const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+  dialog.showModal();
+  await closed;
+  dialog.remove();
+  if (!dialog.returnValue) return [];
+  const targets = dialog.returnValue === 'all' ? members : [asset];
+  const active = state.libraries.find(item => item.id === asset.sourceLibraryId);
+  const latest = photoStacks.collapsedMembers(asset.id);
+  if (!active || active.libraryId !== registration?.libraryId || active.root !== registration?.root ||
+      inspectorCatalog(asset).revision !== revision ||
+      (targets.length > 1 && (latest.length !== members.length || latest.some((item, i) => item.id !== members[i].id))) ||
+      targets.some(item => item.sourceLibraryId !== asset.sourceLibraryId || inspectorEditGate(item))) {
+    showToast('素材组或素材库已变化，本次未写入，请重新确认。');
+    return [];
+  }
+  return targets;
+}
+
+async function saveStackMetadata(targets, patch) {
+  const [asset] = targets;
+  const command = { action: 'edit', ids: targets.map(item => item.sourceAssetId), ...patch };
+  if ('name' in patch) command.numberStack = true;
+  if (asset.sourceKind === 'eagle') command.expected = selectedLibraryGroups(targets)[0].expected;
+  const result = await mutateLocal(asset.sourceLibraryId, command);
+  if (result?.failed?.length) throw new Error('有 ' + result.failed.length + ' 份素材未写入 Eagle，请核对后重试。');
+  return result;
+}
+
+async function toggleFavoriteAsset(asset) {
   if (!writableAsset(asset) || asset.trashed) return;
+  if (photoStacks.badges.get(asset.id) > 1) {
+    const targets = await stackEditTargets(asset, asset.favorite ? '取消收藏' : '加入收藏');
+    if (!targets.length) return;
+    if (targets.length > 1) {
+      try {
+        const result = await saveStackMetadata(targets, { favorite: !asset.favorite });
+        if (!result?.ok) showToast(result?.message || '收藏保存失败，请重试。');
+      } catch (error) { showToast(error.message); }
+      return;
+    }
+  }
   let write = favoriteWrites.get(asset.id);
   if (!write) {
     const entry = state.libraries.find(item => item.id === asset.sourceLibraryId);
@@ -4562,17 +4656,22 @@ async function editEagleAsset(asset, changes, expected, onSaved) {
 }
 
 async function setAssetRating(asset, value, { field, onSaved } = {}) {
+  const targets = photoStacks.badges.get(asset.id) > 1 ? await stackEditTargets(asset, '评分') : [asset];
+  if (!targets.length) return;
   if (asset.sourceKind !== 'eagle') {
-    const result = await organizer.setRating(asset, value);
+    const result = await organizer.setRatings(targets, value);
     if (result?.ok && !(result.pending > 0)) onSaved?.();
     return;
   }
-  if (value === (asset.rating ?? 0) || inspectorWrites.has(asset.id)) return;
+  if ((targets.length === 1 && value === (asset.rating ?? 0)) || inspectorWrites.has(asset.id)) return;
   inspectorWrites.add(asset.id);
   const controls = [...(field?.querySelectorAll('button') ?? [])];
   controls.forEach(button => { button.disabled = true; });
   try {
-    const result = await editEagleAsset(asset, { rating: value }, { rating: asset.rating ?? 0 }, onSaved);
+    const result = targets.length === 1
+      ? await editEagleAsset(asset, { rating: value }, { rating: asset.rating ?? 0 }, onSaved)
+      : await saveStackMetadata(targets, { rating: value });
+    if (targets.length > 1 && result?.ok) onSaved?.();
     showToast(result?.ok ? '评分已写回 Eagle。' : result?.message || '无法更新 Eagle 评分。');
   } catch { showToast('无法更新 Eagle 评分。'); }
   finally {
@@ -4674,6 +4773,9 @@ function scheduleInspectorSave(editor, immediate = false) {
   clearTimeout(editor.timer);
   if (editor.submitted || editor.queued || editor.error ||
       !Object.keys(editor.fields).some(field => !editor.composing.has(field))) return;
+  // Avoid taking focus while the user is still writing a name or a note.
+  if (!immediate && photoStacks.badges.get(editor.asset.id) > 1 &&
+      Object.hasOwn(editor.fields, document.activeElement?.name)) return;
   if (immediate) void saveInspectorDraft(editor);
   else editor.timer = setTimeout(() => void saveInspectorDraft(editor), 500);
 }
@@ -4736,7 +4838,12 @@ async function saveInspectorDraft(editor) {
   for (const key of Object.keys(sent)) delete editor.fields[key];
   updateInspectorDraft(editor);
   try {
-    const result = eagle ? await editEagleAsset(asset, patch, expected)
+    const fields = { name: '名称', tags: '标签', note: '备注', sourceURL: '来源网址', collectionIds: '集合' };
+    const targets = photoStacks.badges.get(asset.id) > 1
+      ? await stackEditTargets(asset, Object.keys(sent).map(key => fields[key]).join('、')) : [asset];
+    if (!targets.length) return;
+    const result = targets.length > 1 ? await saveStackMetadata(targets, inspectorPatch(editor.base, sent, false))
+      : eagle ? await editEagleAsset(asset, patch, expected)
       : await mutateLocal(asset.sourceLibraryId, { action: 'edit', ids: [asset.sourceAssetId], ...patch });
     if (!result?.ok) throw new Error(result?.message || '资料保存失败，请重试。');
     if (result.pending > 0) {
@@ -6244,12 +6351,16 @@ document.addEventListener('keydown', event => {
       const asset = currentViewerAsset() || assetById.get(selectedId);
       if (writableAsset(asset)) {
         event.preventDefault();
-        organizer.renameAssets(asset.sourceLibraryId, [asset]);
+        void stackEditTargets(asset, '名称').then(targets => {
+          if (targets.length) organizer.renameAssets(asset.sourceLibraryId, targets);
+        });
         return;
       }
       if (asset && selectedMetadataAssets([asset]).length) {
         event.preventDefault();
-        organizer.renameAcrossLibraries(selectedLibraryGroups([asset]), [asset], 0);
+        void stackEditTargets(asset, '名称').then(targets => {
+          if (targets.length) organizer.renameAcrossLibraries(selectedLibraryGroups(targets), targets, 0);
+        });
         return;
       }
     }
@@ -6564,7 +6675,7 @@ byId('picking-shortlists-button').addEventListener('click', () => {
   const ids = selection.size ? selection : selectionStash;
   pickingShortlists.open([...ids].map(id => assetById.get(id)).filter(Boolean));
 });
-byId('tag-manager-button').addEventListener('click', () => tags.open());
+byId('tag-manager-button').addEventListener('click', () => visual.openCuration('tags'));
 byId('curation-button').addEventListener('click', () => visual.openCuration());
 byId('duplicate-review-button').addEventListener('click', () => duplicates.open());
 byId('folder-inbox-button').addEventListener('click', () => inboxTools.open());
@@ -6762,8 +6873,9 @@ window.jiancangAppearance.bind({
 });
 byId('advanced-filter-slot').append(assetFilters.element);
 visual.element.prepend(glyph('search'));
-byId('visual-filter-slot').append(visual.element);
-byId('visual-filter-slot').append(naturalSearch);
+naturalSearch.prepend(glyph('sparkle'));
+byId('visual-filter-slot').append(visual.element, naturalSearch);
+byId('visual-filter-slot').addEventListener('click', () => assetSearch.close(), { capture: true });
 document.querySelector('.gallery-options').append(visual.chips);
 const a2 = createA2Workspace();
 desktopWorkspace = window.createDesktopWorkspace();

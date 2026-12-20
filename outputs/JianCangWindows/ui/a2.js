@@ -84,7 +84,6 @@ function createA2Workspace() {
     control.addEventListener('click', () => viewMenu.hidePopover());
   }
   viewMenu.append(history);
-  byId('search-input').placeholder = '搜索名称、标签或备注';
   const insertButton = byId('local-import-button');
   insertButton.replaceChildren(glyph('plus'), node('span', '', '导入'));
   const tools = byId('a2-viewer-actions');

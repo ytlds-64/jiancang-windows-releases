@@ -115,6 +115,8 @@
       if (!post.startsWith('xhs/') && !post.startsWith('dy/')) return;
       const numbers = new Set();
       for (const item of members) {
+        // Standalone video in a mixed Xiaohongshu album has no photo slot.
+        if (post.startsWith('xhs/') && item.kind === 'video') continue;
         const ordinal = item.postPosition?.key === post ? item.postPosition.index : position(item.name, post);
         if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > 200) return;
         numbers.add(ordinal);
@@ -130,6 +132,14 @@
       const info = sequence(id);
       return { ...state, cover: badges.has(id), gaps: info?.gaps || [],
         restore: !!info?.first && info.first !== id && !badges.has(info.first) };
+    }
+    // Read only the group represented by this visible cover in the current view.
+    // Never expand the stack or include members filtered out of the projection.
+    function collapsedMembers(id) {
+      if (!enabled || !(badges.get(id) > 1)) return [];
+      const key = keys.get(id);
+      if (!key || expanded.has(key)) return [];
+      return inPostOrder(groups.get(key), JSON.parse(key)[1]).slice();
     }
     function selectGroup(id) {
       const key = keys.get(id);
@@ -167,7 +177,7 @@
       save();
       return true;
     }
-    return { project, selectGroup, badges, memberCovers, status, menuStatus, action, group, get enabled() { return enabled; },
+    return { project, selectGroup, collapsedMembers, badges, memberCovers, status, menuStatus, action, group, get enabled() { return enabled; },
       setEnabled(value) { enabled = value; expanded.clear(); save(); } };
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = { create, postKey, position, inPostOrder };

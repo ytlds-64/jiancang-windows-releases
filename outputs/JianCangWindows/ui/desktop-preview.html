@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>见藏 · 独立预览</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./a2.css">
+  <link rel="stylesheet" href="./pdf-preview.css">
+  <link rel="stylesheet" href="./text-preview.css">
+  <link rel="stylesheet" href="./desktop-workspace.css">
+  <script src="./pdf-preview.js" defer></script>
+  <script src="./text-preview.js" defer></script>
+  <script src="./desktop-preview.js" defer></script>
+</head>
+<body class="desktop-preview">
+  <main id="stage" aria-label="素材预览"></main>
+  <nav aria-label="切换素材">
+    <button id="prev" title="上一份（←）" aria-label="上一份">←</button>
+    <button id="next" title="下一份（→）" aria-label="下一份">→</button>
+    <span id="name" aria-live="polite"></span>
+    <button id="screen" title="移至下一台显示器（M）">切换屏幕</button>
+  </nav>
+  <output id="message" role="status" hidden></output>
+</body>
+</html>

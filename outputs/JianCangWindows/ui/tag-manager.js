@@ -57,13 +57,13 @@
 
   window.createJianCangTagManager = function createJianCangTagManager({ getLibraries, getAssets,
     getCurrentLibraryId, mutate, onFilter, notify, bridge, writeTags, openAISettings }) {
-    const dialog = element('dialog', 'tag-manager-dialog');
-    const { header } = dialogHeader(dialog, 'tag-manager-title', '标签管理', () => dialog.close());
+    const panel = element('section', 'curation-tag-manager');
+    panel.setAttribute('aria-label', '标签管理');
+    let dialog;
     const cleanup = button('标签整理', 'outline-button tag-cleanup-open', () => {
       const entry = getLibraries().find(item => item.id === libraryId);
       if (entry?.writable) window.openTagCleanup({ entry, bridge, writeTags, openAISettings, element, button, dialogHeader });
     });
-    header.insertBefore(cleanup, header.lastChild);
     const controls = element('section', 'tag-manager-controls');
     const libraryLabel = element('label', 'tag-manager-field', '素材库');
     const library = element('select');
@@ -73,7 +73,7 @@
     search.type = 'search';
     search.placeholder = '搜索标签名称';
     searchLabel.append(search);
-    controls.append(libraryLabel, searchLabel);
+    controls.append(libraryLabel, searchLabel, cleanup);
 
     const scroll = element('div', 'tag-manager-scroll');
     const table = element('table', 'tag-manager-table');
@@ -96,7 +96,7 @@
     scroll.append(table, empty, more);
     const summary = element('footer', 'tag-manager-summary');
     summary.setAttribute('role', 'status');
-    dialog.append(header, controls, scroll, summary);
+    panel.append(controls, scroll, summary);
 
     let libraryId = null;
     let limit = pageSize;
@@ -134,7 +134,7 @@
     }
 
     function render() {
-      if (!dialog.open) return;
+      if (!dialog?.open || panel.hidden) return;
       const libraries = getLibraries();
       if (!libraries.some(entry => entry.id === libraryId)) libraryId = libraries[0]?.id ?? null;
       const entry = libraries.find(item => item.id === libraryId);
@@ -296,18 +296,14 @@
       scroll.scrollTop = 0;
       render();
     });
-    dialog.addEventListener('keydown', event => event.stopPropagation());
-    document.body.append(dialog);
-
     return {
-      open() {
-        if (!dialog.open) {
-          libraryId = getCurrentLibraryId();
-          search.value = '';
-          limit = pageSize;
-          dialog.showModal();
-          scroll.scrollTop = 0;
-        }
+      panel,
+      open(parent, preferredLibrary) {
+        dialog = parent;
+        libraryId = preferredLibrary || getCurrentLibraryId();
+        search.value = '';
+        limit = pageSize;
+        scroll.scrollTop = 0;
         render();
         if (!search.disabled) search.focus();
       },

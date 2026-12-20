@@ -461,7 +461,7 @@ async function mergeDuplicates(root, manifest, command, changes) {
 function applyAssets(manifest, command, changes) {
   const records = requestedAssets(manifest, command.ids);
   const renaming = command.action === 'edit' && 'name' in command;
-  if (renaming && records.length !== 1) throw new Error('请单独选中一项素材后修改名称。');
+  if (renaming && records.length !== 1 && command.numberStack !== true) throw new Error('请单独选中一项素材后修改名称。');
   const patch = {};
   const now = command.action === 'trash' ? new Date().toISOString() : undefined;
   if (command.action !== 'edit') patch.trashed = command.action === 'trash';
@@ -482,16 +482,21 @@ function applyAssets(manifest, command, changes) {
   const removeCollections = new Set(command.action === 'edit' && 'removeCollectionIds' in command
     ? validCollections(manifest, command.removeCollectionIds)
     : []);
+  // Plan against all final collection memberships together, in capture order.
+  // A rename and any simultaneous metadata edits share one commit and undo.
+  const plannedNames = new Map();
+  if (renaming) {
+    const entries = records.map(asset => asset.id).map(id => ({ id, name: command.name }));
+    const plan = renameAssets(manifest, { action: 'planRename', entries, numberStack: command.numberStack === true },
+      changes, asset => (patch.collectionIds ?? asset.collectionIds).filter(id => !removeCollections.has(id)).concat(addCollections));
+    for (const item of plan.entries) plannedNames.set(item.id, item.name);
+  }
   for (const asset of records) {
     const next = withTrashDate({ ...asset, ...patch }, asset, now);
     if (addTags.length || removeTags.size) next.tags = normalizedTags([...next.tags.filter(tag => !removeTags.has(key(tag))), ...addTags]);
     if (removeCollections.size) next.collectionIds = next.collectionIds.filter(id => !removeCollections.has(id));
     if (addCollections.length) next.collectionIds = [...new Set([...next.collectionIds, ...addCollections])];
-    if (renaming) {
-      const plan = renameAssets(manifest, { action: 'planRename', entries: [{ id: asset.id, name: command.name }] },
-        changes, next.collectionIds);
-      next.name = plan.entries[0].name;
-    }
+    if (renaming) next.name = plannedNames.get(asset.id);
     if (JSON.stringify(asset) === JSON.stringify(next)) continue;
     changes.assets.push([asset.id, asset]);
     manifest.assets[asset.id] = next;
@@ -521,11 +526,12 @@ function renameAssets(manifest, command, changes, targetCollections) {
       for (const location of locations(asset)) occupied.add(filenameKey(location, asset.extension, asset.name));
     }
   }
-  const entries = records.map(asset => {
-    const base = canonicalAssetName(proposals.get(asset.id), asset.extension);
+  const entries = records.map((asset, index) => {
+    let base = canonicalAssetName(proposals.get(asset.id), asset.extension);
+    if (command.numberStack && records.length > 1) base = Array.from(base).slice(0, 156).join('').trimEnd() + '-' + String(index + 1).padStart(2, '0');
     let name = base;
     let duplicate = 2;
-    const scopes = locations(targetCollections ? { collectionIds: targetCollections } : asset);
+    const scopes = locations(targetCollections ? { collectionIds: targetCollections(asset) } : asset);
     while (scopes.some(location => occupied.has(filenameKey(location, asset.extension, name)))) {
       name = `${Array.from(base).slice(0, 165).join('').trimEnd()}（${duplicate++}）`;
     }

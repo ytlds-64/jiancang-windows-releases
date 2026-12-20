@@ -78,3 +78,32 @@ test('a collapsed post can restore its first photo and only reports known, bound
     assert.deepEqual(stacks.menuStatus('test1').gaps, []);
   }
 });
+
+test('a mixed video does not hide missing photo slots on a titled capture', () => {
+  const stacks = setup().fresh();
+  const media = [3, 1].map(index => ({ ...row(0), id: String(index), name: '手动改名',
+    postPosition: { key: 'xhs/100000', index } }));
+  const movie = { ...row(0), id: 'video', name: '海边-视频', kind: 'video' };
+  assert.equal(stacks.project([movie, ...media])[0].id, '1');
+  assert.deepEqual(stacks.menuStatus('1').gaps, [2]);
+  assert.deepEqual(stacks.selectGroup('1'), ['1', '3', 'video']);
+});
+
+test('metadata scope follows the projected collapsed cover and never changes expansion', () => {
+  const stacks = setup().fresh();
+  const a = row(0), b = row(1), c = { ...a, id: 'outside', sourceLibraryId: 'B' };
+  const [cover] = stacks.project([a, b, c]);
+  const selection = stacks.collapsedMembers(cover.id);
+  assert.deepEqual(new Set(selection), new Set([a, b]));
+  selection.pop();
+  assert.equal(stacks.collapsedMembers(cover.id).length, 2);
+  assert.deepEqual(stacks.collapsedMembers(b.id), []);
+  assert.equal(stacks.badges.get(cover.id), 2);
+  stacks.action(cover.id, 'stack-toggle');
+  assert.deepEqual(stacks.collapsedMembers(cover.id), []);
+  stacks.project([a, b, c]);
+  assert.deepEqual(stacks.collapsedMembers(cover.id), []);
+  stacks.action(cover.id, 'stack-toggle');
+  stacks.project([a, c]);
+  assert.deepEqual(stacks.collapsedMembers(cover.id), []);
+});

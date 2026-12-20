@@ -205,8 +205,14 @@ function decodeOperation(raw, libraryId, format, device, filename) {
   } else if (raw.asset != null) {
     throw invalidOperation();
   }
+  // Titled Apple captures carry their original slot outside the editable name.
+  // It is only a hint on the birth event; the source URL establishes identity.
+  const hint = raw.postPosition;
+  const key = asset && decoded.get('life') === true && isObject(hint) && postKey(decoded.get('sourceURL'));
+  const postPosition = key && (key.startsWith('dy/') || key.startsWith('xhs/')) && hint.key === key &&
+    Number.isInteger(hint.index) && hint.index >= 1 && hint.index <= 36 ? { key, index: hint.index } : undefined;
   return {
-    id: raw.id, device, counter: raw.counter, clock: new Map(clockEntries),
+    id: raw.id, device, counter: raw.counter, clock: new Map(clockEntries), postPosition,
     kind: raw.entityKind, entity: raw.entityID, changes: decoded, asset,
     deviceMetadata: syncDeviceMetadata(raw.device), remaining: 0, next: [],
   };
@@ -473,7 +479,7 @@ function projectAssets(entities, collections, format) {
     let postPosition;
     if (key) for (const birth of state.births) {
       if (postKey(birth.changes.get('sourceURL')) !== key) continue;
-      const index = position(birth.changes.get('name'), key);
+      const index = birth.postPosition?.index ?? position(birth.changes.get('name'), key);
       if (index && (!postPosition || index < postPosition.index)) postPosition = { key, index };
     }
     assets.push({

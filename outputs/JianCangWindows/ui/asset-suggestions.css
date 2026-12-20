@@ -121,3 +121,7 @@
   .ai-task-heading > .ai-thumb { position: static; width: 62px; }
   .ai-review-field { grid-template-columns: minmax(78px, max-content) minmax(0, 1fr); }
 }
+.ai-select-task { flex: none; color: var(--active-ink); }
+.ai-tags label.ai-tag { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; cursor: pointer; }
+.ai-tags label.ai-tag:has(:checked) { background: var(--accent-tint); color: var(--active-ink); }
+.ai-tags .ai-tag > input { flex: none; margin: 0; accent-color: var(--accent); }

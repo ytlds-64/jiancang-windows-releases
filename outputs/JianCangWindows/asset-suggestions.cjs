@@ -185,6 +185,9 @@ function restoreTask(task, stopped) {
   const ready = { ...result, revision, original: { name: original.name, tags: original.tags, note: original.note },
     titleNeedsSuggestion: task.titleNeedsSuggestion === true || titleNeedsRepair(original.name), applied, pending: task.pending === true,
     suggestion: normalizeSuggestion(suggestion), applyError: typeof task.applyError === 'string' ? task.applyError : '' };
+  if (ready.applied.includes('tags') && Array.isArray(task.acceptedTagIndices) &&
+      task.acceptedTagIndices.length && task.acceptedTagIndices.every(i => Number.isInteger(i) &&
+      i >= 0 && i < ready.suggestion.tags.length)) ready.acceptedTagIndices = task.acceptedTagIndices;
   if (typeof task.imageDigest === 'string' && assetID.test(task.imageDigest)) ready.imageDigest = task.imageDigest;
   ready.applyFailures = remainingFields(ready).filter(key => Array.isArray(task.applyFailures) ?
     task.applyFailures.includes(key) : !!ready.applyError);
@@ -213,17 +216,18 @@ function indexBatch(batch) {
 }
 
 function checkpointTask({ reference, taskId, state, name, revision, original, titleNeedsSuggestion, suggestion,
-  applied, pending, error, applyError, applyFailures, imageDigest }) {
+  applied, pending, error, applyError, applyFailures, imageDigest, acceptedTagIndices }) {
   return { reference, taskId, state, name, revision, original, titleNeedsSuggestion, suggestion,
-    applied, pending, error, applyError, applyFailures, imageDigest };
+    applied, pending, error, applyError, applyFailures, imageDigest, acceptedTagIndices };
 }
 
 function reviewOriginal(original, titleNeedsSuggestion, suggestion, compact) {
   if (!original) return original;
   if (!compact) return { ...structuredClone(original), titleNeedsSuggestion };
-  const proposed = new Set(suggestion?.tags?.map(tag => tag.toLowerCase()));
+  const canonical = tag => tag.normalize('NFKC').trim().toLowerCase();
+  const proposed = new Set(suggestion?.tags?.map(canonical));
   return { name: original.name, titleNeedsSuggestion,
-    tags: original.tags.filter(tag => proposed.has(tag.toLowerCase())),
+    tags: original.tags.filter(tag => proposed.has(canonical(tag))),
     hasTags: original.tags.some(tag => tag.trim()), hasNote: Boolean(original.note.trim()),
     noteAvailable: Boolean(original.note) };
 }
@@ -776,11 +780,12 @@ class AssetSuggestions {
       checkpointFailed: Boolean(batch.checkpointFailed),
       ...(limit && batch.tasks.length > limit ? { totalTasks: batch.tasks.length } : {}),
       tasks: (limit ? batch.tasks.slice(offset, offset + limit) : batch.tasks).map(({ reference, taskId, state, name, writable,
-        writeBlock, original, titleNeedsSuggestion, suggestion, applied, pending, error, applyError }) => {
+        writeBlock, original, titleNeedsSuggestion, suggestion, applied, pending, error, applyError, acceptedTagIndices }) => {
         const running = this.#work.has(taskId);
         return { ...reference, taskId, state: running ? 'running' : state, name, writable, writeBlock,
           original: reviewOriginal(original, titleNeedsSuggestion, suggestion, this.compactOriginals),
-          suggestion: running ? null : structuredClone(suggestion), applied: [...applied], pending, error: running ? '' : error, applyError };
+          suggestion: running ? null : structuredClone(suggestion), applied: [...applied],
+          ...(acceptedTagIndices && { acceptedTagIndices: [...acceptedTagIndices] }), pending, error: running ? '' : error, applyError };
       }) };
   }
 
@@ -1124,7 +1129,18 @@ class AssetSuggestions {
       }
       seen.add(task.taskId);
       const keys = [...new Set(row.fields)];
-      return { task, keys, fillMissing, patch: Object.fromEntries(keys.map(key => [key, structuredClone(task.suggestion[key])])) };
+      const patch = Object.fromEntries(keys.map(key => [key, structuredClone(task.suggestion[key])]));
+      // The UI only chooses positions. Never accept user-supplied model text here.
+      const { tagIndices } = row;
+      if (tagIndices !== undefined) {
+        if (!keys.includes('tags') || !Array.isArray(tagIndices) || !tagIndices.length ||
+            tagIndices.length > patch.tags.length || new Set(tagIndices).size !== tagIndices.length ||
+            tagIndices.some(i => !Number.isInteger(i) || i < 0 || i >= patch.tags.length)) {
+          throw new Error('标签建议已变化，请重新勾选。');
+        }
+        patch.tags = tagIndices.map(i => patch.tags[i]);
+      }
+      return { task, keys, fillMissing, patch, tagIndices };
     });
     this.#applying = true;
     this.#notify();
@@ -1133,7 +1149,7 @@ class AssetSuggestions {
       selection.every(row => row.operation === operation) ? operation : randomUUID()}`;
     let applied = 0;
     try {
-      for (const { task, keys, patch, fillMissing } of plans) {
+      for (const { task, keys, patch, fillMissing, tagIndices } of plans) {
         const failures = new Set(task.applyFailures);
         try {
           const access = await this.#accessForSuggestion(task);
@@ -1160,6 +1176,7 @@ class AssetSuggestions {
           const result = await this.apply({ ...task.reference, revision: task.revision, expected, undoGroup, fillMissing }, patch);
           if (!result?.ok) throw new Error(result?.message || '应用建议失败，请重试。');
           task.applied.push(...keys);
+          if (tagIndices) task.acceptedTagIndices = [...tagIndices];
           task.pending ||= !!result.pending;
           for (const key of keys) failures.delete(key);
           if (!failures.size) task.applyError = '';

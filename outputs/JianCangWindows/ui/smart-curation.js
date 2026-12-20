@@ -445,20 +445,56 @@
     };
   }
 
-  function selectMatching(selected, matches, action, limit) {
-    const ids = new Set(matches.map(row => row.asset.id));
-    if (action === 'select') {
-      let size = selected.size;
-      for (const id of ids) if (!selected.has(id) && ++size > limit) return false;
-      for (const id of ids) if (!selected.has(id)) selected.set(id, new Set());
-    } else if (action === 'remove') {
-      for (const id of ids) selected.delete(id);
-    } else if (action === 'keep') {
+  // A collection is an exclusive destination, while suggested tags are additive.
+  // In the completion tab the collection identifies the sample set, not a change.
+  function selectable(row, tagsOnly) {
+    return !!(!tagsOnly && row.collection || row.suggestions.length && (row.asset.tags?.length || 0) < 256);
+  }
+
+  function selectionState(selected, rows, tagsOnly) {
+    let eligible = 0, full = 0, picked = 0;
+    for (const row of rows) {
+      if (!selectable(row, tagsOnly)) continue;
+      eligible++;
+      const tags = selected.get(row.asset.id);
+      if (!tags) continue;
+      picked++;
+      if (tags.size + (row.asset.tags?.length || 0) >= 256 || row.suggestions.every(t => tags.has(t.name))) full++;
+    }
+    return { eligible, picked, full };
+  }
+
+  function selectMatching(selected, matches, action, limit = Infinity, tagsOnly = false) {
+    if (action === 'keep') {
+      const ids = new Set(matches.map(row => row.asset.id));
       for (const id of selected.keys()) if (!ids.has(id)) selected.delete(id);
-    } else if (action === 'tags') {
-      for (const { asset, suggestions } of matches) {
-        if (suggestions.length) selected.get(asset.id)?.add(suggestions[0].name);
-      }
+      return true;
+    }
+    const edits = new Map();
+    for (const row of matches) {
+      const { asset, suggestions } = row;
+      const id = asset.id;
+      if (action === 'remove') { edits.set(id, null); continue; }
+      if (!selectable(row, tagsOnly)) continue;
+      const prior = selected.get(id);
+      if (action !== 'select' && !prior) continue;
+      const tags = new Set(prior);
+      if (action === 'clear-tags') tags.clear();
+      else if (action === 'select' || action === 'tags') {
+        const capacity = 256 - (asset.tags?.length || 0);
+        for (const tag of suggestions) {
+          if (tags.size >= capacity) break;
+          tags.add(tag.name);
+        }
+      } else continue;
+      edits.set(id, tags.size || !tagsOnly && row.collection ? tags : null);
+    }
+    let size = selected.size;
+    for (const [id, tags] of edits) size += Number(!!tags) - Number(selected.has(id));
+    if (size > limit && size > selected.size) return false;
+    for (const [id, tags] of edits) {
+      if (tags) selected.set(id, tags);
+      else selected.delete(id);
     }
     return true;
   }
@@ -578,7 +614,7 @@
     return false;
   }
 
-  const api = { facets, reviewGroup, reviewQuery, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
+  const api = { facets, reviewGroup, reviewQuery, selectable, selectionState, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.jianCangCuration = api;
 })();

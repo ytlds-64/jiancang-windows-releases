@@ -175,3 +175,9 @@ dialog.local-import-dialog > .dialog-head, dialog.cloud-originals-dialog > .dial
   #local-import-actions { grid-template-columns: 1fr; }
   #local-import-actions button { justify-content: flex-start; padding-inline: 14px; }
 }
+
+.stack-edit-scope { width: min(440px, 92vw); padding: var(--dialog-pad); background: var(--paper); color: var(--ink); }
+.stack-edit-scope h2 { margin: 0 0 10px; font-size: 18px; }
+.stack-edit-scope p { margin: 4px 0; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; max-height: 32vh; overflow: auto; }
+.stack-edit-scope footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.stack-edit-scope .status-button { margin-right: auto; }

@@ -25,6 +25,7 @@
   window.createJianCangNaturalImageSearch = ({ bridge, scope, refFor, getAsset, getImage, openAsset, openSettings }) => {
     const trigger = button('按描述找图', 'tool-button visual-trigger');
     trigger.id = 'natural-search-button';
+    trigger.setAttribute('aria-haspopup', 'dialog');
     trigger.title = '用自然语言描述图片内容';
     const dialog = node('dialog', 'local-intake-dialog visual-tools-dialog natural-search-dialog');
     dialog.id = 'natural-image-search';
@@ -65,7 +66,18 @@
     local.id = 'natural-local-search';
     local.title = '仅通过名称、标签、备注和当前模型已有的智能整理缓存匹配，不上传图片。';
     const apply = button('AI 找图', 'primary-button');
-    apply.type = 'submit';
+    // Enter runs local matching. Remote inference always has a separate disclosure.
+    const consent = node('dialog', 'curation-confirm natural-search-consent');
+    const consentTitle = node('h2', '', '发送描述进行 AI 找图？');
+    consentTitle.id = 'natural-consent-title';
+    consent.setAttribute('aria-labelledby', consentTitle.id);
+    const consentDetails = node('p');
+    const cancel = button('取消');
+    const confirm = button('确认发送', 'primary-button');
+    consent.append(consentTitle, consentDetails, cancel, confirm);
+    document.body.append(consent);
+    cancel.onclick = () => consent.close('cancel');
+    confirm.onclick = () => consent.close('send');
     actions.append(setup, stop, local, apply);
     const more = button('再显示 60 项');
     let pageSize = 60;
@@ -80,6 +92,7 @@
     let starting = false;
     let stopping = false;
     let opening = 0;
+    let context = 0;
     let job = null;
     let error = '';
     let displayed = new Map();
@@ -189,10 +202,12 @@
     }
 
     trigger.addEventListener('click', () => {
-      const { current, selected, videos } = scope();
+      const { current, selected, videos, queryText } = scope();
+      const session = ++context;
+      if (!active(job) && !starting && queryText) query.value = queryText.slice(0, query.maxLength);
       scopes = new Map();
       range.replaceChildren();
-      for (const [key, label, assets] of [['current', '当前图库结果', current], ['selected', '所选图片', selected]]) {
+      for (const [key, label, assets] of [['current', '当前范围（不含搜索词和画面筛选）', current], ['selected', '所选图片', selected]]) {
         if (!assets) continue;
         if (assets.length > maximumImages) {
           range.add(new Option(label + ' · 全部 ' + assets.length + ' 张（本机）', key + ':all'));
@@ -215,8 +230,10 @@
       error = '';
       void refreshProfile();
       dialog.showModal();
+      if (!query.disabled) query.focus();
       void bridge.naturalSearchStatus().then(snapshot => {
-        if (starting || job?.local && !active(snapshot) || snapshot?.ok === false) return;
+        if (session !== context || !dialog.open || starting || job?.local && !active(snapshot) || snapshot?.ok === false) return;
+        if (!active(snapshot) && queryText && snapshot?.query !== query.value) { setJob(null); return; }
         if (snapshot && !query.value) query.value = snapshot.query;
         setJob(snapshot);
       }).catch(() => {});
@@ -289,6 +306,8 @@
       }
     });
     dialog.addEventListener('close', () => {
+      ++context;
+      if (consent.open) consent.close('cancel');
       if (localRun) { localRun = null; starting = false; }
       if (job?.local) { job = null; displayed.clear(); results.replaceChildren(); }
     });
@@ -307,15 +326,30 @@
       catch (caught) { error = caught.message; }
       finally { stopping = false; render(); }
     });
-    form.addEventListener('submit', async event => {
+    form.addEventListener('submit', event => {
       event.preventDefault();
-      if (apply.disabled || active(job)) return;
+      if (!local.disabled) local.click();
+    });
+    apply.addEventListener('click', async () => {
+      if (apply.disabled || active(job) || consent.open || !dialog.open) return;
+      const session = context;
+      const text = query.value.trim();
+      const photos = scopes.get(range.value);
+      const { provider, endpoint, model } = profile;
       starting = true;
       error = '';
-      const { provider, endpoint, model } = profile;
       render();
       try {
-        const snapshot = checked(await bridge.startNaturalSearch(query.value.trim(), scopes.get(range.value).map(refFor), { provider, endpoint, model }));
+        const host = new URL(endpoint).host;
+        consentDetails.textContent = '服务 ' + host + ' · ' + model + '\n描述「' + text + '」\n' +
+          '会发送此范围内 ' + photos.length + ' 张图片的画面摘要，其中可能含模型生成的标题、标签和备注。' +
+          '尚无摘要时还会发送对应缩略图。仅在本机查找可取消后改用「本机匹配」。';
+        consent.returnValue = '';
+        const answer = new Promise(resolve => consent.addEventListener('close', () => resolve(consent.returnValue), { once: true }));
+        consent.showModal();
+        cancel.focus();
+        if (await answer !== 'send' || !dialog.open || context !== session || active(job)) return;
+        const snapshot = checked(await bridge.startNaturalSearch(text, photos.map(refFor), { provider, endpoint, model }));
         // Progress can arrive before the response to start the job.
         if (job?.id !== snapshot.id) setJob(snapshot);
       } catch (caught) { error = caught.message; }

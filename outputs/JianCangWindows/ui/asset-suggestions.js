@@ -64,11 +64,27 @@
   }
 
   const pending = task => task.state === 'waiting' || task.state === 'running';
-  const emptyChoices = () => ({ mode: null, overrides: new Map() });
+  const emptyChoices = () => ({ mode: null, overrides: new Map(), tagIndices: new Map() });
+  const candidateTags = new WeakMap();
+  function tagOptions(task) {
+    if (!candidateTags.has(task)) {
+      const key = name => name.normalize('NFKC').trim().toLowerCase();
+      const known = new Set((task.original?.tags || []).map(key));
+      const options = [];
+      for (const [index, name] of (task.suggestion?.tags || []).entries()) {
+        if (known.has(key(name))) continue;
+        options.push(index);
+        known.add(key(name));
+      }
+      candidateTags.set(task, options);
+    }
+    return candidateTags.get(task);
+  }
 
   function remainingFields(task) {
     if (task.state !== 'ready') return [];
-    return Object.keys(fieldLabels).filter(key => !task.applied.includes(key) && task.suggestion[key]?.length);
+    return Object.keys(fieldLabels).filter(key => !task.applied.includes(key) &&
+      (key === 'tags' ? tagOptions(task).length : task.suggestion[key]?.length));
   }
 
   function needsFill(task, key) {
@@ -107,6 +123,15 @@
         const choices = entries.slice(0, 3).filter(([key, fillMissing]) =>
           Object.hasOwn(fieldLabels, key) && (typeof fillMissing === 'boolean' || fillMissing === null));
         if (choices.length) result.overrides.set(taskId, new Map(choices));
+      }
+      if (Array.isArray(saved.tags)) {
+        const byId = new Map(batch.tasks.map(task => [task.taskId, task]));
+        for (const [id, indices] of saved.tags) {
+          const task = byId.get(id);
+          if (!task || !Array.isArray(indices) || !indices.length || indices.length > 16 ||
+              !indices.every(i => tagOptions(task).includes(i))) continue;
+          result.tagIndices.set(id, new Set(indices));
+        }
       }
       return result;
     } catch { return emptyChoices(); }
@@ -347,7 +372,9 @@
       bulkChecks.append(label);
       return control;
     }
+    const choosePage = bulkChoice('page', '全选本页');
     const chooseAll = bulkChoice('all', '勾选全部');
+    chooseAll.title = '跨页勾选本批次全部可写字段及新标签';
     const chooseBlank = bulkChoice('blank', '勾选空白项');
     chooseBlank.setAttribute('aria-describedby', bulkHelp.id);
     bulkControls.append(bulkChecks, bulkHelp);
@@ -413,7 +440,7 @@
       if (!batch?.id) return;
       try {
         const rows = [...choices.overrides].map(([id, fields]) => [id, [...fields]]);
-        localStorage.setItem(selectionKey, JSON.stringify({ id: batch.id, mode: choices.mode, rows }));
+        localStorage.setItem(selectionKey, JSON.stringify({ id: batch.id, mode: choices.mode, rows, tags: [...choices.tagIndices].map(([id, set]) => [id, [...set]]) }));
       } catch { /* Selections remain in memory if the profile is unavailable. */ }
       reportBackgroundTasks(batch);
     }
@@ -512,6 +539,35 @@
 
     const candidateFields = task => task.writable ? remainingFields(task) : [];
 
+    const pageTasks = () => batch?.tasks.slice(page * itemsPerPage, (page + 1) * itemsPerPage) ?? [];
+    const partiallyTagged = (task, key) => key === 'tags' && choices.tagIndices.has(task.taskId) &&
+      choices.tagIndices.get(task.taskId).size < tagOptions(task).length;
+    function updateCheck(input, tasks) {
+      let available = 0, selected = 0, partial = false;
+      for (const task of tasks) for (const key of candidateFields(task)) {
+        available++;
+        if (!chosen(choices, task, key)) continue;
+        selected++;
+        partial ||= partiallyTagged(task, key);
+      }
+      input.checked = !!available && selected === available && !partial;
+      input.indeterminate = !!selected && !input.checked;
+      input.disabled = busy() || loading || !available;
+    }
+
+    function override(task, key, checked) {
+      const fields = choices.overrides.get(task.taskId) ?? new Map();
+      fields.set(key, checked ? choices.mode === 'blank' && needsFill(task, key) : null);
+      choices.overrides.set(task.taskId, fields);
+      if (key === 'tags') choices.tagIndices.delete(task.taskId);
+    }
+    function selectTasks(tasks, checked) {
+      if (busy() || loading) return;
+      for (const task of tasks) for (const key of candidateFields(task)) override(task, key, checked);
+      saveChoices();
+      render();
+    }
+
     function renderToolbar() {
       const working = isRunning(batch);
       const paused = batch?.paused === true;
@@ -523,10 +579,13 @@
       const fillOptions = options.filter(([task, key]) => needsFill(task, key));
       const filled = fillOptions.filter(([task, key]) => fieldChoice(choices, task, key) === true).length;
       bulkControls.hidden = !options.length && !pendingSuggestions;
-      chooseAll.checked = checked > 0 && checked === options.length && !hasMissingOnly || !options.length && choices.mode === 'all';
+      updateCheck(choosePage, pageTasks());
+      const partial = selected.some(([task, key]) => partiallyTagged(task, key));
+      chooseAll.checked = checked > 0 && checked === options.length && !partial && !hasMissingOnly ||
+        !options.length && choices.mode === 'all';
       chooseAll.indeterminate = checked > 0 && !chooseAll.checked;
       chooseAll.disabled = loading || busy() || !options.length && !pendingSuggestions;
-      chooseBlank.checked = choices.mode === 'blank' && filled === fillOptions.length && checked === filled;
+      chooseBlank.checked = choices.mode === 'blank' && !partial && filled === fillOptions.length && checked === filled;
       chooseBlank.indeterminate = (choices.mode === 'blank' || filled > 0) && !chooseBlank.checked;
       chooseBlank.disabled = loading || busy() || !fillOptions.length && !pendingSuggestions;
       generate.hidden = working || paused;
@@ -559,12 +618,12 @@
         control.type = 'checkbox';
         control.dataset.aiChoice = `${task.taskId}:${key}`;
         control.setAttribute('aria-label', `${task.name} ${fieldLabels[key]}`);
-        control.checked = task.writable && chosen(choices, task, key);
+        control.indeterminate = task.writable && chosen(choices, task, key) && partiallyTagged(task, key);
+        control.checked = task.writable && chosen(choices, task, key) && !control.indeterminate;
         control.disabled = !task.writable || busy();
         control.addEventListener('change', () => {
-          const fields = choices.overrides.get(task.taskId) ?? new Map();
-          fields.set(key, control.checked ? choices.mode === 'blank' && needsFill(task, key) : null);
-          choices.overrides.set(task.taskId, fields);
+          if (busy() || loading) return;
+          override(task, key, control.checked);
           saveChoices();
           render();
         });
@@ -575,10 +634,31 @@
       row.append(label);
       if (key === 'tags') {
         const tags = node('div', 'ai-tags');
-        const existing = new Set(task.original?.tags?.map(tag => tag.toLowerCase()) ?? []);
-        for (const tag of value) {
-          const chip = node('span', 'ai-tag', tag);
-          if (existing.has(tag.toLowerCase())) { chip.classList.add('was-present'); chip.title = '素材已有此标签'; }
+        const options = tagOptions(task);
+        const checked = choices.tagIndices.get(task.taskId) || new Set(options);
+        for (const [index, tag] of value.entries()) {
+          if (task.applied.includes('tags') && task.acceptedTagIndices && !task.acceptedTagIndices.includes(index)) continue;
+          const candidate = options.includes(index);
+          const chip = node(candidate && remaining ? 'label' : 'span', 'ai-tag');
+          if (!candidate) { chip.classList.add('was-present'); chip.title = '已有相同标签'; }
+          if (remaining && candidate) {
+            const control = node('input');
+            control.type = 'checkbox';
+            control.dataset.aiChoice = task.taskId + ':tag:' + index;
+            control.checked = task.writable && chosen(choices, task, key) && checked.has(index);
+            control.disabled = !task.writable || busy();
+            control.addEventListener('change', () => {
+              if (busy() || loading) return;
+              const next = new Set(chosen(choices, task, key) ? checked : []);
+              if (control.checked) next.add(index); else next.delete(index);
+              override(task, key, !!next.size);
+              if (next.size && next.size < options.length) choices.tagIndices.set(task.taskId, next);
+              saveChoices();
+              render();
+            });
+            chip.append(control);
+          }
+          chip.append(tag);
           tags.append(chip);
         }
         row.append(tags);
@@ -609,6 +689,17 @@
       if (task.applied.length) labels.append(node('small', '', task.pending ?
         `${task.applied.length} 个字段已加入同步队列` : `已应用 ${task.applied.length} 个字段`));
       title.append(labels);
+      if (candidateFields(task).length) {
+        const toggle = node('input');
+        toggle.type = 'checkbox';
+        toggle.dataset.aiChoice = task.taskId + ':all';
+        toggle.setAttribute('aria-label', '全选 ' + task.name + ' 的建议');
+        updateCheck(toggle, [task]);
+        toggle.addEventListener('change', () => selectTasks([task], toggle.checked));
+        const rowSelect = node('label', 'ai-check ai-select-task');
+        rowSelect.append(toggle, '全选此项');
+        title.append(rowSelect);
+      }
       if (task.state === 'failed' && !batch.stopped && !batch.paused) {
         const retry = button('重试', 'outline-button');
         retry.disabled = busy();
@@ -733,6 +824,7 @@
       saveChoices();
       render();
     }
+    choosePage.addEventListener('change', () => selectTasks(pageTasks(), choosePage.checked));
     chooseAll.addEventListener('change', () => applyBulkChoice(chooseAll.checked, 'all'));
     chooseBlank.addEventListener('change', () => applyBulkChoice(chooseBlank.checked, 'blank'));
     async function retrySuggestions(taskId) {
@@ -783,7 +875,9 @@
       const selection = batch?.tasks.flatMap(task => {
         const keys = candidateFields(task).filter(key => chosen(choices, task, key));
         if (!keys.length) return [];
-        return [{ taskId: task.taskId, fields: keys, fillMissing: keys.filter(key => fieldChoice(choices, task, key) === true) }];
+        const indices = choices.tagIndices.get(task.taskId);
+        return [{ taskId: task.taskId, fields: keys, fillMissing: keys.filter(key => fieldChoice(choices, task, key) === true),
+          ...(keys.includes('tags') && { tagIndices: tagOptions(task).filter(i => !indices || indices.has(i)) }) }];
       });
       if (!selection?.length) return;
       saving = true;

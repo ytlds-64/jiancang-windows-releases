@@ -93,10 +93,10 @@
       const label = fields.get(field);
       triggerLabel.textContent = label;
       triggerLabel.hidden = field === 'all';
-      trigger.setAttribute('aria-label', `搜索范围：${label}，查看最近搜索`);
-      trigger.title = '搜索范围和最近搜索';
+      trigger.setAttribute('aria-label', `画面搜索、搜索范围（${label}）和最近搜索`);
+      trigger.title = '智能查找、按描述找图和搜索范围（↓）';
       trigger.dataset.scoped = String(field !== 'all');
-      input.placeholder = field === 'all' ? '搜索名称、标签、来源、图片文字或 PDF 正文' : `搜索${label}`;
+      input.placeholder = field === 'all' ? '搜索名称、标签、备注或画面描述…' : `搜索${label}`;
       for (const button of scopes) button.setAttribute('aria-pressed', String(button.dataset.searchField === field));
       clear.hidden = input.value.length === 0;
       key.hidden = !clear.hidden;
@@ -189,6 +189,12 @@
     input.addEventListener('compositionend', () => { composing = false; changed(); });
     input.addEventListener('input', event => { if (!composing && !event.isComposing) changed(); });
     input.addEventListener('keydown', event => {
+      if (event.key === 'ArrowDown' && !event.isComposing && !composing && event.keyCode !== 229) {
+        event.preventDefault();
+        if (!panel.matches(':popover-open')) panel.showPopover();
+        panel.querySelector('button:not(:disabled)')?.focus();
+        return;
+      }
       if (event.key !== 'Enter' || event.repeat || event.isComposing || composing || event.keyCode === 229) return;
       event.preventDefault();
       clearTimeout(timer);

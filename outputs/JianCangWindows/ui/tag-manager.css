@@ -1,11 +1,17 @@
-.tag-manager-dialog,
-.tag-manager-review {
-  width: min(92vw, 680px);
-  max-height: calc(100dvh - 28px);
-  overflow: hidden;
+.tag-manager-review { max-height: calc(100dvh - 28px); }
+#curation-dialog > .curation-tag-manager:not([hidden]) {
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 200px; flex: 1;
 }
-
-.tag-manager-dialog[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; }
+#curation-dialog .tag-manager-scroll { min-height: 0; max-height: none; }
+#curation-dialog .tag-manager-field { display: grid; gap: 5px; font-size: 14px; }
+#curation-dialog .tag-manager-field > :is(input, select) { font: inherit; color: var(--ink); }
+#curation-dialog .tag-manager-controls { grid-template-columns: minmax(90px, .7fr) minmax(115px, 1fr) auto; align-items: end; }
+.tag-cleanup-select-all { display: flex; gap: 7px; margin-top: 9px; align-items: center; }
+.tag-cleanup-select-all input, .tag-cleanup-row input { accent-color: var(--accent); margin: 0; width: 16px; height: 16px; }
+@media (max-width: 480px) {
+  #curation-dialog .tag-manager-controls { grid-template-columns: minmax(0, 1fr) auto; }
+  #curation-dialog .tag-manager-field:first-child { grid-column: 1 / -1; }
+}
 .tag-manager-review { width: min(92vw, 440px); overflow: auto; }
 .tag-manager-close { font-size: 20px; line-height: 1; }
 

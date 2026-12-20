@@ -133,7 +133,7 @@ function editAssets(state, command) {
   const selected = ids(command.ids);
   if (!selected.length) throw new Error('请先选择素材。');
   const renaming = command.action === 'edit' && own(command, 'name');
-  if (renaming && selected.length !== 1) throw new Error('请单独选中一项素材后修改名称。');
+  if (renaming && selected.length !== 1 && command.numberStack !== true) throw new Error('请单独选中一项素材后修改名称。');
   const drops = own(command, 'removeTags') ? new Set(tags(command.removeTags).map(folded)) : new Set();
   const added = own(command, 'addTags') ? tags(command.addTags) : [];
   const setTags = own(command, 'tags') ? tags(command.tags) : null;
@@ -143,6 +143,15 @@ function editAssets(state, command) {
     ? checkedCollections(command.removeCollectionIds, state.collections)
     : []);
   const changes = [];
+  // Plan against all final collection memberships together, in capture order.
+  // A rename and any simultaneous metadata edits share one commit and undo.
+  const plannedNames = new Map();
+  if (renaming) {
+    const entries = selected.map(id => ({ id, name: command.name }));
+    const plan = renameAssets(state, { action: 'planRename', entries, numberStack: command.numberStack === true },
+      asset => (setCollections ?? asset.collectionIds).filter(id => !removedCollections.has(id)).concat(moreCollections));
+    for (const item of plan.result.entries) plannedNames.set(item.id, item.name);
+  }
   for (const id of selected) {
     const asset = state.assets.get(id);
     if (!asset) throw new Error('素材已变化，请刷新后重试。');
@@ -165,12 +174,7 @@ function editAssets(state, command) {
         const retained = (setCollections ?? asset.collectionIds).filter(id => !removedCollections.has(id));
         deltaSet(delta, 'member:', asset.collectionIds, [...retained, ...moreCollections]);
       }
-      if (renaming) {
-        const retained = (setCollections ?? asset.collectionIds).filter(id => !removedCollections.has(id));
-        const plan = renameAssets(state, { action: 'planRename', entries: [{ id, name: command.name }] },
-          [...retained, ...moreCollections]);
-        if (plan.result.entries[0].name !== asset.name) delta.name = string(plan.result.entries[0].name);
-      }
+      if (renaming && plannedNames.get(id) !== asset.name) delta.name = string(plannedNames.get(id));
     }
     if (Object.keys(delta).length) changes.push(assetChange(state, id, delta));
   }
@@ -198,9 +202,10 @@ function renameAssets(state, command, targetCollections) {
     const extension = asset.extension ? `.${asset.extension}` : '';
     let base = name(requested);
     if (extension && base.toLowerCase().endsWith(extension) && base.length > extension.length) base = name(base.slice(0, -extension.length));
+    if (command.numberStack && selected.size > 1) base = Array.from(base).slice(0, 156).join('').trimEnd() + '-' + String(entries.length + 1).padStart(2, '0');
     let candidate = base;
     let number = 2;
-    const places = locations(targetCollections ? { collectionIds: targetCollections } : asset);
+    const places = locations(targetCollections ? { collectionIds: targetCollections(asset) } : asset);
     while (places.some(location => occupied.has(fileKey(location, asset.extension, candidate)))) {
       candidate = `${Array.from(base).slice(0, 165).join('').trimEnd()} (${number++})`;
     }
