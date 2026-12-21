@@ -113,16 +113,19 @@
       if (!members || members.length < 2) return;
       const post = JSON.parse(key)[1];
       if (!post.startsWith('xhs/') && !post.startsWith('dy/')) return;
-      const numbers = new Set();
+      const numbers = new Set(), totals = new Set();
       for (const item of members) {
         // Standalone video in a mixed Xiaohongshu album has no photo slot.
         if (post.startsWith('xhs/') && item.kind === 'video') continue;
         const ordinal = item.postPosition?.key === post ? item.postPosition.index : position(item.name, post);
         if (!Number.isInteger(ordinal) || ordinal < 1 || ordinal > 200) return;
         numbers.add(ordinal);
+        const total = item.postPosition?.key === post && item.postPosition.total;
+        if (Number.isInteger(total) && total >= ordinal && total <= 36) totals.add(total);
       }
       const gaps = [];
-      for (let i = 1, end = Math.max(...numbers); i < end; i++) if (!numbers.has(i)) gaps.push(i);
+      const end = Math.max(...numbers, totals.size === 1 ? [...totals][0] : 0);
+      for (let i = 1; i <= end; i++) if (!numbers.has(i)) gaps.push(i);
       const first = numbers.has(1) ? inPostOrder(members, post)[0].id : null;
       return { first, gaps };
     }
@@ -178,6 +181,13 @@
       return true;
     }
     return { project, selectGroup, collapsedMembers, badges, memberCovers, status, menuStatus, action, group, get enabled() { return enabled; },
+      expandedKeys() { return [...expanded].slice(-256); },
+      restoreExpanded(keys) {
+        expanded.clear();
+        if (enabled && Array.isArray(keys)) for (const key of keys.slice(-256)) {
+          if (typeof key === 'string' && key.length <= 1024) expanded.add(key);
+        }
+      },
       setEnabled(value) { enabled = value; expanded.clear(); save(); } };
   }
   if (typeof module !== 'undefined' && module.exports) module.exports = { create, postKey, position, inPostOrder };

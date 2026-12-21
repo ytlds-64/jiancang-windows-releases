@@ -407,3 +407,25 @@
 #curation-dialog .curation-modes { max-width: 100%; flex-wrap: wrap; }
 #curation-dialog .curation-row > input:indeterminate { accent-color: var(--accent); }
 #curation-dialog .curation-row:has(> input:indeterminate) { background: color-mix(in srgb, var(--accent) 4%, var(--paper)); }
+
+.combined-search summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.combined-search-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px,100%),1fr)); gap: 10px; margin: 10px 0; }
+.combined-search-fields > label, .combined-search-fields input { min-width: 0; }
+.combined-search-tools { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.combined-search-tools select { flex: 1 1 150px; min-width: 0; max-width: 100%; }
+.combined-search p { overflow-wrap: anywhere; }
+.natural-search-result small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+
+.curation-modes { flex-wrap: wrap; max-width: 100%; }
+#organization-history { width: min(94vw, 780px); max-height: 84vh; }
+#organization-history[open] { display: flex; flex-direction: column; }
+#organization-history > :is(p, .journal-filter) { margin: 12px var(--dialog-pad) 0; color: var(--muted); }
+#organization-history .journal-filter { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; }
+#organization-history .journal-filter > * { min-width: 0; }
+.journal-body { padding: 12px var(--dialog-pad); overflow: auto; overflow-wrap: anywhere; }
+.journal-body section { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px; border-top: 1px solid var(--dialog-rule); padding: 10px 0; }
+.journal-body summary { cursor: pointer; padding: 8px 0; color: var(--ink); }
+.journal-body article { font-size: 14px; line-height: 1.55; margin: 8px 0; padding: 12px; user-select: text; border-radius: 10px; background: var(--dialog-field); white-space: pre-wrap; }
+.journal-body article span { color: var(--muted); }
+.journal-confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; grid-column: 1/-1; }
+.journal-confirm span { flex: 1 1 185px; }

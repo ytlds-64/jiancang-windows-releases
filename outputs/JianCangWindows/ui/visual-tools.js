@@ -112,7 +112,7 @@
   }
 
   function createCuration({ glyph, bridge, refFor, openAISettings, getTagManager, getAllAssets, getCollections, canFile, thumbnailURL, libraryLabel, collectionFullPath,
-    applyCuration, undoCuration, canUndoCuration }, settingLabel) {
+    applyCuration, undoCuration, canUndoCuration, organizationHistory }, settingLabel) {
     const dialog = element('dialog', { id: 'curation-dialog', 'aria-labelledby': 'curation-title' });
     const header = element('header', { class: 'dialog-head' });
     const title = element('h2', { id: 'curation-title' });
@@ -127,7 +127,9 @@
     const filing = button('推荐集合', 'tool-button'), completion = button('补全标签', 'tool-button');
     const manageTags = button('标签管理', 'tool-button');
     manageTags.hidden = !getTagManager;
-    modes.append(filing, completion, manageTags);
+    const journal = button('整理历史', 'tool-button');
+    journal.hidden = !organizationHistory;
+    modes.append(filing, completion, manageTags, journal);
     const library = element('select', { 'aria-label': '选择素材库', id: 'curation-library' });
     const origins = element('p');
     const filters = element('div', { class: 'curation-filters intake-field' });
@@ -446,6 +448,7 @@
       apply.disabled = !selected.size;
       apply.textContent = preview ? '确认应用' : limitExceeded ? '预览前 ' + batchLimit + ' 项' : '预览变更';
       reset.hidden = !selected.size || !!preview;
+      journal.disabled = !!preview || !library.value;
       undo.hidden = !!preview || !library.value || !canUndoCuration?.(library.value);
     }
 
@@ -828,13 +831,13 @@
       busy = dialog.inert = true;
       feedback.textContent = revert ? '正在撤销…' : '正在应用…';
       try {
-        const { count } = await (revert ? undoCuration(library.value) : applyCuration(preview));
+        const { count, batchId } = await (revert ? undoCuration(library.value) : applyCuration(preview));
         let saved = true;
         if (revert && lastBatch.has(library.value)) {
           saved = remember(history.filter(event => event.batch !== lastBatch.get(library.value)));
           lastBatch.delete(library.value);
         } else if (!revert && count) {
-          const batch = crypto.randomUUID();
+          const batch = batchId || crypto.randomUUID();
           lastBatch.set(library.value, batch);
           saved = remember([...history, ...preview.map(row => decision(row, false, batch))]);
         }
@@ -872,6 +875,7 @@
       filing.setAttribute('aria-pressed', String(!managing && !tagsOnly));
       completion.setAttribute('aria-pressed', String(!managing && tagsOnly));
       manageTags.setAttribute('aria-pressed', String(managing));
+      journal.hidden = managing || !organizationHistory;
       dialog.classList.toggle('managing-tags', managing);
     }
     function showManager(preferred) {
@@ -885,6 +889,126 @@
       manager.open(dialog, preferred);
     }
     manageTags.onclick = () => showManager(library.value);
+
+    journal.onclick = async () => {
+      if (managing || busy || preview || !library.value) return;
+      const id = library.value;
+      const modal = element('dialog', { id: 'organization-history', 'aria-label': '整理历史' });
+      const head = element('header', { class: 'dialog-head' });
+      const done = button('完成', 'tool-button');
+      head.append(element('h2', {}, '整理历史 · ' + library.selectedOptions[0].text), done);
+      const controls = element('div', { class: 'journal-filter intake-field' });
+      const query = element('input', { type: 'search', placeholder: '按素材名或集合查找', 'aria-label': '按素材名或集合查找' });
+      const field = element('select', { 'aria-label': '筛选修改字段' });
+      const days = element('select', { 'aria-label': '筛选整理时间' });
+      const labels = { name: '名称', note: '备注', tags: '标签', collectionIds: '集合', favorite: '收藏', rating: '评分', sourceURL: '来源' };
+      const titles = { edit: '编辑资料', rename: '重命名', applySuggestion: 'AI 整理', applyCuration: '智能整理', mergeTags: '合并标签', changeTag: '标签管理' };
+      field.append(new Option('全部字段', ''), ...Object.entries(labels).map(([k,v]) => new Option(v,k)));
+      days.append(new Option('全部时间', 0), new Option('近 24 小时', 1), new Option('近 7 天', 7), new Option('近 30 天', 30));
+      controls.append(query, field, days);
+      const info = element('p', { role: 'status' }, '正在读取…');
+      const body = element('div', { class: 'journal-body' });
+      modal.append(head, controls, info, body);
+      document.body.append(modal);
+      modal.onclose = () => modal.remove();
+      done.onclick = () => modal.close();
+      modal.showModal();
+      let data, saving = false;
+      modal.oncancel = e => { if (saving) e.preventDefault(); };
+      const folderName = new Map(folders.map(c => [c.id.slice(id.length + 1), folderNames.get(c.id) || c.name]));
+      const folderLabel = key => folderName.get(key) || '已移除集合';
+      function describe({ key, before, after }) {
+        let label = key, member;
+        if (key.startsWith('tag:')) { label = 'tags'; member = key.slice(4); }
+        if (key.startsWith('member:')) { label = 'collectionIds'; member = folderLabel(key.slice(7)); }
+        const value = x => {
+          if (Array.isArray(x)) return (label === 'collectionIds' ? x.map(folderLabel) : x).join('、') || '空';
+          if (member) return x ? member : '空';
+          if (typeof x === 'boolean') return x ? '是' : '否';
+          return String(x ?? '') || '空';
+        };
+        return { label, before: value(before), after: value(after) };
+      }
+      async function rollback(batch) {
+        if (saving) return;
+        saving = modal.inert = true;
+        try {
+          const result = await organizationHistory(id, { action: 'undoOrganization', batch: batch.id, revision: data.revision });
+          if (batch.action === 'applyCuration') {
+            remember(history.filter(event => event.batch !== batch.id));
+            if (lastBatch.get(id) === batch.id) lastBatch.delete(id);
+          }
+          refresh();
+          await load('已撤销 ' + result.count + ' 份，保留后续修改或跳过 ' + result.skipped + ' 份。');
+        } catch (error) { info.textContent = error.message; }
+        finally { saving = modal.inert = false; }
+      }
+      function draw() {
+        if (!data) return;
+        body.replaceChildren();
+        const search = normalize(query.value), from = days.value === '0' ? 0 : Date.now() - Number(days.value) * 86400000;
+        for (const batch of data.batches) {
+          if (batch.time < from) continue;
+          const rows = [];
+          for (const row of batch.rows) {
+            const diffs = row.fields.map(describe).filter(diff => !field.value || diff.label === field.value);
+            if (!diffs.length) continue;
+            const location = row.folders.map(folderLabel).join('、') || '未分类';
+            if (search && !normalize([row.name, location, ...row.fields.map(describe)
+              .filter(diff => diff.label === 'collectionIds').map(diff => diff.before + ' ' + diff.after)].join(' ')).includes(search)) continue;
+            rows.push({ name: row.name, location, diffs });
+          }
+          if (!rows.length) continue;
+          const section = element('section');
+          const group = element('details');
+          const title = titles[batch.action] || '整理';
+          const summary = element('summary', {}, title + ' · ' + rows.length + ' / ' + batch.rows.length +
+            ' 份　' + new Date(batch.time).toLocaleString('zh-CN'));
+          group.append(summary);
+          let offset = 0;
+          const more = button('显示更多', 'tool-button');
+          const appendRows = () => {
+            more.remove();
+            for (const row of rows.slice(offset, offset + 50)) {
+              const article = element('article');
+              article.append(element('strong', {}, row.name), element('span', {}, '　' + row.location));
+              for (const diff of row.diffs) {
+                article.append(element('div', {}, labels[diff.label] + ' · ' + diff.before + ' → ' + diff.after));
+              }
+              group.append(article);
+            }
+            offset += 50;
+            if (offset < rows.length) group.append(more);
+          };
+          more.onclick = appendRows;
+          group.ontoggle = () => { if (group.open && !offset) appendRows(); };
+          const revert = button('撤销此批', 'tool-button');
+          revert.onclick = () => {
+            if (section.querySelector('.journal-confirm')) return;
+            const confirm = element('div', { class: 'journal-confirm' });
+            const cancel = button('取消'), submit = button('确认撤销', 'primary-button');
+            submit.onclick = () => void rollback(batch);
+            cancel.onclick = () => confirm.remove();
+            confirm.append(element('span', {}, '撤销整批 ' + batch.rows.length + ' 份？' +
+              (batch.atomic ? '涉及集合或标签合并，冲突时全批保留。' : '保留后来修改的字段。')), cancel, submit);
+            section.append(confirm);
+            cancel.focus();
+          };
+          section.append(group, revert);
+          body.append(section);
+        }
+        if (!body.childElementCount) body.append(element('p', {}, '暂无匹配的整理记录'));
+      }
+      async function load(message) {
+        try {
+          data = await organizationHistory(id, { action: 'organizationHistory' });
+          info.textContent = message || '仅显示本机可撤销记录。筛选只影响显示，撤销作用于整批。';
+          draw();
+        } catch (error) { info.textContent = error.message; }
+      }
+      query.oninput = field.onchange = days.onchange = draw;
+      await load();
+    };
     function changeMode(nextMode) {
       const reload = tagsOnly !== nextMode || managing && managerAssets !== getAllAssets();
       if (managing) getTagManager().panel.hidden = true;
@@ -1058,7 +1182,15 @@
     colors.container.append(primary, referenceFields);
     text.container.append(ocrFields);
     header.append(heading, total, dismiss);
-    actions.append(clear, stop, apply, retryComparison);
+    const combine = button('组合查询', 'outline-button');
+    combine.id = 'visual-combined-query';
+    combine.onclick = () => {
+      if (hex.value.trim() && !hexColor(hex.value)) { errors('请输入六位 HEX 色值'); hex.focus(); return; }
+      const criteria = readSelection();
+      dialog.close();
+      options.openCombined(criteria);
+    };
+    actions.append(clear, stop, combine, apply, retryComparison);
     const facetGroup = element('div', { class: 'visual-section curation-facets', role: 'group',
       'aria-label': '同时匹配名称、标签和备注的条件' });
     const selectors = Object.entries(smart?.facets || {}).map(([key, values], index) => {
@@ -1189,6 +1321,7 @@
       external.disabled = comparing || comparisonQueued || untilStarted || job?.status === 'running';
       portion.select.disabled = external.disabled;
       scope.hidden = !seed;
+      combine.hidden = !!seed || !options.openCombined;
       scope.textContent = seed ? `参考图片「${seed.name}」` : '';
       colors.count.textContent = `已分析 ${indexed} / ${assets.length}`;
       text.count.textContent = `已识别 ${recognized} / ${assets.length}`;
@@ -1622,6 +1755,17 @@
       },
       snapshot: () => ({ ...filter }),
       record: cachedRecord,
+      compileSearch(criteria) {
+        const rule = normalizeFilters(criteria);
+        const color = compileColorTest(rule);
+        const text = compileTextTest(rule);
+        return asset => {
+          if (rule.facets && !smart.matches(asset, rule.facets)) return false;
+          if (!color && !text) return true;
+          const row = cachedRecord(asset);
+          return !!row && (!color || color(row)) && (!text || text(row));
+        };
+      },
       clearsSimilarity: () => { if (similar) { similar = null; renderChips(); } },
       get active() { return !!(colorTest || textTest || similar || filter.facets); },
       get comparison() { return similar; },

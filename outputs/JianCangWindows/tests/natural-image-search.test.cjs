@@ -99,3 +99,14 @@ test('stopping an active request cancels the signal and leaves remaining images 
   assert.equal((await finished(search)).phase, 'cancelled');
   assert.equal(requested, 1);
 });
+
+test('combined local search requires every word in its designated field, with inspectable reasons', () => {
+  const { combinedMatcher, explain } = require('../ui/natural-image-search.js');
+  const asset = { name: '竹林 Poster 01', tags: ['暖色','海报', 'Design'], note: '夏日' };
+  assert.equal(combinedMatcher({ name: 'ＰＯＳＴＥＲ 竹林', tags: '暖色 design' })(asset), true);
+  assert.equal(combinedMatcher({ tags: '竹林' })(asset), false);
+  assert.equal(combinedMatcher({ name: '海报' })(asset), false);
+  assert.equal(combinedMatcher({ tags: '海报 冬季' })(asset), false);
+  assert.equal(explain(asset, '夏日', ['标签 海报'], { ocrStatus: 'done', text: '夏日清单' }), '备注 · 图中文字 · 标签 海报');
+  assert.equal(explain(asset, '海报', [], { ocrStatus: 'error', text: '海报' }), '标签');
+});

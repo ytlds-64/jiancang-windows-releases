@@ -210,7 +210,8 @@ function decodeOperation(raw, libraryId, format, device, filename) {
   const hint = raw.postPosition;
   const key = asset && decoded.get('life') === true && isObject(hint) && postKey(decoded.get('sourceURL'));
   const postPosition = key && (key.startsWith('dy/') || key.startsWith('xhs/')) && hint.key === key &&
-    Number.isInteger(hint.index) && hint.index >= 1 && hint.index <= 36 ? { key, index: hint.index } : undefined;
+    Number.isInteger(hint.index) && hint.index >= 1 && hint.index <= 36 ? { key, index: hint.index,
+      ...(Number.isInteger(hint.total) && hint.total >= hint.index && hint.total <= 36 && { total: hint.total }) } : undefined;
   return {
     id: raw.id, device, counter: raw.counter, clock: new Map(clockEntries), postPosition,
     kind: raw.entityKind, entity: raw.entityID, changes: decoded, asset,
@@ -480,7 +481,8 @@ function projectAssets(entities, collections, format) {
     if (key) for (const birth of state.births) {
       if (postKey(birth.changes.get('sourceURL')) !== key) continue;
       const index = birth.postPosition?.index ?? position(birth.changes.get('name'), key);
-      if (index && (!postPosition || index < postPosition.index)) postPosition = { key, index };
+      if (index && (!postPosition || index < postPosition.index ||
+          (index === postPosition.index && !postPosition.total))) postPosition = birth.postPosition ?? { key, index };
     }
     assets.push({
       ...(postPosition && { postPosition }),

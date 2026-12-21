@@ -68,6 +68,7 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     if (folder) selectView('collection', folder, { record:false });
     renderNavigationHistory();
     draw();
+    scheduleSessionSave();
   }
   function switchTo(tab) {
     if (!tab || tab === active || !tab.snapshot) return;
@@ -84,6 +85,21 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     tabs.splice(index,1);
     if (tab === active) switchTo(tabs[Math.min(index,tabs.length-1)]);
     else draw();
+    scheduleSessionSave();
+  }
+  function snapshot(current) {
+    return { index: tabs.indexOf(active), tabs: tabs.map(tab => ({
+      title: tab.title, snapshot: tab === active ? current : tab.snapshot,
+    })), groups: photoStacks.expandedKeys() };
+  }
+  function resume(session, registered) {
+    // Rebuild just the navigation records. Lazy tabs use a shared gallery and start with empty back/forward stacks.
+    const available = session.tabs.filter(({snapshot:{view}}) => !view.scopeId || registered.has(view.scopeId));
+    if (!available.includes(session.current)) return;
+    tabs.splice(0, tabs.length, ...available);
+    for (const tab of tabs) tab.history = { back: [], forward: [] };
+    active = session.current;
+    draw();
   }
   function reset() {
     active = { title:'全部素材' };
@@ -297,5 +313,5 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   dialog.setAttribute('aria-label','桌面快捷键与预览');
   document.body.append(dialog);
   byId('desktop-settings').onclick = () => { status.textContent = ''; dialog.showModal(); };
-  return { rename, reset, newTab, shortcut, openPreview, follow, stopHover };
+  return { rename, reset, snapshot, resume, newTab, shortcut, openPreview, follow, stopHover };
 };

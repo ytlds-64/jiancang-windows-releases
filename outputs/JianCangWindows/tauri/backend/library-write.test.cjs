@@ -868,3 +868,46 @@ test('sync health runs in read-only mode, hides private cache entries and refuse
     assert.equal((await service.command('library:refresh', [id])).library.assets[0].originalHealth, 'verified');
   } finally { await service.close(); }
 });
+
+for (const kind of ['local', 'jiancang']) {
+  test('organization history rolls back a specific ' + kind + ' batch without replacing newer fields', async t => {
+    const dir = await temporary(t);
+    const root = path.join(dir, '整理历史');
+    const inputs = [0, 1].map(i => ({ jobId: randomUUID(), filename: '测试' + i + '.txt', bytes: Buffer.from('test' + i) }));
+    if (kind === 'local') {
+      await createLocalLibrary(root, '整理历史');
+      for (const item of inputs) await importLocalAsset(root, item);
+    } else {
+      await syncFixture(root, syncIdentity, 6);
+      const seed = new DirectorySyncWriter({ directory: path.join(dir, 'seed') });
+      await seed.initialize();
+      try { for (const item of inputs) await seed.upload({ root, libraryId: syncIdentity }, item); }
+      finally { await seed.close(); }
+    }
+    const service = new LibraryService(path.join(dir, 'profile'));
+    await service.initialize();
+    t.after(() => service.close());
+    const { activeLibraryId: id } = await service.command('library:choose', [kind, root]);
+    if (kind === 'jiancang') await service.command('sync:configure-write', [id, true]);
+    const mutate = command => service.command('local:mutate', [id, command]);
+    const rows = () => service.state().library.assets.slice().sort((a,b) => a.name.localeCompare(b.name));
+    const ids = rows().map(asset => asset.id);
+    await mutate({ action: 'edit', ids, rating: 4, note: '初次整理' });
+    await mutate({ action: 'edit', ids: [ids[0]], rating: 5, addTags: ['后来加的'] });
+    const { batches, revision } = await mutate({ action: 'organizationHistory' });
+    assert.equal(batches.length, 2);
+    assert.equal(batches[1].rows.length, 2);
+    assert.equal(batches[1].rows[0].fields.find(d => d.key === 'rating').after, 4);
+    const undo = { action: 'undoOrganization', revision, batch: batches[1].id };
+    const reverted = await mutate(undo);
+    assert.equal(reverted.skipped, 1);
+    assert.equal(reverted.count, 2);
+    assert.deepEqual(rows().map(asset => asset.rating), [5, 0]);
+    assert.deepEqual(rows().map(asset => asset.note), ['', '']);
+    assert.ok(rows()[0].tags.includes('后来加的'));
+    await assert.rejects(mutate(undo), /变化|失效/);
+    await mutate({ action: 'undo' });
+    assert.deepEqual(rows().map(asset => asset.note), ['', '']);
+    assert.deepEqual(rows().map(asset => asset.rating), [4, 0]);
+  });
+}

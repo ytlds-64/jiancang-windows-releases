@@ -409,6 +409,15 @@
             <label class="intake-field">默认素材库<select id="browser-capture-library" required></select></label>
             <label class="intake-field">默认集合<select id="browser-capture-collection"></select></label>
           </div>
+          <label class="intake-field">同帖图片命名
+            <select id="browser-capture-naming">
+              <option value="platformID">平台 · 帖子编号</option>
+              <option value="title">标题</option>
+              <option value="platformTitle">平台 · 标题</option>
+              <option value="titleID">标题 · 帖子编号</option>
+            </select>
+          </label>
+          <p class="browser-capture-rule-hint">小红书、抖音批量采集会保留原序号。标题缺失时沿用帖子编号。补采时在原帖再次批量采集，选择原保存位置后会跳过已保存的同序号图片。</p>
           <div class="browser-capture-actions">
             <button id="browser-capture-disable" type="button" class="outline-button" hidden>关闭采集</button>
             <button id="browser-capture-save" type="submit" class="primary-button">启用采集</button>

@@ -197,19 +197,35 @@ function historyRecord(value) {
     ...(/^[a-f0-9]{64}$/.test(value.receiptKey ?? '') && { receiptKey: value.receiptKey }) };
 }
 
-function postFields(payload, sourceURL) {
+const namingModes = new Set(['platformID', 'title', 'platformTitle', 'titleID']);
+
+function postFields(payload, sourceURL, naming = 'platformID') {
   const key = postKey(sourceURL);
   if (!key || !/^(xhs|dy)\//.test(key)) return {};
   const index = payload.postIndex;
   const note = typeof payload.postNote === 'string' ? payload.postNote.replace(/[\p{Cc}\p{Cs}]/gu, c => c === '\n' ? c : ' ').trim().slice(0,1800) : '';
   const result = note ? { postNote: note } : {};
   if (Number.isSafeInteger(index) && index >= 1 && index <= 200) {
-    result.postName = (key.startsWith('xhs/') ? '小红书-' + key.slice(4).toLowerCase() : '抖音-' + key.slice(3)) + '-' + index;
+    const [platform, id] = key.startsWith('xhs/') ? ['小红书', key.slice(4).toLowerCase()] : ['抖音', key.slice(3)];
+    result.postName = platform + '-' + id + '-' + index;
+    // Keep the legacy numbered name outside the interoperable ordinal range.
+    if (index <= 36) {
+      result.postPosition = { key, index };
+      const title = note.split('\n')[0].normalize('NFC').replace(/https?:\/\/\S+/gi, '')
+        .replace(/\s*[-_|·]\s*(小红书|抖音|抖音精选)$/u, '').replace(/[\\/:*?"<>|\p{Cf}]/gu, '_')
+        .replace(/\s+/gu, ' ').replace(/^[ .]+|[ .]+$/g, '');
+      if (naming !== 'platformID' && /[\p{L}\p{N}\p{Emoji_Presentation}]/u.test(title) &&
+          !['小红书', '抖音', '抖音精选', '无标题', '未命名', 'null', 'undefined'].includes(title)) {
+        const base = Array.from(title).slice(0, 70).join('');
+        result.postName = (naming === 'platformTitle' ? platform + '-' : '') + base +
+          (naming === 'titleID' ? '-' + id : '') + '-' + String(index).padStart(2, '0');
+      }
+    }
   }
   return result;
 }
 
-function captureSource(payload) {
+function captureSource(payload, naming) {
   if (['page', 'link'].includes(payload?.kind)) {
     const url = webURL(payload.url);
     if (!url) throw new Error('只能采集 HTTP 或 HTTPS 网页。');
@@ -225,11 +241,11 @@ function captureSource(payload) {
       const filename = original ? new URL(original).pathname.split('/').at(-1) : '浏览器采集';
       let name = filename;
       try { name = decodeURIComponent(filename); } catch {}
-      return { kind: 'buffer', bytes, name: imageFilename(name || '浏览器采集', imageExtension(bytes)), sourceURL, ...postFields(payload, sourceURL) };
+      return { kind: 'buffer', bytes, name: imageFilename(name || '浏览器采集', imageExtension(bytes)), sourceURL, ...postFields(payload, sourceURL, naming) };
     }
     const url = publicImageURL(payload.url);
     if (!url) throw new Error('无法读取这个图片地址，请先在浏览器保存图片。');
-    return { kind: 'image-url', url: url.href, sourceURL, ...postFields(payload, sourceURL) };
+    return { kind: 'image-url', url: url.href, sourceURL, ...postFields(payload, sourceURL, naming) };
   }
   throw new Error('请选择网页、链接或图片。');
 }
@@ -266,6 +282,7 @@ class BrowserCapture {
   #error = '';
   #pending = Promise.resolve();
   #receiving = 0;
+  #naming = 'platformID';
   #captures = new Map();
   #activeCaptures = 0;
   #history = new Map();
@@ -294,6 +311,7 @@ class BrowserCapture {
       }
       return;
     }
+    if (namingModes.has(stored?.naming)) this.#naming = stored.naming;
     if (!stored?.target) return;
     try { this.#target = targetShape(stored.target); }
     catch {
@@ -307,7 +325,7 @@ class BrowserCapture {
 
   status() {
     return { ok: true, enabled: Boolean(this.#target && this.#server), target: this.#target,
-      awaitingDefault: this.#awaitingDefault, paired: this.#tokens.length, message: this.#error,
+      naming: this.#naming, awaitingDefault: this.#awaitingDefault, paired: this.#tokens.length, message: this.#error,
       rules: structuredClone(this.#rules), rulesMessage: this.#rulesError, maximumRules };
   }
 
@@ -413,9 +431,10 @@ class BrowserCapture {
     return next;
   }
 
-  async #save(target, tokens) {
+  async #save(target, tokens, naming = this.#naming) {
     await fs.mkdir(path.dirname(this.settingsFile), { recursive: true });
-    await atomicWrite(this.settingsFile, JSON.stringify({ target, tokens }));
+    await atomicWrite(this.settingsFile, JSON.stringify({ target, tokens, naming }));
+    this.#naming = naming;
     this.#target = target;
     this.#tokens = tokens;
     this.#awaitingDefault = false;
@@ -424,7 +443,8 @@ class BrowserCapture {
   async #configure(selection) {
     const target = targetShape(await this.resolveTarget(selection));
     await this.#listen();
-    try { await this.#save(target, this.#tokens); }
+    const naming = namingModes.has(selection?.naming) ? selection.naming : this.#naming;
+    try { await this.#save(target, this.#tokens, naming); }
     catch (error) {
       if (!this.#target) await this.close();
       throw error;
@@ -683,7 +703,7 @@ class BrowserCapture {
       const [width, height] = browserCapture?.dimensions ?? (source.bytes ? imageDimensions(source.bytes) : []);
       await this.#recordCapture({ ...provenance, id, assetId, target, destination, ruleName, tags, receiptKey: key, capturedAt: this.now(),
         imageURL: browserCapture?.resolvedImageURL ?? provenance.imageURL,
-        title: source.name ?? browserCapture?.filename ?? provenance.title, width, height });
+        title: source.postName ?? source.name ?? browserCapture?.filename ?? provenance.title, width, height });
       entry.result = savedCapture({ assetId, target, destination, ruleName, tags });
       if (existing) Object.assign(entry.result, { existing: true, message: '已有此素材，可在采集记录中查看。' });
     }).catch(error => {
@@ -700,7 +720,7 @@ class BrowserCapture {
 
   async #capture(payload, authorization) {
     let source;
-    try { source = captureSource(payload); }
+    try { source = captureSource(payload, this.#naming); }
     catch (error) { throw new CaptureRequestError(400, error.message); }
     const image = payload.kind === 'image';
     const provenance = { kind: payload.kind, originalURL: image ? originalImagePage(payload) : source.url,

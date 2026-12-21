@@ -22,7 +22,33 @@
     return response;
   }
 
-  window.createJianCangNaturalImageSearch = ({ bridge, scope, refFor, getAsset, getImage, openAsset, openSettings }) => {
+  const fold = value => String(value || '').normalize('NFKC').trim().toLowerCase();
+  function combinedMatcher({ name, tags }) {
+    const terms = value => fold(value).split(/\s+/u).filter(Boolean);
+    const names = terms(name), labels = terms(tags);
+    return asset => names.every(word => fold(asset.name).includes(word)) &&
+      labels.every(word => (asset.tags || []).some(tag => fold(tag).includes(word)));
+  }
+
+  function explain(asset, phrase, explicit, record, video) {
+    const actual = [];
+    const query = fold(phrase);
+    if (query) {
+      if (fold(asset.name).includes(query)) actual.push('名称');
+      if ((asset.tags || []).some(t => fold(t).includes(query))) actual.push('标签');
+      if (fold(asset.note).includes(query)) actual.push('备注');
+      if (record?.ocrStatus === 'done' && fold(record.text).includes(query)) actual.push('图中文字');
+      if (!actual.length) actual.push(video ? '视频描述匹配' : '本机描述匹配');
+    }
+    return [...actual, ...explicit].join(' · ');
+  }
+
+  if (typeof window === 'undefined') {
+    if (typeof module !== 'undefined') module.exports = { combinedMatcher, explain };
+    return;
+  }
+
+  window.createJianCangNaturalImageSearch = ({ bridge, scope, refFor, getAsset, getImage, openAsset, openSettings, visual }) => {
     const trigger = button('按描述找图', 'tool-button visual-trigger');
     trigger.id = 'natural-search-button';
     trigger.setAttribute('aria-haspopup', 'dialog');
@@ -43,7 +69,7 @@
     const query = node('input');
     query.type = 'search';
     query.placeholder = '例如 暖色调、室内、逆光的人像，排除夜景';
-    query.required = true;
+    query.id = 'combined-query';
     query.maxLength = 240;
     query.autocomplete = 'off';
     queryLabel.append(query);
@@ -82,7 +108,81 @@
     const more = button('再显示 60 项');
     let pageSize = 60;
     more.addEventListener('click', () => { pageSize += 60; renderResults(); });
-    form.append(queryLabel, rangeLabel, disclosure, actions, progress, feedback, issue, results, more);
+    const combined = node('details', 'combined-search');
+    const summary = node('summary', '', '组合查询与常用');
+    const fields = node('div', 'combined-search-fields');
+    const controls = {};
+    for (const [key, text] of [['name','名称'], ['tags','标签'], ['ocr','图中文字'], ['color','相近色 HEX']]) {
+      const field = node('label', 'intake-field', text);
+      const input = controls[key] = node('input');
+      input.id = 'combined-' + key;
+      input.maxLength = 200;
+      input.autocomplete = 'off';
+      input.placeholder = key === 'color' ? '#RRGGBB' : '空格组合';
+      field.append(input);
+      fields.append(field);
+    }
+    const saved = node('select');
+    saved.id = 'combined-saved';
+    saved.setAttribute('aria-label', '此范围常用查询');
+    const tools = node('div', 'combined-search-tools');
+    const save = button('保存常用'), remove = button('删除常用'), reset = button('清空条件');
+    const rules = node('p', 'visual-scope');
+    const hint = node('p', 'visual-scope', '同时满足所有条件。颜色和图片文字使用智能查找的本机索引。常用查询保存在当前设备和范围。');
+    tools.append(saved, save, remove, reset);
+    combined.append(summary, fields, rules, tools, hint);
+    let initialFilter = null, extra = {}, storageKey = '', presets = [];
+    trigger.combine = criteria => { initialFilter = criteria; trigger.click(); };
+    const read = () => ({ query: query.value.trim(), video: range.value === 'videos',
+      ...Object.fromEntries(Object.entries(controls).map(([k,c]) => [k, c.value.trim()])), extra });
+    function detailsOf(value) {
+      return [value.name && '名称 ' + value.name, value.tags && '标签 ' + value.tags,
+        value.ocr && '图中文字 ' + value.ocr, value.color && '配色 ' + value.color,
+        ...(visual?.describe(value.extra) || []).map(([k,v]) => k + ' ' + v)].filter(Boolean);
+    }
+    function fill(value) {
+      query.value = value.query || '';
+      for (const [key, control] of Object.entries(controls)) control.value = value[key] || '';
+      extra = value.extra || {};
+      if (value.video != null) {
+        range.value = value.video ? 'videos' : scopes.has('current:all') ? 'current:all' : 'current:0';
+      }
+      changed();
+    }
+    function options() {
+      saved.replaceChildren(new Option('此范围常用查询', ''));
+      presets.forEach((value, i) => {
+        const label = [value.video ? '视频' : '图片', value.query, ...detailsOf(value)].filter(Boolean).join(' · ');
+        saved.add(new Option(label, String(i)));
+      });
+    }
+    function persist(list) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(list));
+        presets = list;
+        options();
+        return true;
+      } catch { error = '本机无法保存查询。'; return false; }
+    }
+    save.onclick = () => {
+      const value = read();
+      if (presets.length >= 30) { error = '已存 30 条，请先移除不再使用的查询。'; render(); return; }
+      if (persist([value, ...presets])) { saved.value = '0'; error = ''; }
+      render();
+    };
+    remove.onclick = () => {
+      if (saved.value !== '') persist(presets.filter((item, i) => String(i) !== saved.value));
+      render();
+    };
+    saved.onchange = () => {
+      if (saved.value === '') return render();
+      const value = presets[Number(saved.value)];
+      if (value.video && !scopes.has('videos')) { error = '当前范围没有视频'; render(); return; }
+      fill(value);
+    };
+    reset.onclick = () => { saved.value = ''; fill({}); };
+    for (const input of Object.values(controls)) input.addEventListener('input', changed);
+    form.append(queryLabel, rangeLabel, combined, disclosure, actions, progress, feedback, issue, results, more);
     dialog.append(head, form);
     document.body.append(dialog);
 
@@ -118,6 +218,12 @@
           const name = node('strong', '', asset.name);
           card.title = `${asset.name}\n${description}`;
           card.append(picture, name);
+          const reason = match.reason || description;
+          if (reason) {
+            const label = node('small', '', reason);
+            label.title = reason;
+            card.append(label);
+          }
           card.addEventListener('click', () => {
             if (openAsset(reference, dialog)) return;
             error = '请回到这张素材所在的库或集合，再打开预览。';
@@ -143,9 +249,23 @@
       stop.disabled = stopping;
       apply.hidden = running;
       local.hidden = running;
-      local.disabled = busy || !photos.length || !query.value.trim();
+      const criteria = read();
+      const details = detailsOf(criteria);
+      const invalid = criteria.color && !/^#?[\da-f]{6}$/iu.test(criteria.color);
+      for (const field of Object.values(controls)) field.disabled = busy;
+      const videoConflict = range.value === 'videos' && (criteria.ocr || criteria.color || visual?.describe(extra).length);
+      summary.textContent = '组合查询与常用' + (details.length ? ' · ' + details.length + ' 个条件' : '');
+      rules.textContent = invalid ? '请输入六位 HEX 色值' : videoConflict ? '视频请通过描述搜索关键帧，或清空图片条件。' : details.join(' · ');
+      rules.hidden = !rules.textContent;
+      saved.disabled = reset.disabled = busy;
+      save.disabled = busy || invalid || videoConflict || (!details.length && !criteria.query) ||
+        presets.some(p => JSON.stringify(p) === JSON.stringify(criteria));
+      remove.disabled = busy || saved.value === '';
+      local.disabled = busy || invalid || videoConflict || !photos.length || (!criteria.query && !details.length);
       local.textContent = localRun ? '本机匹配中…' : '本机匹配';
-      apply.disabled = range.value === "videos" || range.value.endsWith(":all") || busy || loading || !profile?.configured || !query.value.trim() || !photos.length || photos.length > maximumImages;
+      // Extra selectors stay local. No remote summary should include unrelated results.
+      apply.hidden = running || details.length > 0;
+      apply.disabled = details.length > 0 || range.value === "videos" || range.value.endsWith(":all") || busy || loading || !profile?.configured || !query.value.trim() || !photos.length || photos.length > maximumImages;
       apply.textContent = job?.phase === 'failed' || job?.phase === 'cancelled' || job?.skipped ? '重新 AI 找图' : 'AI 找图';
       if (range.value === 'videos') disclosure.textContent = '本机搜索视频名称、标签、备注和关键帧文字、主色。首次查找按需抽取最多三帧，关闭窗口可停止后续处理。';
       else if (range.value.endsWith(':all')) disclosure.textContent = '在本机分批匹配全部结果和已有摘要。使用 AI 找图时请切换到最多 120 张的小组。';
@@ -202,12 +322,27 @@
     }
 
     trigger.addEventListener('click', () => {
-      const { current, selected, videos, queryText } = scope();
+      const { current, selected, videos, queryText, contextKey, folderName } = scope();
+      const key = 'jiancang.combinedSearch.v1.' + contextKey;
+      const sameScope = key === storageKey;
+      storageKey = key;
+      try {
+        const stored = JSON.parse(localStorage.getItem(key) || '[]');
+        presets = Array.isArray(stored) ? stored.filter(p => p && typeof p.query === 'string' && typeof p.video === 'boolean').slice(0, 30) : [];
+      } catch { presets = []; }
+      options();
+      if (!active(job) && !starting && (initialFilter || !sameScope || queryText && queryText !== query.value)) {
+        for (const control of Object.values(controls)) control.value = '';
+        extra = initialFilter || {};
+        combined.open = !!initialFilter;
+        query.value = initialFilter ? '' : (queryText || '').slice(0, query.maxLength);
+      }
+      initialFilter = null;
       const session = ++context;
-      if (!active(job) && !starting && queryText) query.value = queryText.slice(0, query.maxLength);
+
       scopes = new Map();
       range.replaceChildren();
-      for (const [key, label, assets] of [['current', '当前范围（不含搜索词和画面筛选）', current], ['selected', '所选图片', selected]]) {
+      for (const [key, label, assets] of [['current', folderName ? '当前集合 · ' + folderName : '当前范围（不含搜索词和画面筛选）', current], ['selected', '所选图片', selected]]) {
         if (!assets) continue;
         if (assets.length > maximumImages) {
           range.add(new Option(label + ' · 全部 ' + assets.length + ' 张（本机）', key + ':all'));
@@ -233,17 +368,23 @@
       if (!query.disabled) query.focus();
       void bridge.naturalSearchStatus().then(snapshot => {
         if (session !== context || !dialog.open || starting || job?.local && !active(snapshot) || snapshot?.ok === false) return;
-        if (!active(snapshot) && queryText && snapshot?.query !== query.value) { setJob(null); return; }
+        if (!active(snapshot) && (!sameScope || detailsOf(read()).length || queryText && snapshot?.query !== query.value)) { setJob(null); return; }
         if (snapshot && !query.value) query.value = snapshot.query;
         setJob(snapshot);
       }).catch(() => {});
     });
 
+    const evidence = asset => visual?.record(asset);
     local.addEventListener('click', async () => {
       if (local.disabled || active(job)) return;
       const run = localRun = {};
       const text = query.value.trim();
-      const photos = scopes.get(range.value);
+      const criteria = read(), reasons = detailsOf(criteria);
+      const metadata = combinedMatcher(criteria);
+      const base = visual?.compileSearch(extra);
+      const explicit = visual?.compileSearch({ ocr: criteria.ocr, ocrMode: 'terms', color: criteria.color });
+      const photos = scopes.get(range.value).filter(asset => metadata(asset) &&
+        (!base || base(asset)) && (!explicit || explicit(asset)));
       const groups = new Map(), captions = new Map();
       let skipped = false;
       error = '';
@@ -291,14 +432,16 @@
           }
           const reference = refFor(asset);
           const visual = captions.get(reference.registrationId + ':' + reference.assetId);
-          if (getAsset(reference) && match(asset, visual)) {
+          const record = !videoMode && evidence(asset);
+          const data = record?.ocrStatus === 'done' ? { ...visual, reason: [visual?.reason, record.text].join(' ') } : visual;
+          if (getAsset(reference) && match(asset, data)) {
             const relevance = asset.name === phrase ? 5 : asset.tags?.includes(phrase) ? 4 :
               asset.name?.includes(phrase) ? 3 : match(asset) ? 2 : 1;
-            results.push({ reference, relevance, description: visual?.reason || asset.note || (asset.tags || []).join('、') });
+            results.push({ reference, relevance, reason: explain(asset, phrase, reasons, record, videoMode), description: visual?.reason || asset.note || (asset.tags || []).join('、') });
           }
         }
         results.sort((a, b) => b.relevance - a.relevance);
-        setJob({ id: 'local-' + Date.now(), local: true, phase: 'completed', query: text, results,
+        setJob({ id: 'local-' + Date.now(), local: true, phase: 'completed', query: text || reasons.join(' · '), results,
           total: photos.length, cached: videoMode ? reused : captions.size, skipped });
       } catch (caught) { if (localRun === run) error = caught.message || '本机匹配失败。'; }
       finally {
@@ -317,14 +460,25 @@
       await openSettings();
       await refreshProfile();
     });
-    range.addEventListener('change', render);
-    query.addEventListener('input', render);
+    function changed() {
+      if (active(job) || starting) return;
+      error = '';
+      setJob(null);
+    }
+    range.addEventListener('change', changed);
+    query.addEventListener('input', changed);
     stop.addEventListener('click', async () => {
       stopping = true;
       render();
       try { await bridge.cancelNaturalSearch(job.id).then(checked); }
       catch (caught) { error = caught.message; }
       finally { stopping = false; render(); }
+    });
+    // Multiple text fields disable browser implicit form submission.
+    for (const input of [query, ...Object.values(controls)]) input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      if (!local.disabled) local.click();
     });
     form.addEventListener('submit', event => {
       event.preventDefault();

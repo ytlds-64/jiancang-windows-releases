@@ -103,7 +103,8 @@ window.createJianCangBrowserCapture = function createBrowserCapture({ bridge, ge
     item('revoke').disabled = busy;
     item('disable').hidden = !config?.target && !config?.awaitingDefault;
     item('disable').disabled = busy;
-    item('save').textContent = config?.enabled ? '保存位置' : '启用采集';
+    item('naming').disabled = busy;
+    item('save').textContent = config?.enabled ? '保存设置' : '启用采集';
     item('save').disabled = busy || !library.value;
     item('folder').disabled = busy;
     library.disabled = busy || !library.options.length;
@@ -134,6 +135,7 @@ window.createJianCangBrowserCapture = function createBrowserCapture({ bridge, ge
   }
 
   function renderTargets(target) {
+    item('naming').value = config?.naming || 'platformID';
     const libraries = getLibraries();
     library.replaceChildren(...libraries.map(libraryOption));
     if (libraries.some(row => row.id === target?.targetId)) library.value = target.targetId;
@@ -309,13 +311,13 @@ window.createJianCangBrowserCapture = function createBrowserCapture({ bridge, ge
     event.preventDefault();
     if (!library.value) return;
     const result = await run(() => bridge.configureBrowserCapture({
-      targetId: library.value, collectionId: collection.value || null,
+      targetId: library.value, collectionId: collection.value || null, naming: item('naming').value,
     }));
     if (result) {
       config = result;
       status();
       renderRules();
-      notify('已保存浏览器采集位置。');
+      notify('已保存浏览器采集设置。');
     }
   });
   item('folder').addEventListener('click', () => void run(() => bridge.revealBrowserExtension()));

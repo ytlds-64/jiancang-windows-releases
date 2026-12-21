@@ -3,7 +3,7 @@
 (() => {
   const key = 'jiancang.smart-collections.v1';
   const maximum = 100;
-  const sections = new Set(['all', 'favorites', 'unfiled', 'untagged', 'recent', 'trash', 'collection']);
+  const sections = new Set(['all', 'stash', 'favorites', 'unfiled', 'untagged', 'recent', 'trash', 'collection']);
   const kinds = new Set(['all', 'image', 'video', 'audio', 'pdf', 'document', 'link']);
   const sorts = new Set(['recent', 'name', 'format', 'dimensions', 'rating', 'size', 'date']);
   const studio = window.jiancangStudioDocuments;
@@ -33,6 +33,8 @@
       visual: window.normalizeJianCangVisualFilters(value.visual),
     };
   }
+
+  window.normalizeBrowseCriteria = criteria;
 
   function read() {
     try {

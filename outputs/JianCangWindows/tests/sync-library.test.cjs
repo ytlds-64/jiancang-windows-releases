@@ -354,7 +354,7 @@ test('health check puts a verified mapped fallback first and excludes trash and 
 });
 
 test('Apple titled media keeps the birth ordinal after a rename and rejects cross-post and invalid hints', async t => {
-  for (const hint of [{ key: 'xhs/100000', index: 3 }, { key: 'xhs/200000', index: 1 },
+  for (const hint of [{ key: 'xhs/100000', index: 3, total: 6 }, { key: 'xhs/100000', index: 3 }, { key: 'xhs/200000', index: 1 },
     { key: 'xhs/100000', index: 1.5 }, { key: 'xhs/100000', index: 37 }, undefined]) {
     const root = await workspace(t);
     await publish(root, { counter: 1, number: 20, postPosition: hint,

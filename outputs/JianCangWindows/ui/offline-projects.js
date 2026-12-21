@@ -122,7 +122,15 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
       void bridge.offlineProjects('tick', { boards: localBoards() }).catch(() => {});
     }
   };
-  setTimeout(tick, 3500);
-  setInterval(tick, 60000);
+  let nextTick;
+  function scheduleTick(delay) {
+    clearTimeout(nextTick);
+    nextTick = setTimeout(() => {
+      tick();
+      scheduleTick(60000);
+    }, delay);
+  }
+  window.addEventListener('online', () => scheduleTick(2000));
+  scheduleTick(3500);
   return { open() { search.value = ''; pending.checked = false; dialog.showModal(); request('refresh'); } };
 };

@@ -837,6 +837,8 @@ fn main() {
             let window = if use_webview_drop { window.disable_drag_drop_handler() } else { window };
             let window = window.build()?;
             #[cfg(windows)]
+            window_memory::place(&window)?;
+            #[cfg(windows)]
             if use_webview_drop { desktop::connect_webview_drop(&window); }
             if !use_webview_drop { desktop::connect_drop(&window); }
             #[cfg(windows)]

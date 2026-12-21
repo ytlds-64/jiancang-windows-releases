@@ -67,6 +67,11 @@ test('a collapsed post can restore its first photo and only reports known, bound
     name: '小红书-100000-'+n, ...(n===1 && { name:'renamed',postPosition:{key:'xhs/100000',index:1} })}));
   stacks.project(items);
   assert.deepEqual(stacks.menuStatus('test1').gaps, [2,9]);
+  const hint = items.find(item => item.id === 'test1').postPosition;
+  hint.total = 14;
+  assert.deepEqual(stacks.menuStatus('test1').gaps, [2,9,13,14]);
+  hint.total = 999;
+  assert.deepEqual(stacks.menuStatus('test1').gaps, [2,9]);
   assert.equal(stacks.action('test10','stack-cover'), true);
   assert.equal(stacks.project(items)[0].id, 'test10');
   assert.equal(stacks.menuStatus('test10').restore, true);

@@ -357,17 +357,30 @@ async function applyCuration(rows) {
   if (!result?.ok) throw new Error(result?.message || '应用整理建议失败，请重试。');
   if (result.undoRevision) curationBatches.set(id, { revision: result.undoRevision, count: result.count });
   if (result.state) setState(result.state);
-  return { count: result.count };
+  return { count: result.count, batchId: result.journalID || result.undoRevision };
 }
 
 const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets, getTagManager: () => tags,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
   searchQuery: () => searchInput.value.trim(),
+  openCombined: filter => naturalSearch.combine(filter),
   consumeQuery(value) { if (value && value === searchInput.value.trim()) assetSearch.restore(''); },
   getCollections: () => browseCatalog?.collections || [], canFile: writableAsset,
   thumbnailURL: asset => assetURL('thumbnail', asset),
   libraryLabel: asset => libraryName(state.libraries.find(entry => entry.id === asset.sourceLibraryId)),
   collectionFullPath, applyCuration, canUndoCuration, undoCuration, openAISettings: suggestionTools.settings,
+  async organizationHistory(id, command) {
+    if (!isWritable(state.libraries.find(entry => entry.id === id)) || trashWriteInProgress(id)) {
+      throw new Error('素材库暂不可用，请稍后重试。');
+    }
+    const result = await bridge.mutateLocalLibrary(id, command);
+    if (!result?.ok) throw new Error(result?.message || '整理记录已变化，请重试。');
+    if (command.action === 'undoOrganization') {
+      curationBatches.delete(id);
+      if (result.state) setState(result.state);
+    }
+    return result;
+  },
   onChange({ refresh = false } = {}) {
     selectionKey = '';
     if (!refresh) resetGallery();
@@ -375,7 +388,7 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
     else renderInspector();
   },
 });
-const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: visualReference,
+const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: visualReference, visual,
   scope() {
     const selection = currentSelectionIds();
     // A sentence in the search box is a draft, not a prerequisite for visual matching.
@@ -383,7 +396,9 @@ const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: 
     const current = scope.filter(asset => !asset.trashed && (asset.kind === 'image' || asset.extension === 'livp'));
     const selected = current.filter(asset => selection.has(asset.id));
     const videos = scope.filter(asset => !asset.trashed && asset.kind === 'video');
-    return { current, videos, queryText: searchInput.value.trim(), ...(selected.length > 0 && { selected }) };
+    return { current, videos, contextKey: JSON.stringify([typeof scopeId === 'string' ? scopeId : null, section, collectionId]),
+      folderName: section === 'collection' ? directories.get(collectionId)?.name : '',
+      queryText: searchInput.value.trim(), ...(selected.length > 0 && { selected }) };
   },
   getAsset: naturalSearchAsset,
   getImage: asset => assetURL(asset.kind === 'video' ? 'thumbnail' : 'board-image', asset),
@@ -517,7 +532,9 @@ const savedWorkspaces = window.createJianCangBrowseWorkspace(localStorage);
 const collectionLayouts = window.createJianCangCollectionLayouts(localStorage);
 let scopeId = preferences.scopeId;
 let workspaceRestorePending = true;
-let workspaceSaveTimer;
+let workspaceSaveTimer, sessionSaveTimer;
+const lastSession = window.createBrowseSession(localStorage);
+let startupSession = lastSession.read();
 let reverseSort = false;
 const recentlyViewed = new Map(preferences.recent);
 let lastViewTime = Math.max(0, ...recentlyViewed.values());
@@ -1434,8 +1451,48 @@ function rememberWorkspace() {
   savedWorkspaces.remember(scopeId, { section, collectionId, expanded: [...openedCollections], bookmark });
 }
 
+function saveLastSession() {
+  clearTimeout(sessionSaveTimer);
+  sessionSaveTimer = null;
+  if (!desktopWorkspace || !browseCatalog || workspaceRestorePending || workspace.hidden || visual.comparison) return;
+  const current = captureNavigation();
+  if (!current) return;
+  current.selectedId = batchMode ? null : viewer?.assetId || selectedId;
+  if (viewer && viewer.assetId !== viewer.entryId) {
+    current.bookmark = { id: viewer.assetId, top: viewer.scrollTop, offset: 0 };
+  }
+  lastSession.save(desktopWorkspace.snapshot(current));
+}
+function scheduleSessionSave() {
+  if (!sessionSaveTimer) sessionSaveTimer = setTimeout(saveLastSession, 180);
+}
+
 function restoreWorkspace(entries, registered) {
   if (!workspaceRestorePending) return null;
+  const session = startupSession;
+  const savedTab = session?.current.snapshot;
+  if (savedTab && savedTab.view.scopeId === scopeId) {
+    const {view, bookmark} = savedTab;
+    const owner = view.collectionId?.startsWith('library:') ? view.collectionId.slice(8) : view.collectionId?.split(':', 1)[0];
+    const required = owner || scopeId || bookmark?.id?.split(':', 1)[0];
+    if (required && registered.has(required) && !entries.some(entry => entry.libraryId === required)
+        && state.libraries.find(entry => entry.id === required)?.status !== 'unavailable') return null;
+    startupSession = null;
+    if (view.section !== 'collection' || directories.has(view.collectionId)) {
+      workspaceRestorePending = false;
+      section = view.section;
+      collectionId = view.collectionId;
+      for (const id of savedTab.expanded) openedCollections.add(id);
+      revealCollectionAncestors(collectionId);
+      beforeSmart = smart.restoreActive(savedTab.smartId) ? savedTab.beforeSmart : null;
+      useFilterValues(view);
+      selectedId = savedTab.selectedId;
+      photoStacks.restoreExpanded(session.groups);
+      desktopWorkspace.resume(session, registered);
+      return bookmark;
+    }
+  }
+  startupSession = null;
   const saved = savedWorkspaces.read(scopeId);
   if (!saved) { workspaceRestorePending = false; return null; }
   const owner = saved.collectionId?.startsWith('library:') ? saved.collectionId.slice('library:'.length) :
@@ -1512,6 +1569,9 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
       if (sameView && shape === navigationShapeKey) refreshNavigationCounts();
       else renderNavigation();
       navigationShapeKey = shape;
+      // Measure the first grid with both panels and the restored tab strip in place.
+      // Otherwise a wider temporary grid clamps deep bookmarks before the inspector opens.
+      if (restore) updateInspectorVisibility();
       renderGallery({ animate: sameView, preserveViewport: sameView });
       continuous.restoreBookmark(restore);
       if (scopeChanged) motion(scrollingGallery, [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1 }]);
@@ -3198,6 +3258,7 @@ function galleryTitle() {
 }
 
 function renderGallery({ animate = true, preserveViewport = false, animateStacks = false } = {}) {
+  scheduleSessionSave();
   if (!browseCatalog) return;
   cancelMarquee();
   galleryTitle();
@@ -3209,10 +3270,9 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   visiblePositions.clear();
   visibleAssets.forEach((asset, index) => visiblePositions.set(asset.id, index));
   if (batchMode) {
-    const visible = new Set(visibleAssets.map(asset => asset.id));
-    const remaining = new Set([...batchIds].filter(id => visible.has(id)));
+    const remaining = new Set([...batchIds].filter(id => visiblePositions.has(id)));
     storeAssetSelection(remaining, remaining.has(selectedId) ? selectedId : remaining.values().next().value);
-    if (!visible.has(batchAnchor)) batchAnchor = selectedId;
+    if (!visiblePositions.has(batchAnchor)) batchAnchor = selectedId;
   }
   previewableAssets = visibleAssets.filter(canPreview);
   previewIndices.clear();
@@ -3320,6 +3380,7 @@ function currentSelectionIds() {
 }
 
 function applyAssetSelection(ids, primary) {
+  scheduleSessionSave();
   storeAssetSelection(ids, primary);
   continuous.setSelection(selectedId);
   continuous.setBatchSelection(batchMode ? batchIds : null);
@@ -6617,11 +6678,16 @@ function currentViewerAsset() { return assetById.get(viewer?.assetId); }
 scrollingGallery.addEventListener('scroll', () => {
   clearTimeout(workspaceSaveTimer);
   workspaceSaveTimer = setTimeout(rememberWorkspace, 180);
+  scheduleSessionSave();
 }, { passive: true });
 byId('collection-tree').addEventListener('click', event => {
   if (event.target.closest('button.collection-toggle')) rememberWorkspace();
 });
 window.addEventListener('pagehide', rememberWorkspace);
+window.addEventListener('pagehide', saveLastSession);
+window.addEventListener('blur', saveLastSession);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveLastSession(); });
+byId('collection-tree').addEventListener('click', scheduleSessionSave);
 byId('shortcut-help').addEventListener('click', openHelp);
 byId('shortcut-close').addEventListener('click', () => shortcutDialog.close());
 const ratingAutoAdvance = byId('keyboard-rating-auto-advance');

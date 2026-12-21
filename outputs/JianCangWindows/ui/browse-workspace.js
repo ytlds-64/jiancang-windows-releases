@@ -45,6 +45,46 @@
     };
   };
 
+  // The session is device-local. Never serialize the viewer, media, drafts or pending bulk actions.
+  const sessionKey = 'jiancang-last-tabs-v1';
+  const cleanID = value => validCollectionKey(value) ? value : null;
+  function cleanTab(tab) {
+    const source = tab?.snapshot;
+    const view = window.normalizeBrowseCriteria(source?.view);
+    if (!view || view.scopeId !== source.view.scopeId || (view.section === 'collection' && !view.collectionId)) return null;
+    const beforeSmart = window.normalizeBrowseCriteria(source.beforeSmart);
+    const expanded = Array.isArray(source.expanded) ? source.expanded.filter(validCollectionKey).slice(-maximumExpanded) : [];
+    return { title: typeof tab.title === 'string' ? tab.title.slice(0, 256) : '素材',
+      snapshot: { view, smartId: cleanID(source.smartId), beforeSmart, expanded,
+        selectedId: cleanID(source.selectedId), bookmark: validBookmark(source.bookmark) } };
+  }
+  window.createBrowseSession = function (storage) {
+    let previous = '';
+    return {
+      save(session) {
+        try {
+          const value = JSON.stringify(session);
+          if (value === previous) return;
+          if (value.length > 524288) { storage.removeItem(sessionKey); previous = ''; return; }
+          storage.setItem(sessionKey, value);
+          previous = value;
+        } catch { /* A full or read-only profile must not block browsing. */ }
+      },
+      read() {
+        try {
+          const raw = storage.getItem(sessionKey);
+          if (!raw || raw.length > 524288) return null;
+          const state = JSON.parse(raw);
+          if (!Array.isArray(state.tabs) || state.tabs.length > 24 || !Number.isInteger(state.index)) return null;
+          const tabs = state.tabs.map(cleanTab);
+          const current = tabs[state.index];
+          if (!current) return null;
+          return { current, tabs: tabs.filter(Boolean), groups: Array.isArray(state.groups) ? state.groups : [] };
+        } catch { return null; }
+      },
+    };
+  };
+
   const layoutsKey = 'jiancang-collection-layouts-v1';
   const maximumLayouts = 512;
   const layouts = new Set(['masonry', 'rows', 'list']);

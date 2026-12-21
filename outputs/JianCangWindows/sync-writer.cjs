@@ -10,6 +10,7 @@ const { readWriteState, validateWriteOperation, conflictChoice, confirmDeletionC
   syncDeviceMetadata, writeSyncDeviceProfile } = require('./sync-library.cjs');
 const { openContainedFile } = require('./original-file.cjs');
 const { webURL } = require('./local-workflow.cjs');
+const { postKey } = require('./ui/photo-stacks.js');
 const { tagChangePlan, tagMergePlan, curationPlan } = require('./tag-actions.cjs');
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -358,7 +359,7 @@ const historyTypes = new Map([
   ['deletedAt', 'double'], ['parentID', 'string'], ['colorHex', 'string'],
 ]);
 
-function historyPayload(state, changes, versionFor) {
+function historyPayload(state, changes, versionFor, action) {
   const changesets = [];
   for (const { kind, id, operationId, changes: fields } of changes) {
     if (kind === 'collection' && fields.life?.bool?._0 === true && !state.entities.collection.has(id)) {
@@ -373,6 +374,9 @@ function historyPayload(state, changes, versionFor) {
       deltas.push({ field, before: before.value, after, prior: versionFor(before.operation, field), next: operationId });
     }
     changesets.push({ kind, id, fields: deltas });
+  }
+  if (changesets.length && ['edit', 'rename', 'applySuggestion', 'applyCuration', 'mergeTags', 'changeTag'].includes(action)) {
+    changesets[0].journal = { action, time: Date.now() };
   }
   const payload = JSON.stringify(changesets);
   return Buffer.byteLength(payload) <= maximumHistoryBytes ? {
@@ -726,6 +730,7 @@ class DirectorySyncWriter {
       const operation = { version: 1, id: change.operationId ?? randomUUID(), libraryID: producer.library_id,
         deviceID: producer.device_id, counter: ++counter, clock: { ...clock, [producer.device_id]: counter },
         entityKind: change.kind, entityID: change.id, changes: change.changes,
+        ...(change.postPosition && { postPosition: change.postPosition }),
         ...(change.asset && { asset: change.asset }), ...(this.device && { device: this.device }) };
       validateWriteOperation(operation);
       const payload = JSON.stringify(operation);
@@ -757,7 +762,8 @@ class DirectorySyncWriter {
         }
       }
       if (replay) {
-        this.#db.prepare('UPDATE edit_history SET undone = ? WHERE id = ?').run(replay.undone, replay.id);
+        if (replay.discard) this.#db.prepare('DELETE FROM edit_history WHERE id = ?').run(replay.id);
+        else this.#db.prepare('UPDATE edit_history SET undone = ? WHERE id = ?').run(replay.undone, replay.id);
         const save = this.#db.prepare('INSERT INTO edit_history_aliases VALUES (?, ?, ?, ?, ?)');
         for (const { operation, historyAliases } of operations) {
           const fields = JSON.stringify(historyAliases);
@@ -932,6 +938,9 @@ class DirectorySyncWriter {
   mutate(entry, command) {
     return this.#run(async () => {
       const { state, producer } = await this.#latest(entry);
+      if (command?.action === 'organizationHistory' || command?.action === 'undoOrganization') {
+        return this.#organizationHistory(entry, state, producer, command);
+      }
       if (command?.action === 'undo' || command?.action === 'redo') {
         return this.#replayHistory(entry, state, producer, command);
       }
@@ -946,7 +955,7 @@ class DirectorySyncWriter {
         let history = null;
         if (historyActions.has(command.action)) {
           for (const change of changes) change.operationId = randomUUID();
-          history = historyPayload(state, changes, this.#historyVersion(entry.libraryId));
+          history = historyPayload(state, changes, this.#historyVersion(entry.libraryId), command.action);
           if (!history && ['applyCuration', 'mergeTags'].includes(command.action)) {
             throw new Error('无法完整记录本次整理的撤销信息，请检查同步冲突或分批应用。');
           }
@@ -961,6 +970,51 @@ class DirectorySyncWriter {
       if (['applyCuration', 'mergeTags'].includes(command.action)) delete status.undoRevision;
       return { ...result, revision, ...status };
     });
+  }
+
+  async #organizationHistory(entry, state, producer, command) {
+    const libraryId = entry.libraryId;
+    const records = this.#db.prepare('SELECT id, payload FROM edit_history WHERE library_id = ? AND undone = 0 ORDER BY id DESC').all(libraryId);
+    const batches = [];
+    for (const record of records) {
+      const id = String(record.id);
+      if (command.action === 'undoOrganization' && command.batch !== id) continue;
+      const groups = JSON.parse(record.payload);
+      const journal = groups[0]?.journal;
+      if (!journal) continue;
+      const atomic = groups.some(group => group.birth) || journal.action === 'mergeTags';
+      if (command.action === 'organizationHistory') {
+        const rows = groups.filter(group => group.kind === 'asset').map(group => {
+          const asset = state.assets.get(group.id);
+          return { id: group.id, name: asset?.name ?? '不可用素材', folders: asset?.collectionIds ?? [],
+            fields: group.fields.map(({ field, before, after }) => ({ key: field, before, after })) };
+        });
+        batches.push({ ...journal, id, atomic, rows });
+        continue;
+      }
+      // Validate the original register version as well as the value. Never
+      // accept an inverse payload supplied by the renderer.
+      const version = this.#historyVersion(libraryId);
+      let accepted = groups, skipped = 0;
+      if (!atomic) {
+        accepted = [];
+        for (const group of groups) {
+          if (!state.assets.has(group.id) || state.assets.get(group.id).trashed) { skipped++; continue; }
+          const fields = group.fields.filter(field => historyMutation(state, [{ ...group, fields: [field] }], true, version));
+          if (fields.length !== group.fields.length) skipped++;
+          if (fields.length) accepted.push({ ...group, fields });
+        }
+      } else if (groups.some(group => group.kind === 'asset' && (!state.assets.has(group.id) || state.assets.get(group.id).trashed))) {
+        throw new Error('部分素材已移除，本次未撤销。');
+      }
+      const changes = historyMutation(state, accepted, true, version);
+      if (!changes?.length) throw new Error('相关资料已有新变化，本次未撤销。');
+      this.#queue(producer, state, changes, { replay: { id: record.id, undone: 1, discard: skipped > 0 } });
+      await this.#drain(entry, producer, state);
+      return { count: accepted.filter(group => group.kind === 'asset').length, skipped, ...this.status(libraryId) };
+    }
+    if (command.action === 'undoOrganization') throw new Error('整理记录已失效，请刷新。');
+    return { batches };
   }
 
   async #replayHistory(entry, state, producer, command) {
@@ -1054,7 +1108,10 @@ class DirectorySyncWriter {
             favorite: flag(input.favorite === true), rating: integer(rating(input.rating ?? 0)), sourceURL: optionalString(sourceURL),
             eagleID: optionalString(input.eagleID ? text(input.eagleID, 1024) : null), createdAt: double(created), deletedAt: nullValue(),
           });
-          changes.push({ ...assetChange(state, id, delta, descriptor), operationId: input.jobId });
+          const hint = input.postPosition;
+          const postPosition = hint && hint.key === postKey(sourceURL) && /^(xhs|dy)\//.test(hint.key) &&
+            Number.isInteger(hint.index) && hint.index > 0 && hint.index <= 36 ? { key: hint.key, index: hint.index } : undefined;
+          changes.push({ ...assetChange(state, id, delta, descriptor), operationId: input.jobId, postPosition });
         }
         const staged = path.basename(prepared.file);
         if (!stagingFile.test(staged) || path.relative(prepared.file, path.join(this.staging, staged)) !== '') {

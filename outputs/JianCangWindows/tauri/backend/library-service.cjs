@@ -26,7 +26,7 @@ const trashCheckInterval = 60 * 60 * 1000;
 const localImportRefreshInterval = 1500;
 const syncImportRefreshInterval = 10_000;
 const localActions = new Set(['edit', 'trash', 'restore', 'rename', 'planRename', 'planTagChange', 'changeTag', 'planTagMerges', 'mergeTags',
-  'createCollection', 'editCollection', 'deleteCollection', 'undo', 'redo', 'applySuggestion', 'applyCuration']);
+  'createCollection', 'editCollection', 'deleteCollection', 'undo', 'redo', 'applySuggestion', 'applyCuration', 'organizationHistory', 'undoOrganization']);
 const eagleBulkFields = new Set(['action', 'ids', 'expected', 'rating', 'note', 'sourceURL', 'addTags', 'removeTags',
   'addCollectionIds', 'removeCollectionIds', 'numberStack', 'name']);
 const externalOpenExtensions = new Set([
@@ -514,11 +514,12 @@ class LibraryService {
       }
       mutation = { ...command, mediaRevisions, purgeRootIdentity: catalog.identity };
     }
-    if (['undo', 'redo'].includes(command.action)) {
+    if (['undo', 'redo', 'undoOrganization'].includes(command.action)) {
       const { pending, running } = this.queue.summary(id);
       if (pending || running) throw new Error('请等待当前导入结束后再撤销或重做。');
     }
     const result = await this.commitMutation(entry, mutation);
+    if (command.action === 'organizationHistory') return { ok: true, ...result };
     if (!['planRename', 'planTagChange', 'planTagMerges'].includes(command.action)) {
       // The confirmed trash operation already needs a verified snapshot; cover the watcher events it reads.
       await this.refreshEntry(entry, { coverWatchChanges: command.action === 'trash' && !(result.pending > 0) });
@@ -791,6 +792,7 @@ class LibraryService {
       const entry = this.writable(targetId);
       if (input.kind === 'image') {
         if (source.postName) input.name = source.postName;
+        if (source.postPosition) input.postPosition = source.postPosition;
         if (source.postNote) input.note = source.postNote;
       }
       const result = await this.commitImport(entry, task, { ...input, tags: task.tags });

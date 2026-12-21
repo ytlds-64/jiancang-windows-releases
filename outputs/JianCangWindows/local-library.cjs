@@ -812,6 +812,80 @@ function expireLocalTrash(root, { expectedLibraryId, expectedIdentity, mediaRevi
   });
 }
 
+
+const journalFields = ['name', 'tags', 'note', 'collectionIds', 'favorite', 'rating', 'sourceURL'];
+const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// Walk the local undo stack in reverse. The next snapshot of each asset is
+// exactly its post-edit state, even when later batches touched different fields.
+function localJournal(manifest, target) {
+  const projected = new Map();
+  const batches = [];
+  for (let index = manifest.undo.length - 1; index >= 0; index--) {
+    const entry = manifest.undo[index];
+    const rows = [];
+    for (const [id, before] of entry.assets) {
+      const after = projected.get(id) || manifest.assets[id];
+      projected.set(id, before);
+      if (!after || !entry.journal || (target && target !== entry.journal.id)) continue;
+      const fields = journalFields.filter(key => !sameValue(before[key], after[key]))
+        .map(key => ({ key, before: before[key], after: after[key] }));
+      if (fields.length) rows.push({ id, name: before.name, folders: before.collectionIds, fields });
+    }
+    if (rows.length && typeof entry.journal.id === 'string') {
+      batches.push({ id: entry.journal.id, time: entry.journal.time, action: entry.journal.action,
+        atomic: entry.collections.length > 0 || entry.journal.action === 'mergeTags', rows });
+    }
+  }
+  return batches;
+}
+
+function undoLocalJournal(manifest, command, expired) {
+  const index = manifest.undo.findIndex(entry => entry.journal?.id === command.batch);
+  const batch = typeof command.batch === 'string' && localJournal(manifest, command.batch)[0];
+  if (index < 0 || !batch || command.revision !== String(manifest.revision)) throw new Error('记录已变化，请重新打开整理历史。');
+  const entry = manifest.undo[index];
+  const latest = index === manifest.undo.length - 1;
+  if (entry.collections.length && !latest) throw new Error('此批涉及新建集合，请先撤销后续操作。');
+  const subsequent = new Map();
+  for (const newer of manifest.undo.slice(index + 1)) {
+    for (const [id, snapshot] of newer.assets) {
+      if (!subsequent.has(id)) subsequent.set(id, []);
+      subsequent.get(id).push(snapshot);
+    }
+  }
+  let count = 0, skipped = 0;
+  for (const row of batch.rows) {
+    const current = manifest.assets[row.id];
+    let changed = false, conflict = false;
+    if (!current || current.trashed) { skipped++; continue; }
+    for (const { key, before, after } of row.fields) {
+      const newer = subsequent.get(row.id) || [];
+      if (!sameValue(current[key], after) || newer.some(asset => !sameValue(asset[key], after)) ||
+          (key === 'collectionIds' && before.some(folder => !manifest.collections[folder]))) {
+        conflict = true;
+        continue;
+      }
+      if (!latest) {
+        // Rebase subsequent undo snapshots so they cannot resurrect this change.
+        current[key] = before;
+        for (const snapshot of newer) snapshot[key] = before;
+      }
+      changed = true;
+    }
+    if (conflict) skipped++;
+    if (changed) count++;
+  }
+  if (!count || (skipped && (latest || batch.atomic))) throw new Error('相关资料已有新变化，本次未撤销。');
+  if (latest) undoLatest(manifest, expired);
+  else {
+    expired.push(...dropRedo(manifest));
+    manifest.undo.splice(index, 1);
+    for (const [, asset] of entry.assets) expired.push(asset);
+  }
+  return { count, skipped };
+}
+
 function mutateLocalLibrary(root, command) {
   if (!isRecord(command)) throw new Error('操作参数不正确。');
   return queueWrite(root, async () => {
@@ -825,9 +899,21 @@ function mutateLocalLibrary(root, command) {
       return { pendingPurge, revision: String(manifest.revision), message: pendingPurge ?
         `仍有 ${pendingPurge} 份原件等待清理，请检查文件占用和权限后重试。` : '回收站原件已清理。' };
     }
+    if (command.action === 'organizationHistory') {
+      return { batches: localJournal(manifest), revision: String(manifest.revision) };
+    }
+    if (command.action === 'undoOrganization') {
+      const expired = [];
+      const result = undoLocalJournal(manifest, command, expired);
+      await commit(root, identity, manifest, expired);
+      return { ...result, revision: String(manifest.revision) };
+    }
     const group = command.action === 'applySuggestion' && typeof command.undoGroup === 'string' &&
       /^suggestions:[a-f0-9-]{36}$/.test(command.undoGroup) ? command.undoGroup : null;
     const changes = undoRecord(group);
+    if (['edit', 'rename', 'applySuggestion', 'applyCuration', 'mergeTags', 'changeTag'].includes(command.action)) {
+      changes.journal = { id: randomUUID(), time: Date.now(), action: command.action };
+    }
     const expired = [];
     let result;
     switch (command.action) {
@@ -886,6 +972,7 @@ function mutateLocalLibrary(root, command) {
     if (result.undone || result.redone || recordUndo(manifest, changes, expired)) {
       await commit(root, identity, manifest, expired);
       if (['applyCuration', 'mergeTags'].includes(command.action)) result.undoRevision = String(manifest.revision);
+      if (command.action === 'applyCuration') result.journalID = changes.journal.id;
     }
     return { ...result, revision: String(manifest.revision) };
   });
@@ -1103,7 +1190,9 @@ function importLocalAsset(root, input) {
       sourceURL, trashed: false, duration: Number.isFinite(input.duration) && input.duration >= 0 ? input.duration : null,
     };
     const key = postKey(sourceURL);
-    const ordinal = position(name, key);
+    const hint = input.postPosition;
+    const ordinal = key && /^(xhs|dy)\//.test(key) && hint?.key === key && Number.isInteger(hint.index) &&
+      hint.index > 0 && hint.index <= 36 ? hint.index : position(name, key);
     if (ordinal) asset.postPosition = { key, index: ordinal };
     const originalRoot = path.join(root, ORIGINALS);
     const originalIdentity = await directoryIdentity(originalRoot);

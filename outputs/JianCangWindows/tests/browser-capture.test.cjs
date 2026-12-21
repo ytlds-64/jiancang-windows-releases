@@ -583,4 +583,12 @@ test('post probe only reuses matching originals after authorization and preserve
   assert.equal(imported.length,1);
   assert.equal(imported[0].source.postName,'小红书-123456-2');
   assert.equal(imported[0].source.postNote,'标题');
+  await bridge.configure({targetId, naming:'platformTitle'});
+  const retry = {...second, probePost:false, requestId:randomUUID(), postNote:'雨天/街角 - 小红书\n说明',
+    imageData:'data:image/png;base64,' + pngBase64};
+  assert.equal((await request('capture',retry,token)).status,200);
+  assert.equal(imported[1].source.postName, '小红书-雨天_街角-02');
+  assert.deepEqual(imported[1].source.postPosition, {key:'xhs/123456',index:2});
+  assert.equal((await (await request('capture-status',{...probe,requestId:randomUUID()},token)).json()).existing,true);
+  assert.equal(bridge.status().naming, 'platformTitle');
 });
