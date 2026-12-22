@@ -114,6 +114,17 @@ async function groupVisual(references, indexed, removed, signal, advance) {
   }
   const groups = [...byPreview].flatMap(([hash, rows]) => rows.length > 1
     ? [{ id: `preview-${hash}`, kind: 'same-preview', members: rows.map(row => row.ref) }] : []);
+  const native = byPreview.size >= 256 && await require('./tauri/backend/compute.cjs')
+    .nativeSimilarity(Array.from(byPreview.values(), rows => rows[0]), signal);
+  if (native) {
+    for (const cluster of native) {
+      if (cluster.length < 2) continue;
+      const members = cluster.map(row => row.ref);
+      groups.push({ id: `similar-${key(members[0])}`, kind: 'similar-image', members });
+    }
+    advance(Array.from(byPreview.values()).reduce((sum, rows) => sum + rows.length, 0));
+    return groups;
+  }
   const buckets = Array.from({ length: 4 }, () => new Map());
   const clusters = [];
   let strides = 0;

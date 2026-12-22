@@ -10,6 +10,7 @@ const { openContainedFile, openVerifiedOriginal, exportVerified, exportReadOnly,
 const { folderIdentity } = require('../../library-watcher.cjs');
 const { readLivePhotoPart } = require('../../live-photo.cjs');
 const { isTextPreview, readTextPreview } = require('../../text-preview.cjs');
+const { PreviewCache, DecodeQueue } = require('./preview-budget.cjs');
 const { createThumbnailCache } = require('../../thumbnail-cache.cjs');
 const { toolInputProtocol } = require('../../video-trim.cjs');
 const { publishSyncPreview, maxSyncPreviewBytes, isSyncPreviewJPEG } = require('../../sync-upload.cjs');
@@ -396,7 +397,7 @@ function posterQueueBusy() {
 }
 
 function mediaHandler(service) {
-  const cache = new Map();
+  const cache = new PreviewCache(48 * 1024 * 1024, 64);
   const jobs = new Map();
   const disk = createThumbnailCache(path.join(service.profile, 'thumbnail-cache-v1'), { maxEntryBytes: thumbnailBytes + 1 });
   const posterJobs = new Map();
@@ -409,8 +410,7 @@ function mediaHandler(service) {
   const previewUploads = new Map();
   const previewUploadHistory = new Map();
   let publishingPreviews = false;
-  let decodeQueue = Promise.resolve();
-  let queuedDecodes = 0;
+  const decodeQueue = new DecodeQueue();
   let pendingStillBytes = 0;
   let generation = 0;
   let clearing = null;
@@ -565,7 +565,6 @@ function mediaHandler(service) {
   }
 
   function rememberThumbnail(key, bytes) {
-    if (cache.size >= 64) cache.delete(cache.keys().next().value);
     cache.set(key, bytes);
   }
 
@@ -694,7 +693,14 @@ function mediaHandler(service) {
     }
     if (cache.has(key)) return cache.get(key);
     if (asset.kind === 'video') return requestVideoPoster(original, rendition, key, posterRequest);
-    if (jobs.has(key)) return jobs.get(key);
+    const priority = posterRequest?.priority ?? (edge > 640 ? 3 : 2);
+    const existing = jobs.get(key);
+    if (existing) {
+      existing.priority = Math.max(existing.priority, priority);
+      decodeQueue.promote(key, priority);
+      return existing.promise;
+    }
+    const task = { priority };
     const stillSize = still?.length ?? 0;
     if (pendingStillBytes + stillSize > imageThumbnailLimit) return null;
     pendingStillBytes += stillSize;
@@ -709,9 +715,7 @@ function mediaHandler(service) {
         if (started === generation) rememberThumbnail(key, stored.bytes);
         return stored.bytes;
       }
-      if (queuedDecodes >= 32) return null;
-      queuedDecodes++;
-      const decodeJob = decodeQueue.then(async () => {
+      return decodeQueue.submit(key, task.priority, async () => {
         signal.throwIfAborted();
         await checkFolder(library);
         const decode = waveform ? input => audioWaveform(service.ffmpeg, input, signal)
@@ -726,14 +730,13 @@ function mediaHandler(service) {
           await disk.set(key, { bytes, type: waveform ? waveformType : 'image/jpeg' });
         }
         return bytes;
-      }).catch(() => null).finally(() => { queuedDecodes--; });
-      decodeQueue = decodeJob;
-      return decodeJob;
+      });
     })().catch(() => null).finally(() => {
       pendingStillBytes -= stillSize;
       jobs.delete(key);
     });
-    jobs.set(key, job);
+    task.promise = job;
+    jobs.set(key, task);
     return job;
   }
 
@@ -843,7 +846,7 @@ function mediaHandler(service) {
       }
     }
     if (imageRoles.has(role) && heifExtensions.has(asset.extension)) {
-      const bytes = await generateThumbnail(original, role === 'thumbnail' ? 640 : 1600);
+      const bytes = await generateThumbnail(original, role === 'thumbnail' ? 640 : 1600, undefined, posterRequest);
       signal.throwIfAborted();
       if (!bytes) throw new Error('此 HEIC 图片暂不支持预览。');
       sendThumbnailJPEG(request, response, original, bytes, role === 'thumbnail');
@@ -855,7 +858,7 @@ function mediaHandler(service) {
         const motion = role === 'live-motion';
         const resource = await readLivePhotoPart(handle, asset.byteCount, motion ? 'movie' : 'still', signal);
         if (!motion && heifExtensions.has(resource.extension)) {
-          const bytes = await generateThumbnail(original, role === 'thumbnail' ? 640 : 1600, resource.bytes);
+          const bytes = await generateThumbnail(original, role === 'thumbnail' ? 640 : 1600, resource.bytes, posterRequest);
           signal.throwIfAborted();
           if (!bytes) throw new Error('此实况照片的 HEIC 封面暂不支持预览。');
           sendThumbnailJPEG(request, response, original, bytes, role === 'thumbnail');

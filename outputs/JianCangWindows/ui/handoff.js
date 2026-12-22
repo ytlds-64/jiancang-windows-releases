@@ -21,6 +21,26 @@
       seconds: Number.isFinite(p.seconds) && p.seconds >= 0 && p.seconds < 604800 ? p.seconds : 0 };
   }
 
+  function batchReview({batch,entries}) {
+    const r = batch?.review;
+    if (batch?.version !== 1 || !platforms.includes(batch.platform) ||
+        r?.version !== 1 || !platforms.includes(r.platform) || !Number.isSafeInteger(r.updatedMS) ||
+        r.updatedMS <= 0 || r.updatedMS > Date.now()+300000 ||
+        !['reviewing','ready','missing','delivered'].includes(r.stage) || !Array.isArray(entries)) return null;
+    const order = entries.map(item=>item.assetID);
+    const valid = new Set(order);
+    if (valid.size !== entries.length || entries.length > 500 || !order.every(id=>typeof id==='string' && hash.test(id))) return null;
+    for (const list of [r.selectedIDs,r.revisitIDs,r.seenIDs]) {
+      if (!Array.isArray(list) || list.length>valid.size || new Set(list).size!==list.length ||
+          list.some(id=>!valid.has(id))) return null;
+    }
+    const selected = new Set(r.selectedIDs);
+    if (r.revisitIDs.some(id=>selected.has(id)) || (!selected.size && ['ready','delivered'].includes(r.stage))) return null;
+    const label = {reviewing:'复选中',ready:'待交付',missing:'待补件',delivered:'已交付'}[r.stage];
+    return {version:1,stage:r.stage,platform:r.platform,updatedMS:r.updatedMS,selectedIDs:order.filter(id=>selected.has(id)),
+      revisitIDs:r.revisitIDs,seenIDs:r.seenIDs,label};
+  }
+
   function pendingBatches(rows) {
     const batches = [];
     for (const row of rows) {
@@ -32,7 +52,9 @@
             !Array.isArray(entries) || !entries.length || entries.length>500 ||
             entries.some(entry=>typeof entry?.assetID!=='string' || !hash.test(entry.assetID)) ||
             new Set(entries.map(item=>item.assetID)).size!==entries.length) continue;
-        batches.push({id:row.id, platform:batch.platform, updatedMS:batch.updatedMS, ids:entries.map(item=>item.assetID)});
+        const review = batchReview({batch,entries});
+        batches.push({id:row.id, platform:batch.platform, updatedMS:review?.updatedMS ?? batch.updatedMS,
+          ...(review && {review}), ids:entries.map(item=>item.assetID)});
       } catch { /* A malformed shortlist never blocks resuming playback. */ }
     }
     return batches.sort((a,b)=>b.updatedMS-a.updatedMS).slice(0,20);
@@ -157,7 +179,7 @@
               const assets = batch.ids.map(id=>getAsset(source.id,id));
               const missing = assets.filter(item=>!item || item.trashed).length;
               const offline = assets.filter(item=>item && !item.trashed && item.available===false && item.kind!=='link').length;
-              const details = [batch.platform,new Date(batch.updatedMS).toLocaleString(),batch.ids.length+' 份',
+              const details = [batch.review?.label,batch.platform,new Date(batch.updatedMS).toLocaleString(),batch.ids.length+' 份',
                 missing && missing+' 份已删除或未同步',offline && offline+' 份原件暂不可读'].filter(Boolean);
               const jump = add(options,'button',details.join(' · '),'outline-button');
               jump.onclick = () => {
@@ -206,7 +228,8 @@
     };
   }
   if (typeof window !== 'undefined') window.createBrowseHandoff = create;
-  if (typeof module !== 'undefined') module.exports = { decode, create, pendingBatches };
+  if (typeof window !== 'undefined') window.jianCangBatchReview = batchReview;
+  if (typeof module !== 'undefined') module.exports = { decode, create, pendingBatches, batchReview };
 })();
 
 // Format-6 post covers. Pages belong to an installation, not a browser session.

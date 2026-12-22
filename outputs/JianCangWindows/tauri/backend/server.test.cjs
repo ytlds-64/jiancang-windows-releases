@@ -103,6 +103,12 @@ test('Tauri reads one catalog at startup and polls only for a different state', 
     const compact = await command('library:state', { compact: true });
     assert.equal('library' in compact, false);
     assert.equal(compact.libraryRevision, initial.libraryRevision);
+    const catalogVersions = compact.catalogs.map(c => [c.libraryId, c.revision, c.library.syncConflicts ?? null]);
+    const delta = await command('library:state', { compact: true, catalogVersions });
+    assert.ok(delta.catalogs.every(c => c.reused && !c.library));
+    assert.equal(delta.catalogs.length, compact.catalogs.length);
+    catalogVersions[0][2] = -1;
+    assert.deepEqual((await command('library:state', { compact: true, catalogVersions })).catalogs[0], compact.catalogs[0]);
     assert.deepEqual(await command('library:state', { compact: true, knownRevision: compact.libraryRevision }),
       { notModified: true });
     await poll();

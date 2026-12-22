@@ -1,0 +1,41 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+function gallery(entries) {
+  const src = fs.readFileSync(path.join(__dirname, '../ui/renderer.js'), 'utf8');
+  const scope = { browseCatalog: { assets: entries }, assetFilters: { kind: 'all', matches: () => true },
+    assetSearch: { matcher: () => null, pdfTerms: () => null }, smart: { matcher: () => null },
+    section: 'all', collectionId: null, directories: {}, insideView: () => true, visual: { matches: () => true },
+    pdfTextIndex: { update() {} }, sortSelect: { value: 'name' }, recentlyViewed: new Map(), reverseSort: false,
+    collator: new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' }) };
+  return Object.assign(scope, { query: Function('scope', 'with(scope){'+src.slice(src.indexOf('let browseOrder ='),src.indexOf('function formatBytes('))+';return browseAssets}')(scope) });
+}
+test('ordering reuses only immutable catalog order, respects transient filters and rank overrides', () => {
+  const data = ['春季10','夏','春季2','春季2'].map((name,id) => ({ id, name, importedAt: String(id), rating: id }));
+  const scope = gallery(data);
+  const ids = () => scope.query().map(x => x.id);
+  assert.deepEqual(ids(), [3,2,0,1]);
+  scope.query().reverse();
+  scope.assetSearch.matcher = () => a => a.name.startsWith('春');
+  assert.deepEqual(ids(), [3,2,0]);
+  scope.reverseSort = true;
+  assert.deepEqual(ids(), [0,3,2]);
+  scope.assetSearch.matcher = () => null;
+  scope.reverseSort = false;
+  scope.visual.comparison = {ranks:new Map([[0,0],[1,1],[2,2],[3,3]])};
+  assert.deepEqual(ids(), [0,1,2,3]);
+  scope.visual.comparison = null;
+  scope.sortSelect.value = 'rating';
+  assert.deepEqual(ids(), [3,2,1,0]);
+  scope.browseCatalog.assets = [{...data[0],rating:5},...data.slice(1)];
+  assert.deepEqual(ids(), [0,3,2,1]);
+  scope.section = scope.sortSelect.value = 'recent';
+  scope.recentlyViewed = new Map([[1,5],[2,10],[3,1],[0,2]]);
+  assert.deepEqual(ids(), [2,1,0,3]);
+  scope.recentlyViewed.set(0,99);
+  assert.deepEqual(ids(), [0,2,1,3]);
+  assert.deepEqual(data.map(x => x.id),[0,1,2,3]);
+});

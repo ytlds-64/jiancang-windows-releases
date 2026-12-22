@@ -1,4 +1,4 @@
-# 见藏 Windows 0.55.0 源码
+# 见藏 Windows 0.60.0 源码
 
 此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Node.js 素材服务、Edge / Chrome 采集插件 1.4.8、构建与安装打包脚本和自动化测试。
 
@@ -6,6 +6,14 @@
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取 Node.js Windows x64 运行时、依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.60.0 大库浏览、预览调度与选片交接
+
+- 改善重复查询和切换集合时的排序开销。刷新多个库时跳过未变化的目录数据，必要时重新加载。
+- 优先处理可见预览，限制后台缩略图处理的并发和内存占用。
+- 在「跨端接续」打开整理批次，可按清单顺序恢复已入选项，核对后标记待补件或已交付。请将参与编辑的设备一并升级，旧版重写批次可能清除复选进度。
+
+正式版继续使用 Tauri 和 Node.js。仓库中的 Rust 候选计算与检索程序供对照测试，正式安装包未启用。
 
 ## 0.55.0 继续上次浏览
 

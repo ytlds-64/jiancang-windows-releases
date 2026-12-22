@@ -1577,6 +1577,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
       if (scopeChanged) motion(scrollingGallery, [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1 }]);
     } else renderGalleryGrid({ importsOnly: true, preserveViewport: true });
   } else {
+    browseOrder = null;
     browseCatalog = null;
     workspaceRestorePending = true;
     navigationHistory.back.length = navigationHistory.forward.length = 0;
@@ -2823,24 +2824,10 @@ function visualScopeAssets() {
   return browseCatalog?.assets.filter(asset => !asset.trashed && insideView(asset, section, collectionId, directories)) || [];
 }
 
-function browseAssets({ withoutSearch = false } = {}) {
-  const type = assetFilters.kind;
-  const matchesSearch = !withoutSearch && assetSearch.matcher();
-  const matchesSmart = smart.matcher();
-  const comparison = !withoutSearch && visual.comparison;
-  const candidates = browseCatalog.assets.filter(asset => {
-    if (!insideView(asset, section, collectionId, directories) || (!withoutSearch && !visual.matches(asset))) return false;
-    if (matchesSmart && !matchesSmart(asset)) return false;
-    if (comparison) return true;
-    const kind = asset.extension === 'livp' ? 'image' : asset.kind;
-    if (type !== 'all' && kind !== type) return false;
-    if (!assetFilters.matches(asset)) return false;
-    return true;
-  });
-  if (!withoutSearch) pdfTextIndex.update(candidates, comparison ? null : assetSearch.pdfTerms());
-  const matching = comparison || !matchesSearch ? candidates : candidates.filter(matchesSearch);
-  const sort = sortSelect.value;
-  if (comparison) return matching.sort((a, b) => comparison.ranks.get(a.id) - comparison.ranks.get(b.id));
+// Projected arrays are replaced when any catalog or local overlay changes.
+// Retain a single ordering, never a filtered result (OCR and tags can change independently).
+let browseOrder = null;
+function browseComparator(sort) {
   const byDate = (a, b) => (b.importedAt || '').localeCompare(a.importedAt || '');
   const byName = (a, b) => collator.compare(a.name, b.name);
   let primary = byDate;
@@ -2853,7 +2840,44 @@ function browseAssets({ withoutSearch = false } = {}) {
   else if (sort === 'recent' && section === 'recent') primary = (a, b) => recentlyViewed.get(b.id) - recentlyViewed.get(a.id);
   const onTie = sort === 'name' ? byDate : sort === 'rating' ? (a, b) => byDate(a, b) || byName(a, b) : byName;
   const direction = reverseSort ? -1 : 1;
-  return matching.sort((a, b) => direction * primary(a, b) || onTie(a, b));
+  return (a, b) => direction * primary(a, b) || onTie(a, b);
+}
+
+function browseAssets({ withoutSearch = false } = {}) {
+  const type = assetFilters.kind;
+  const matchesSearch = !withoutSearch && assetSearch.matcher();
+  const matchesSmart = smart.matcher();
+  const comparison = !withoutSearch && visual.comparison;
+  const sort = sortSelect.value;
+  const assets = browseCatalog.assets;
+  const reusable = !comparison && sort !== 'recent';
+  const cached = reusable && browseOrder?.source === assets && browseOrder.sort === sort &&
+    browseOrder.reverse === reverseSort;
+  if (browseOrder && browseOrder.source !== assets) browseOrder = null;
+  const candidates = (cached ? browseOrder.ordered : assets).filter(asset => {
+    if (!insideView(asset, section, collectionId, directories) || (!withoutSearch && !visual.matches(asset))) return false;
+    if (matchesSmart && !matchesSmart(asset)) return false;
+    if (comparison) return true;
+    const kind = asset.extension === 'livp' ? 'image' : asset.kind;
+    if (type !== 'all' && kind !== type) return false;
+    if (!assetFilters.matches(asset)) return false;
+    return true;
+  });
+  if (!withoutSearch) pdfTextIndex.update(candidates, comparison ? null : assetSearch.pdfTerms());
+  const matching = comparison || !matchesSearch ? candidates : candidates.filter(matchesSearch);
+  if (comparison) return matching.sort((a, b) => comparison.ranks.get(a.id) - comparison.ranks.get(b.id));
+  if (cached) return matching;
+  const compare = browseComparator(sort);
+  if (reusable && assets.length && matching.length * 2 >= assets.length) {
+    // A broad view often omits trash. Cache the complete order, then project
+    // the visible subset; never reuse that subset for another collection.
+    const ordered = assets.slice().sort(compare);
+    browseOrder = { source: assets, sort, reverse: reverseSort, ordered };
+    if (matching.length === assets.length) return ordered.slice();
+    const visible = new Set(matching);
+    return ordered.filter(item => visible.has(item));
+  }
+  return matching.sort(compare);
 }
 
 function formatBytes(bytes) {

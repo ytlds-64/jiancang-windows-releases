@@ -116,8 +116,23 @@
   function readSnapshot() {
     if (readingSnapshot) return readingSnapshot;
     const order = ++sequence;
-    const knownRevision = snapshot?.libraryRevision;
-    readingSnapshot = call('library:state', [{ compact: true, knownRevision }]).then(next => {
+    const prior = snapshot;
+    const knownRevision = prior?.libraryRevision;
+    const catalogVersions = prior?.catalogs?.map(({ libraryId, revision, library }) =>
+      [libraryId, revision, library.syncConflicts ?? null]);
+    readingSnapshot = call('library:state', [{ compact: true, knownRevision, catalogVersions }]).then(async next => {
+      if (order < lastState) return snapshot;
+      if (next?.catalogs?.some(item => item.reused)) {
+        const available = new Map(prior?.catalogs?.map(item => [item.libraryId, item]));
+        const merged = next.catalogs.map(item => {
+          if (!item.reused) return item;
+          const old = available.get(item.libraryId);
+          return old && item.revision === old.revision &&
+            (old.library.syncConflicts ?? null) === item.conflicts ? old : null;
+        });
+        if (merged.includes(null)) next = await call('library:state', [{ compact: true }]);
+        else next.catalogs = merged;
+      }
       if (next?.notModified || order < lastState) return snapshot;
       if (Array.isArray(next?.catalogs) && !('library' in next)) {
         next.library = next.catalogs.find(catalog => catalog.libraryId === next.activeLibraryId)?.library ?? null;

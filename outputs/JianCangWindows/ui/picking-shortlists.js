@@ -81,7 +81,28 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
         list.append(append);
       }
       const loaded = target.document.entries.map(entry => [entry, getAsset(source.id, entry.assetID)]);
+      const review = handoff?.enabled(source) && window.jianCangBatchReview?.(target.document);
+      const preselected = new Set(review?.selectedIDs || []);
       const chosen = new Set();
+      if (review) {
+        list.append(node('p', review.label + ' · 入选 ' + preselected.size + ' · 待复选 ' + review.revisitIDs.length +
+          ' · 已看 ' + review.seenIDs.length + ' · ' + review.platform, 'muted'));
+        if (writable && !target.conflicted && ['ready','missing'].includes(review.stage)) {
+          const missing = loaded.filter(([e,a]) => preselected.has(e.assetID) &&
+            (!a || a.trashed || (a.kind !== 'link' && a.available === false))).length;
+          const issue = button('标记待补件', () => void write(target,null,'missing'));
+          const finish = button('确认已交付', () => {
+            if (window.confirm('确认本批次入选的 ' + preselected.size + ' 份素材均已交付？此操作会同步批次状态。'))
+              void write(target,null,'delivered');
+          });
+          issue.disabled = loading || review.stage === 'missing';
+          finish.disabled = loading || Boolean(missing) || !preselected.size;
+          list.append(issue,finish);
+          if (missing) list.append(node('p','入选素材中有 ' + missing + ' 份待补齐，恢复后请刷新。','muted'));
+        }
+      } else if (target.document.batch?.review && handoff?.enabled(source)) {
+        list.append(node('p','复选进度暂不可读，可刷新或升级后再试。','muted'));
+      }
       const exportButton = button('导出原件…', () => {
         const assets = loaded.filter(([entry, asset]) => asset && chosen.has(entry.assetID)).map(([, asset]) => asset);
         if (!assets.length) return;
@@ -115,7 +136,12 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
         const row = node('div', '', 'picking-shortlists-row');
         const check = node('input');
         check.type = 'checkbox';
-        check.disabled = !asset;
+        check.disabled = !asset || Boolean(asset.trashed);
+        if (!check.disabled && preselected.has(entry.assetID)) {
+          check.checked = true;
+          chosen.add(entry.assetID);
+          exportButton.disabled = false;
+        }
         checks.set(entry.assetID, check);
         check.addEventListener('change', () => {
           if (check.checked) chosen.add(entry.assetID);
@@ -171,7 +197,8 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       if (incoming.length>500) list.append(node('p','每批最多 500 份。','muted'));
     }
     for (const row of records) {
-      list.append(button(`${row.document.title} · ${row.document.entries.length} 份`, () => {
+      const progress = handoff?.enabled(source) && window.jianCangBatchReview?.(row.document);
+      list.append(button((progress ? progress.label + ' · ' : '') + `${row.document.title} · ${row.document.entries.length} 份`, () => {
         selectedID = row.id;
         render();
       }));
@@ -212,19 +239,29 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
     await write(row);
   }
 
-  async function write(row, removal = null) {
+  async function write(row, removal = null, stage = null) {
     const source = library();
     if (loading || !source?.syncWritable) return;
     const observed = generation;
     const unique = new Map(row.document.entries.map(entry => [entry.assetID, entry]));
     if (removal) unique.delete(removal);
-    else for (const entry of pendingEntries()) if (!unique.has(entry.assetID)) unique.set(entry.assetID, entry);
+    else if (!stage) for (const entry of pendingEntries()) if (!unique.has(entry.assetID)) unique.set(entry.assetID, entry);
     if (unique.size > 500) { status.textContent = '一个清单最多 500 份素材。'; return; }
     loading = true;
     status.textContent = '正在保存清单…';
     render();
     try {
-      const batch = row.document.batch;
+      let batch = row.document.batch;
+      if (stage) {
+        const prior = window.jianCangBatchReview?.(row.document);
+        if (!prior || row.conflicted || !handoff?.enabled(source)) throw new Error('批次已变化，请刷新后再试。');
+        const {selectedIDs,revisitIDs,seenIDs} = prior;
+        batch = {...batch, review:{version:1,selectedIDs,revisitIDs,seenIDs,stage,updatedMS:Date.now(),platform:'Windows'}};
+      } else if (batch?.review && unique.size !== row.document.entries.length) {
+        if (!window.jianCangBatchReview?.(row.document)) throw new Error('请升级后编辑此批次。');
+        batch = {...batch};
+        delete batch.review;
+      }
       if (batch && batch.version!==1) throw new Error('请升级后编辑此批次。');
       const entries = batch ? [...unique.keys()].map((assetID,i)=>({assetID,title:'素材 '+(i+1)})) : [...unique.values()];
       const payload = JSON.stringify({ title: row.document.title, entries, batch });
@@ -233,7 +270,7 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       const [record] = decode([saved]);
       records = [...records.filter(prior => prior.id !== row.id), record];
       selectedID = row.id;
-      if (!removal) {
+      if (!removal && !stage) {
         pending = pending.filter(asset => asset.sourceLibraryId !== source.id);
         name.value = '';
       }

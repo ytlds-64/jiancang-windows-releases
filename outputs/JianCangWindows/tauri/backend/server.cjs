@@ -51,6 +51,20 @@ function libraryResponse(value, name, args) {
       // The current catalog is already in catalogs. Restore the legacy
       // renderer shape in the Tauri bridge without serializing it a second time.
       const { library, ...compact } = value;
+      const known = args[0].catalogVersions;
+      if (Array.isArray(known) && known.length <= 4096) {
+        const versions = new Map(known.filter(row => Array.isArray(row) && row.length === 3)
+          .map(([id, revision, conflicts]) => [id, { revision, conflicts }]));
+        compact.catalogs = compact.catalogs.map(catalog => {
+          const { libraryId, revision, library } = catalog;
+          const previous = versions.get(libraryId);
+          const conflicts = library.syncConflicts ?? null;
+          if (revision && previous?.revision === revision && previous.conflicts === conflicts) {
+            return { libraryId, revision, conflicts, reused: true };
+          }
+          return catalog;
+        });
+      }
       return { ...compact, libraryRevision };
     }
     return { ...value, libraryRevision };

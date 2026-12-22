@@ -1,0 +1,34 @@
+'use strict';
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {PreviewCache, DecodeQueue} = require('../tauri/backend/preview-budget.cjs');
+test('thumbnail LRU bounds bytes and count, refreshes hot items and resets accounting', () => {
+  const cache = new PreviewCache(10, 3);
+  cache.set('x', Buffer.alloc(4)).set('y', Buffer.alloc(5));
+  cache.get('x');
+  cache.set('z', Buffer.alloc(5));
+  assert.deepEqual([...cache.keys()],['x','z']);
+  cache.set('z', Buffer.alloc(1));
+  assert.equal(cache.byteLength,5);
+  cache.set('a',Buffer.alloc(2)).set('b',Buffer.alloc(1));
+  assert.equal(cache.has('x'),false);
+  cache.set('b', Buffer.alloc(11));
+  assert.equal(cache.byteLength,3);
+  cache.clear();
+  assert.equal(cache.byteLength,0);
+});
+test('viewport promotes queued jobs while leaving background progress and interactive capacity',async()=>{
+  const q=new DecodeQueue(), order=[];
+  const gate=Promise.withResolvers();
+  const jobs=[q.submit('hold',1,()=>gate.promise)];
+  for(let i=0;i<23;i++)jobs.push(q.submit(i,0,()=>order.push(i)));
+  assert.equal(await q.submit('full',0,()=>1),null);
+  q.promote(20,2);
+  for(let i=23;i<31;i++)jobs.push(q.submit(i,1,()=>order.push(i)));
+  gate.resolve();
+  await Promise.all(jobs);
+  assert.deepEqual(order.slice(0,7),[20,23,24,25,26,27,0]);
+  assert.equal(order.length,31);
+  assert.equal(await q.submit('failed',1,()=>{throw Error('file gone')}),null);
+  assert.equal(await q.submit('continue',1,()=>42),42);
+});
