@@ -1,11 +1,18 @@
-# 见藏 Windows 0.60.1 源码
+# 见藏 Windows 0.61.0 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Node.js 素材服务、Edge / Chrome 采集插件 1.4.8、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.8、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
-- 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取 Node.js Windows x64 运行时、依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+- 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.61.0 Windows 原生后台
+
+- 素材库、同步、导入、智能整理、浏览器采集、离线项目、媒体任务和在线更新均在 Tauri 主程序中由 Rust 处理。图库界面仍使用 WebView2，音视频编解码继续使用 FFmpeg 和 FFprobe。浏览器扩展通过本机配对接口连接。
+- 运行时不再分发或启动 Node.js。构建和回归测试仍使用 Node.js。旧服务源码仅用于旧版本对照和兼容性测试。当前后台入口为 src-tauri/src/backend.rs 和 src-tauri/src/native/mod.rs。
+- 旧版 SQLite 队列通过临时副本读取。同步库只接续能连续核验字段版本的撤销和重做记录，集合结构变化或版本冲突等无法核验的历史保留在旧库。旧图像分析缓存按需重建。OCR 使用 Windows 自带识别能力，依赖系统已安装的识别语言。
+- 沿用正式版身份和安装目录。升级前建议备份重要素材库，并等当前任务完成。请勿让新旧版同时写入同一素材库。
 
 ## 0.60.1 搜索与相似图分组
 
@@ -111,14 +118,14 @@
 
 ## Windows x64 构建
 
-安装 Rust MSVC 工具链、Visual Studio C++ Build Tools、Node.js 24、Python 3 和 Git，下载 Node.js 官方 `node-v24.22.3-win-x64.zip`。安装版还需要 NSIS。
+安装 Rust MSVC 工具链、Visual Studio C++ Build Tools、Node.js 24、Python 3 和 Git。安装版还需要 NSIS。
 
 ```powershell
 Set-Location .\outputs\JianCangWindows\tauri
-.\Build-Windows.ps1 -Production -NodeArchive C:\Downloads\node-v24.22.3-win-x64.zip -MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'
+.\Build-Windows.ps1 -Production -MakeNsis 'C:\Program Files (x86)\NSIS\makensis.exe'
 ```
 
-从 `outputs/JianCangWindows/` 使用 Node.js 24 运行回归测试。
+构建后从 `outputs/JianCangWindows/tauri/src-tauri/` 运行 `cargo test --locked` 验证 Rust 代码。以下为上级 Windows 项目目录中的界面和旧版对照测试。
 
 ```powershell
 node --test tests/*.test.cjs tauri/backend/*.test.cjs

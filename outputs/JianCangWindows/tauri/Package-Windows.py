@@ -46,6 +46,8 @@ def copy_backend(source, dest):
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
         key = relative.as_posix().casefold()
+        if path.name.casefold() == "node.exe" or "node_modules" in key.split("/") or key.endswith((".cjs",".mjs",".node")):
+            raise ValueError(f"Unexpected Node.js payload: {relative}")
         if path.is_symlink() or key in seen:
             raise ValueError(f"Unsupported backend entry: {relative}")
         if any(re.search(r'[<>:"/\\|?*\x00-\x1f]', part) or part.endswith((" ", ".")) for part in relative.parts):
@@ -123,9 +125,10 @@ def main():
         raise ValueError("Expected a Windows x64 release GUI executable.")
 
     backend = SOURCE / "generated" / "backend"
-    if pe_info(backend / "node.exe") != (MSVC_X64, PE32_PLUS, WINDOWS_CONSOLE):
-        raise ValueError("Expected official Node.js for Windows x64.")
-    for relative in ("LICENSE.node.txt", "tauri/backend/server.cjs"):
+    for tool in ("ffmpeg.exe", "ffprobe.exe"):
+        if pe_info(backend / "vendor" / "media" / "bin" / tool)[:2] != (MSVC_X64, PE32_PLUS):
+            raise ValueError("Require an x64 media toolkit")
+    for relative in ("update-trust.json", "browser-extension/manifest.json"):
         path = backend / relative
         if not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Missing {relative} in the generated backend. Run Prepare.mjs first.")

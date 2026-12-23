@@ -1,5 +1,12 @@
 # 见藏 Windows WebView2
 
+## 0.61.0 Windows 原生后台
+
+- 素材库、同步、导入、智能整理、浏览器采集、离线项目、媒体任务和在线更新均在 Tauri 主程序中由 Rust 处理。图库界面仍使用 WebView2，音视频编解码继续使用 FFmpeg 和 FFprobe。浏览器扩展通过本机配对接口连接。
+- 运行时不再分发或启动 Node.js。构建和回归测试仍使用 Node.js。旧服务源码仅用于旧版本对照和兼容性测试。当前后台入口为 src-tauri/src/backend.rs 和 src-tauri/src/native/mod.rs。
+- 旧版 SQLite 队列通过临时副本读取。同步库只接续能连续核验字段版本的撤销和重做记录，集合结构变化或版本冲突等无法核验的历史保留在旧库。旧图像分析缓存按需重建。OCR 使用 Windows 自带识别能力，依赖系统已安装的识别语言。
+- 沿用正式版身份和安装目录。升级前建议备份重要素材库，并等当前任务完成。请勿让新旧版同时写入同一素材库。
+
 ## 0.60.1 搜索与相似图分组
 
 - 在 Tauri 主程序内运行 Rust 计算。素材库格式、搜索语法、排序和去重确认流程不变。无需安装独立计算程序。
@@ -8,7 +15,7 @@
 
 ## 桌面端
 
-0.36.60 使用 Tauri 2 和系统 WebView2。构建时从上级目录生成共用界面。图库读写、文件校验和离线处理复用现有 Node.js 模块，素材服务通过每次运行重新认证的本地回环连接传输数据。
+Windows 版使用 Tauri 2 和系统 WebView2。构建时从上级目录生成共用界面。
 
 集合手柄可拖到其他集合行的上缘或下缘调整位置，拖到中间可移为子集合。右侧详情的所属集合列表沿用侧栏的顺序与层级。子集合的右键菜单提供「移到顶层集合」。
 
@@ -46,14 +53,14 @@
 
 ## 构建
 
-Windows x64 需要 Rust MSVC 工具链、Visual Studio C++ Build Tools、Node.js、Python 3 和 Git。将 `-NodeArchive` 指向 Node.js 官方的 `node-v24.22.3-win-x64.zip`。准备脚本校验 Node 和离线 OCR 文件，并通过现有 Windows 打包脚本准备固定版本的 FFmpeg 及对应源码。首次构建需要获取 FFmpeg 的运行时、源码和构建配置，缓存位于 `work/build/jiancang-ffmpeg`。
+Windows x64 需要 Rust MSVC 工具链、Visual Studio C++ Build Tools、Node.js、Python 3 和 Git。Node.js 24 用于生成共用界面。准备脚本会获取固定版本的 FFmpeg 及对应源码。首次构建需要获取 FFmpeg 的运行时、源码和构建配置，缓存位于 `work/build/jiancang-ffmpeg`。
 
 ```powershell
-.\Build-Windows.ps1 -NodeArchive C:\Downloads\node-v24.22.3-win-x64.zip
+.\Build-Windows.ps1
 ```
 
 提供 `-MakeNsis` 可同时生成安装程序，加 `-Production` 使用正式安装方式。便携版解压后运行 `jiancang-tauri.exe`，保留同级 `backend` 文件夹。安装程序使用系统 WebView2，完成页提供默认勾选的启动选项。
 
-在 Windows 项目目录使用 Node.js 24 运行 `node --test tauri/backend/*.test.cjs` 可验证素材服务。测试使用临时的合成库。
+准备构建资源后，在 src-tauri 目录运行 `cargo test --locked` 验证原生后台。旧版兼容性测试使用临时合成库。
 
 为正式安装包生成更新清单时，从工作区执行 `node work/build/jiancang-sign-tauri-update.cjs --production <安装包> <项目 Ed25519 密钥文件>`。将安装包和 `jiancang-windows-webview2-x64-update.json` 一起放在更新目录。GitHub 的 WebView2 通道使用 `tauri-windows-x64` 标签。在「更新设置」中恢复官方通道即可选择它，在线切换前需在 Windows 上验收系统代理和安装器交接。

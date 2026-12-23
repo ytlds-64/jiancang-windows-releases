@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod native;
 mod desktop;
 mod desktop_preview;
 mod reference;

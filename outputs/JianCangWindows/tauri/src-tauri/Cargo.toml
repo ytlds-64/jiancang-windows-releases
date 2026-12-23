@@ -1,6 +1,6 @@
 [package]
 name = "jiancang-tauri"
-version = "0.60.1"
+version = "0.61.0"
 edition = "2021"
 description = "见藏 Windows 素材管理工具"
 
@@ -8,9 +8,24 @@ description = "见藏 Windows 素材管理工具"
 tauri-build = "=2.6.3"
 
 [dependencies]
-reqwest = { version = "=0.13.4", default-features = false, features = ["json"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+tiny_http = "0.12"
+rusty-leveldb = {version = "3", default-features=false, features=["fs"]}
+reqwest = { version = "=0.13.4", default-features = false, features = ["json","blocking","native-tls-no-alpn"] }
+serde = {version = "1",features=["derive"]}
+serde_json="1"
+http="1"
+sha2="0.10"
+base64="0.22"
+uuid={version="1",features=["v4"]}
+chrono={version="0.4",features=["clock"]}
+ed25519-dalek = {version="2.2", default-features=false, features=["std"]}
+url="2"
+regex="1"
+tempfile="3"
+zip={version="2.4",default-features=false,features=["deflate"]}
+flate2="1"
+png="0.17"
+unicode-normalization="0.1"
 tauri = "=2.11.5"
 tauri-plugin-dialog = "=2.7.3"
 
@@ -19,8 +34,8 @@ tauri = { version = "=2.11.5", features = ["tray-icon"] }
 tauri-plugin-single-instance = "=2.4.4"
 webview2-com = "=0.38.2"
 winreg = "=0.55.0"
-windows = { version = "=0.61.3", features = ["Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-sys = { version = "=0.61.2", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "=0.61.3", features = ["Media_Ocr","Graphics_Imaging","Storage_Streams","Foundation","Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Ole", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Security_Cryptography","Win32_System_Memory","Win32_System_DataExchange","Win32_Storage_FileSystem","Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 default = ["custom-protocol"]

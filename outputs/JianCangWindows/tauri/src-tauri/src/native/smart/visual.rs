@@ -1,0 +1,646 @@
+use super::*;
+use std::process::{Command, Stdio};
+
+const INDEX: &str = "visual-rust-v1";
+const STATUS: &str = "visual-progress";
+fn key(r: &V) -> String {
+    format!("{}:{}", ident(r), s(&r["revision"]))
+}
+pub(super) fn cached(ctx: &Context, r: &V) -> Option<V> {
+    let v = saved(ctx, INDEX, &key(r))?;
+    (v["assetId"] == id(r) && v["registrationId"] == reg(r) && v["revision"] == r["revision"])
+        .then_some(v)
+}
+fn palette(colors: &V, format: &str) -> Res {
+    let colors = list(colors);
+    if colors.is_empty() || colors.len() > 5 || !colors.iter().all(|x| valid_hex(s(x))) {
+        return Err("没有可复制的色值。".into());
+    }
+    if format == "hex" {
+        return Ok(
+            json!({"ok":true,"text":colors.iter().map(|x|s(x).to_uppercase()).collect::<Vec<_>>().join("\n")}),
+        );
+    }
+    if format != "png" {
+        return Err("色板格式不支持。".into());
+    }
+    let mut buf = Vec::new();
+    let line = colors
+        .iter()
+        .flat_map(|x| rgb(x).unwrap().repeat(128))
+        .collect::<Vec<_>>();
+    {
+        let mut enc = png::Encoder::new(&mut buf, 128 * colors.len() as u32, 80);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header()
+            .map_err(|_| "色板编码失败")?
+            .write_image_data(&line.repeat(80))
+            .map_err(|_| "色板编码失败")?;
+    }
+    Ok(json!({"ok":true,"png":B64.encode(buf)}))
+}
+pub(super) fn rgb(v: &V) -> Option<[u8; 3]> {
+    let x = s(v);
+    if !valid_hex(x) {
+        return None;
+    }
+    let b = u32::from_str_radix(&x[1..], 16).ok()?.to_be_bytes();
+    Some([b[1], b[2], b[3]])
+}
+fn bucket(r: f64, g: f64, b: f64) -> u32 {
+    let hi = r.max(g.max(b));
+    let lo = r.min(g.min(b));
+    let light = (hi + lo) / 510.;
+    let d = hi - lo;
+    if d < 17.
+        || !(0.10..=0.91).contains(&light)
+        || d / (255. * (1. - (light * 2. - 1.).abs())) < 0.16
+    {
+        return ((light * 5.) as u32).min(4);
+    }
+    let h = if hi == r {
+        (g - b) / d
+    } else if hi == g {
+        (b - r) / d + 2.
+    } else {
+        (r - g) / d + 4.
+    };
+    5 + ((h * 2. + 12.).round() as u32 % 12) * 3 + ((light * 3.) as u32).min(2)
+}
+fn hash(grid: &[f64; 1024]) -> String {
+    static WAVES: std::sync::OnceLock<[[f64; 32]; 8]> = std::sync::OnceLock::new();
+    let waves = WAVES.get_or_init(|| {
+        std::array::from_fn(|k| {
+            std::array::from_fn(|x| {
+                (std::f64::consts::PI * (x as f64 + 0.5) * k as f64 / 32.).cos()
+            })
+        })
+    });
+    let mut h = [[0.; 8]; 32];
+    for y in 0..32 {
+        for k in 0..8 {
+            h[y][k] = (0..32).map(|x| grid[y * 32 + x] * waves[k][x]).sum::<f64>();
+        }
+    }
+    let values: [f64; 63] = std::array::from_fn(|i| {
+        let v = (i + 1) / 8;
+        let u = (i + 1) % 8;
+        let c = (0..32).map(|y| h[y][u] * waves[v][y]).sum::<f64>();
+        if c.abs() < 0.00001 {
+            0.
+        } else {
+            c
+        }
+    });
+    let mut sorted = values;
+    sorted.sort_unstable_by(f64::total_cmp);
+    let bits = values
+        .iter()
+        .fold(0u64, |b, &c| (b << 1) | u64::from(c > sorted[31]));
+    format!("{bits:016x}")
+}
+fn analyse(buf: &[u8], max: u32) -> Res {
+    let err = "图片分析尺寸或格式无效。";
+    if buf.len() > 16 * 1024 * 1024 {
+        return Err(err.into());
+    }
+    let mut d = png::Decoder::new(buf);
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = d.read_info().map_err(|_| err)?;
+    let (w, h) = reader.info().size();
+    if w == 0 || h == 0 || w > max || h > max {
+        return Err(err.into());
+    }
+    let (w, h) = (w as usize, h as usize);
+    let mut raw = vec![0; reader.output_buffer_size()];
+    let out = reader.next_frame(&mut raw).map_err(|_| err)?;
+    if out.width as usize != w || out.height as usize != h {
+        return Err(err.into());
+    }
+    let px = |x: usize, y: usize| {
+        let p = &raw[(y * w + x) * out.color_type.samples()..];
+        let [r, g, b, a] = match out.color_type {
+            png::ColorType::Rgba => [p[0], p[1], p[2], p[3]],
+            png::ColorType::Rgb => [p[0], p[1], p[2], 255],
+            png::ColorType::GrayscaleAlpha => [p[0], p[0], p[0], p[1]],
+            _ => [p[0], p[0], p[0], 255],
+        };
+        let (r, g, b, a) = (r as f64, g as f64, b as f64, a as f64 / 255.);
+        (
+            r,
+            g,
+            b,
+            a,
+            (r * 0.2126 + g * 0.7152 + b * 0.0722) * a + 240. * (1. - a),
+        )
+    };
+    let mut grid = [0.; 1024];
+    let mut cnt = [0u32; 1024];
+    let mut colors: Vec<(u32, [f64; 4])> = Vec::new();
+    let stride = ((w * h) as f64 / 131072.).sqrt().ceil() as usize;
+    for y in (0..h).step_by(stride) {
+        for x in (0..w).step_by(stride) {
+            let (r, g, b, a, luma) = px(x, y);
+            let c = (y * 32 / h) * 32 + x * 32 / w;
+            grid[c] += luma;
+            cnt[c] += 1;
+            if a < 24. / 255. {
+                continue;
+            }
+            let k = bucket(r, g, b);
+            let i = colors.iter().position(|v| v.0 == k).unwrap_or_else(|| {
+                colors.push((k, [0.; 4]));
+                colors.len() - 1
+            });
+            let c = &mut colors[i].1;
+            c[0] += a;
+            c[1] += r * a;
+            c[2] += g * a;
+            c[3] += b * a;
+        }
+    }
+    colors.sort_by(|a, b| b.1[0].total_cmp(&a.1[0]));
+    let palette = colors
+        .iter()
+        .take(5)
+        .map(|(_, c)| {
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                (c[1] / c[0]).round() as u8,
+                (c[2] / c[0]).round() as u8,
+                (c[3] / c[0]).round() as u8
+            )
+        })
+        .collect::<Vec<_>>();
+    let (mut low, mut high) = (255f64, 0f64);
+    for i in 0..1024 {
+        grid[i] = if cnt[i] > 0 {
+            grid[i] / cnt[i] as f64
+        } else {
+            px((i % 32 * 2 + 1) * w / 64, (i / 32 * 2 + 1) * h / 64).4
+        };
+        low = low.min(grid[i]);
+        high = high.max(grid[i]);
+    }
+    Ok(
+        json!({"palette":palette,"primaryColor":palette.first(),"flat":high-low<12.,"visualHash":hash(&grid),"previewHash":sha256(buf),"aspect":w as f64/h as f64,"ocrStatus":"none","text":""}),
+    )
+}
+fn run(ctx: &Context, input: &Path, side: u32, at: Option<f64>) -> Res<Vec<u8>> {
+    let ff = ctx.root.join("vendor/media/bin/ffmpeg.exe");
+    #[cfg(not(windows))]
+    let ff = std::env::var_os("JIANCANG_FFMPEG_PATH")
+        .map(PathBuf::from)
+        .unwrap_or(ff);
+    let dir = tempfile::tempdir_in(&ctx.profile).map_err(|_| "临时目录不可用")?;
+    let target = dir.path().join("frame.png");
+    let mut cmd = Command::new(ff);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.args([
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-protocol_whitelist",
+        "file",
+        "-max_alloc",
+        "134217728",
+        "-probesize",
+        "8000000",
+        "-max_streams",
+        "16",
+        "-threads",
+        "1",
+    ]);
+    if let Some(t) = at {
+        cmd.args([
+            "-format_whitelist",
+            "mov,avi,mpeg,mpegts,matroska,webm,asf,flv,ogg",
+            "-ss",
+            &format!("{t:.3}"),
+        ]);
+    } else {
+        cmd.args([
+            "-format_whitelist",
+            "image2,mov,heif,jpeg_pipe,png_pipe,webp_pipe,webp_anim,bmp_pipe,tiff_pipe,gif,mjpeg",
+        ]);
+    }
+    let mut child = cmd
+        .arg("-i")
+        .arg(input)
+        .args([
+            "-map",
+            "0:v:0",
+            "-an",
+            "-vf",
+            &format!(
+                "scale='min(iw,{side})':'min(ih,{side})':force_original_aspect_ratio=decrease"
+            ),
+            "-frames:v",
+            "1",
+            "-c:v",
+            "png",
+            "-pix_fmt",
+            "rgba",
+            "-threads",
+            "1",
+            "-update",
+            "1",
+        ])
+        .arg(&target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "缺少本机图片解码组件。")?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(exit)) => {
+                if !exit.success() {
+                    return Err("本机无法解码这张图片。".into());
+                }
+                break;
+            }
+            Ok(None) if started.elapsed() < Duration::from_secs(20) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("图片解码超时。".into());
+            }
+        }
+    }
+    if !fs::metadata(&target).is_ok_and(|m| m.len() > 0 && m.len() <= 16 * 1024 * 1024) {
+        return Err("图片无法解码。".into());
+    }
+    fs::read(target).map_err(|_| "图片解码失败。".into())
+}
+pub(super) fn png(ctx: &Context, r: &V, side: u32) -> Res<Vec<u8>> {
+    let a = current(ctx, r)?;
+    if !image(&a) {
+        return Err("请选择图片。".into());
+    }
+    let (orig, thumb) = {
+        let c = ctx.library()?;
+        (
+            c.original(reg(r), id(r)).ok(),
+            c.thumbnail(reg(r), id(r)).ok(),
+        )
+    };
+    for source in orig.iter().chain(thumb.iter()) {
+        if !source.metadata().is_ok_and(|v| v.len() <= 64 * 1024 * 1024) {
+            continue;
+        }
+        // Stage one contained image, never pass user paths containing image2 patterns to FFmpeg.
+        let dir = tempfile::tempdir_in(&ctx.profile).map_err(|_| "分析目录不可用")?;
+        let mut input = dir.path().join("image.img");
+        let mut content = Vec::new();
+        let file = match fs::File::open(source) {
+            Ok(f) => f,
+            Err(_) => continue,
+        };
+        if a["extension"] == "livp" && Some(source) == orig.as_ref() {
+            let Ok(mut zip) = zip::ZipArchive::new(file) else {
+                continue;
+            };
+            for i in 0..zip.len().min(64) {
+                let Ok(part) = zip.by_index(i) else { continue };
+                let ext = Path::new(part.name())
+                    .extension()
+                    .and_then(|x| x.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if matches!(
+                    ext.as_str(),
+                    "jpg" | "jpeg" | "png" | "heic" | "heif" | "webp"
+                ) && part.size() <= 64 * 1024 * 1024
+                {
+                    input.set_extension(ext);
+                    if part
+                        .take(64 * 1024 * 1024 + 1)
+                        .read_to_end(&mut content)
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    content.clear();
+                }
+            }
+        } else {
+            if let Some(ext) = source
+                .extension()
+                .and_then(|v| v.to_str())
+                .filter(|v| v.len() <= 8 && v.bytes().all(|c| c.is_ascii_alphanumeric()))
+            {
+                input.set_extension(ext);
+            }
+            if file
+                .take(64 * 1024 * 1024 + 1)
+                .read_to_end(&mut content)
+                .is_err()
+            {
+                continue;
+            }
+        }
+        if content.is_empty() || content.len() > 64 * 1024 * 1024 {
+            continue;
+        }
+        fs::write(&input, content).map_err(|_| "无法暂存分析图片")?;
+        if let Ok(bytes) = run(ctx, &input, side, None) {
+            current(ctx, r)?;
+            return Ok(bytes);
+        }
+    }
+    Err("无法生成分析缩略图，请检查原件是否可用。".into())
+}
+
+#[cfg(windows)]
+fn ocr(bytes: &[u8]) -> Res<String> {
+    use windows::{
+        Graphics::Imaging::BitmapDecoder,
+        Media::Ocr::OcrEngine,
+        Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
+        Win32::System::Com::*,
+    };
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+    let result = (|| -> windows::core::Result<String> {
+        let stream = InMemoryRandomAccessStream::new()?;
+        let writer = DataWriter::new()?;
+        writer.WriteBytes(bytes)?;
+        stream.WriteAsync(&writer.DetachBuffer()?)?.get()?;
+        stream.Seek(0)?;
+        let image = BitmapDecoder::CreateAsync(&stream)?
+            .get()?
+            .GetSoftwareBitmapAsync()?
+            .get()?;
+        let text = OcrEngine::TryCreateFromUserProfileLanguages()?
+            .RecognizeAsync(&image)?
+            .get()?
+            .Text()?
+            .to_string();
+        Ok(text.nfkc().take(8192).collect())
+    })();
+    if initialized {
+        unsafe { CoUninitialize() }
+    }
+    result.map_err(|_| "Windows OCR 不可用，请安装系统语言识别包。".to_string())
+}
+#[cfg(not(windows))]
+fn ocr(_: &[u8]) -> Res<String> {
+    Err("Windows OCR 仅适用于 Windows。".into())
+}
+pub(super) fn index(ctx: &Context, r: &V, want_ocr: bool, retry: bool) -> Res {
+    let a = current(ctx, r)?;
+    let mut row = match cached(ctx, r) {
+        Some(v) if !retry || v["analysisStatus"] != "failed" => v,
+        _ => {
+            let mut v = match png(ctx, r, 256).and_then(|bytes| analyse(&bytes, 256)) {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = save(
+                        ctx,
+                        INDEX,
+                        &key(r),
+                        &json!({"assetId":id(r),"registrationId":reg(r),"revision":r["revision"],"analysisStatus":"failed"}),
+                    );
+                    return Err(e);
+                }
+            };
+            v["assetId"] = json!(id(r));
+            v["registrationId"] = json!(reg(r));
+            v["revision"] = r["revision"].clone();
+            if ctx.library()?.entry(reg(r))?["kind"] == "jiancang" {
+                v["contentHash"] = a["id"].clone()
+            }
+            v
+        }
+    };
+    if row["analysisStatus"] == "failed" {
+        return Err("原图暂不可读。".into());
+    }
+    if want_ocr && row["ocrStatus"] != "done" {
+        match png(ctx, r, 1400).and_then(|bytes| ocr(&bytes)) {
+            Ok(text) => {
+                row["text"] = json!(text);
+                row["ocrStatus"] = json!("done");
+            }
+            Err(_) => row["ocrStatus"] = json!("failed"),
+        }
+    }
+    save(ctx, INDEX, &key(r), &row)?;
+    Ok(row)
+}
+fn start(ctx: &Context, refs: &V, ocr: bool, retry: bool) -> Res {
+    let old = get(ctx, STATUS);
+    if old["status"] == "running" {
+        return Ok(old);
+    }
+    let mut seen = HashSet::new();
+    let items = list(refs)
+        .iter()
+        .filter(|r| seen.insert(ident(r)) && current(ctx, r).is_ok_and(|a| image(&a)))
+        .cloned()
+        .collect::<Vec<_>>();
+    if items.is_empty() || items.len() > 10000 {
+        return Err("请先选择 1 至 10,000 份可分析的图片。".into());
+    }
+    let mut job = json!({"jobId":uuid(),"status":"running","ocr":ocr,"processed":0,"indexed":0,"skipped":0,"failed":0,"ocrFailed":0,"total":items.len()});
+    begin(ctx, STATUS, &job)?;
+    let result = job.clone();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        for r in items {
+            if !active(&ctx, STATUS, &job) {
+                return;
+            }
+            let prev = cached(&ctx, &r);
+            if prev.as_ref().is_some_and(|v| {
+                (v["analysisStatus"] == "failed" && !retry)
+                    || (v["analysisStatus"] != "failed"
+                        && (!ocr
+                            || v["ocrStatus"] == "done"
+                            || (!retry && v["ocrStatus"] == "failed")))
+            }) {
+                inc(&mut job, "skipped")
+            } else {
+                match index(&ctx, &r, ocr, retry) {
+                    Ok(v) => {
+                        inc(&mut job, "indexed");
+                        if v["ocrStatus"] == "failed" {
+                            inc(&mut job, "ocrFailed")
+                        }
+                    }
+                    Err(_) => inc(&mut job, "failed"),
+                }
+            }
+            inc(&mut job, "processed");
+            if !publish(&ctx, STATUS, &job) {
+                return;
+            }
+        }
+        job["status"] = json!("completed");
+        publish(&ctx, STATUS, &job);
+    });
+    Ok(result)
+}
+fn video(ctx: &Context, r: &V) -> Res {
+    let a = current(ctx, r)?;
+    if a["kind"] != "video" {
+        return Err("请选择视频。".into());
+    }
+    let k = key(r);
+    if let Some(res) = saved(ctx, "video-ocr-rust-v1", &k) {
+        return Ok(json!({"text":res["text"],"cached":true}));
+    }
+    let path = ctx.library()?.original(reg(r), id(r))?;
+    let duration = a["duration"].as_f64().unwrap_or(0.);
+    let frames = if duration > 1. {
+        vec![duration * 0.12, duration * 0.5, duration * 0.85]
+    } else {
+        vec![0.]
+    };
+    let mut lines = Vec::new();
+    for t in frames {
+        let bytes = run(ctx, &path, 1400, Some(t))?;
+        for line in ocr(&bytes)?.lines() {
+            if !lines.iter().any(|x| x == line) {
+                lines.push(line.to_string())
+            }
+        }
+    }
+    current(ctx, r)?;
+    let result = json!({"text":lines.join("\n"),"cached":false});
+    save(ctx, "video-ocr-rust-v1", &k, &result)?;
+    Ok(result)
+}
+fn similar(ctx: &Context, source: &V, refs: &V, exact_only: bool) -> Res {
+    let preview = source["previewPNG"].is_string();
+    let seed = if preview {
+        let b = s(&source["previewPNG"]);
+        if b.len() > 400000 {
+            return Err("参考图预览无效。".into());
+        }
+        analyse(&B64.decode(b).map_err(|_| "预览图无效")?, 256)?
+    } else {
+        current(ctx, source)?;
+        match cached(ctx, source) {
+            Some(v) if v["visualHash"].is_string() => v,
+            _ => return Ok(json!([])),
+        }
+    };
+    let mut out = vec![];
+    for r in list(refs) {
+        if ident(r) == ident(source) || current(ctx, r).is_err() {
+            continue;
+        }
+        let Some(row) = cached(ctx, r) else { continue };
+        let (Ok(a), Ok(b)) = (
+            u64::from_str_radix(s(&seed["visualHash"]), 16),
+            u64::from_str_radix(s(&row["visualHash"]), 16),
+        ) else {
+            continue;
+        };
+        let dist = (a ^ b).count_ones();
+        let color = match (rgb(&seed["primaryColor"]), rgb(&row["primaryColor"])) {
+            (Some(x), Some(y)) => x
+                .iter()
+                .zip(y)
+                .map(|(a, b)| (*a as f64 - b as f64).powi(2))
+                .sum::<f64>()
+                .sqrt(),
+            (None, None) => 0.,
+            _ => 255.,
+        };
+        let delta = (seed["aspect"].as_f64().unwrap_or(1.) / row["aspect"].as_f64().unwrap_or(1.))
+            .ln()
+            .abs();
+        let exact = seed["contentHash"].is_string() && seed["contentHash"] == row["contentHash"];
+        let same = seed["previewHash"] == row["previewHash"];
+        if !exact
+            && !same
+            && (exact_only
+                || dist > if preview { 20 } else { 12 }
+                || delta > 0.5
+                || seed["flat"] != row["flat"]
+                || (seed["flat"] == true && color > 42.))
+        {
+            continue;
+        }
+        let score = if exact {
+            1.
+        } else if same {
+            0.999
+        } else {
+            (1. - (dist as f64 / 64. + color / 1400. + delta / 8.)).max(0.)
+        };
+        out.push(json!({"registrationId":reg(r),"assetId":id(r),"revision":r["revision"],"distance":dist,"score":score,"exact":exact,"samePreview":same}));
+    }
+    out.sort_by(|a, b| {
+        b["score"]
+            .as_f64()
+            .partial_cmp(&a["score"].as_f64())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    out.truncate(200);
+    Ok(json!(out))
+}
+pub(super) fn handle(ctx: &Context, name: &str, args: &[V]) -> Res {
+    let (a, b, c) = (arg(args, 0), arg(args, 1), arg(args, 2));
+    if matches!(name, "visual:start" | "visual:lookup" | "visual:similar")
+        && list(if name == "visual:similar" { b } else { a }).len() > 10000
+    {
+        return Err("请缩小分析范围。".into());
+    }
+    match name {
+        "visual:copy-color" if valid_hex(s(a)) => Ok(json!({"ok":true,"text":s(a).to_uppercase()})),
+        "visual:copy-palette" => palette(a, s(b)),
+        "visual:copy-text" => {
+            current(ctx, a)?;
+            let hit = cached(ctx, a).unwrap_or_default();
+            Ok(if !s(&hit["text"]).is_empty() {
+                json!({"ok":true,"text":hit["text"]})
+            } else {
+                json!({"ok":false,"message":"没有可复制的识别文字。"})
+            })
+        }
+        "visual:lookup" => Ok(V::Array(
+            list(a)
+                .iter()
+                .filter(|r| current(ctx, r).is_ok())
+                .filter_map(|r| cached(ctx, r))
+                .collect(),
+        )),
+        "visual:start" => start(ctx, a, *b == true, *c != false),
+        "visual:cancel" => Ok(cancel(ctx, STATUS, a)),
+        "visual:status" => Ok(get(ctx, STATUS)),
+        "visual:video-text" => video(ctx, a),
+        "visual:similar" => similar(ctx, a, b, c["exactOnly"] == true),
+        _ => Err("图片分析操作无效。".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn solid_and_palette() {
+        let png = palette(&json!(["#0077ff"]), "png").unwrap();
+        let bytes = B64.decode(s(&png["png"])).unwrap();
+        let v = analyse(&bytes, 256).unwrap();
+        assert_eq!(v["primaryColor"], "#0077ff");
+        assert_eq!(v["visualHash"], "0000000000000000");
+        assert_eq!(v["flat"], true);
+        assert!(analyse(&bytes, 64).is_err());
+    }
+    #[test]
+    fn invalid_colour() {
+        assert!(palette(&json!(["#123"]), "png").is_err());
+        assert!(palette(&json!(["#110033"]), "bad").is_err());
+        assert!(analyse(&[1u8; 10], 256).is_err());
+    }
+}

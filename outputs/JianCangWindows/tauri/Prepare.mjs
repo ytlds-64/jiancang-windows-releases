@@ -1,23 +1,14 @@
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { cp, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { cp, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareMedia } from './Prepare-Media.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const app = dirname(root);
 const input = process.argv[2];
-const nodeVersion = '24.22.3';
-const nodeDirectory = `node-v${nodeVersion}-win-x64`;
-const nodeDigest = 'e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f';
 const version = JSON.parse(await readFile(join(root, 'src-tauri/tauri.conf.json'), 'utf8')).version;
 
-if (!input) throw new Error('Usage: node Prepare.mjs <official Node Windows x64 ZIP | --frontend-only>');
-const runtime = input === '--frontend-only' ? null : resolve(input);
-if (runtime && createHash('sha256').update(await readFile(runtime)).digest('hex') !== nodeDigest) {
-  throw new Error(`Node.js archive SHA-256 does not match ${nodeDirectory}.zip.`);
-}
+if (!['--frontend-only', '--windows'].includes(input)) throw new Error('Usage: node Prepare.mjs --windows | --frontend-only');
 
 function replaceRequired(text, before, after) {
   if (!text.includes(before)) throw new Error(`Renderer contract has changed: ${before}`);
@@ -77,36 +68,14 @@ try {
     "      image.onerror = () => { clearTimeout(timer); fail(); };\n      image.src = src;",
     "      image.onerror = () => { clearTimeout(timer); fail(); };\n      image.crossOrigin = 'anonymous';\n      image.src = src;"));
 
-  await mkdir(join(backend, 'tauri/backend'), { recursive: true });
-  await mkdir(join(backend, 'ui'), { recursive: true });
-  await copyFile(join(app, 'ui/smart-curation.js'), join(backend, 'ui/smart-curation.js'));
-  await copyFile(join(app, 'ui/photo-stacks.js'), join(backend, 'ui/photo-stacks.js'));
-  for (const entry of await readdir(app, { withFileTypes: true })) {
-    if (entry.isFile() && /^[a-z-]+\.cjs$/.test(entry.name)
-      && !['main.cjs', 'preload.cjs', 'reference-preload.cjs'].includes(entry.name)) {
-      await copyFile(join(app, entry.name), join(backend, entry.name));
-    }
-  }
-  for (const entry of await readdir(join(root, 'backend'), { withFileTypes: true })) {
-    if (entry.isFile() && /^[a-z-]+\.cjs$/.test(entry.name) && !entry.name.endsWith('-test.cjs')) {
-      await copyFile(join(root, 'backend', entry.name), join(backend, 'tauri/backend', entry.name));
-    }
-  }
-  await readFile(join(backend, 'tauri/backend/server.cjs'));
+  await mkdir(backend, { recursive: true });
   await copyFile(join(app, 'update-trust.json'), join(backend, 'update-trust.json'));
   await cp(join(app, 'browser-extension'), join(backend, 'browser-extension'), { recursive: true,
     filter: file => !['.DS_Store', '.git'].includes(file.split(/[\\/]/).at(-1)) });
-  await prepareMedia({ app, backend, windows: !!runtime });
-  if (runtime) {
-    const tar = process.platform === 'win32' ? 'tar.exe' : 'tar';
-    execFileSync(tar, ['-xf', runtime, '-C', stage, `${nodeDirectory}/node.exe`, `${nodeDirectory}/LICENSE`]);
-    await rename(join(stage, nodeDirectory, 'node.exe'), join(backend, 'node.exe'));
-    await rename(join(stage, nodeDirectory, 'LICENSE'), join(backend, 'LICENSE.node.txt'));
-    await rm(join(stage, nodeDirectory), { recursive: true, force: true });
-  }
+  await prepareMedia({ backend, windows: input === '--windows' });
   await rm(generated, { recursive: true, force: true });
   await rename(stage, generated);
-  console.log('Prepared the production renderer and the Tauri library service.');
+  console.log('Prepared the production renderer and native runtime resources.');
 } finally {
   await rm(stage, { recursive: true, force: true });
 }

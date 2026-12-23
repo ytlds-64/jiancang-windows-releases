@@ -74,7 +74,7 @@ function Read-InstalledPayload([string]$Root) {
         }
         [void](Get-PayloadPath $Root $relative)
     }
-    foreach ($required in @('jiancang-tauri.exe', 'Uninstall.exe', 'backend/node.exe', 'backend/release-mode.json', $receiptFile)) {
+    foreach ($required in @('jiancang-tauri.exe', 'Uninstall.exe', 'backend/update-trust.json', 'backend/release-mode.json', $receiptFile)) {
         if (!$paths.Contains($required)) { throw '安装文件清单不完整。' }
     }
     return $record

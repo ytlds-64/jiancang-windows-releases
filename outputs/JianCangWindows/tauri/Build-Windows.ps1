@@ -1,6 +1,5 @@
 [CmdletBinding()]
 param(
-    [string]$NodeArchive = (Join-Path $PSScriptRoot '..\..\..\work\build\tauri-node\node-v24.22.3-win-x64.zip'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'dist'),
     [string]$MakeNsis,
     [string]$Python = 'python',
@@ -18,7 +17,6 @@ function Confirm-CommandSucceeded([string]$Step) {
     }
 }
 
-$archive = (Resolve-Path -LiteralPath $NodeArchive).ProviderPath
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $packaging = @('--output', $output)
 if ($Production) { $packaging += '--production' }
@@ -41,7 +39,7 @@ try {
     }
 
     $env:JIANCANG_BUILD_PYTHON = $pythonCommand
-    & $node .\Prepare.mjs $archive
+    & $node .\Prepare.mjs --windows
     Confirm-CommandSucceeded 'Preparing Tauri application files'
 
     & $cargo build --locked --release --target $target --target-dir $targetDir --manifest-path src-tauri/Cargo.toml

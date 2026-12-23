@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.61.0', title: 'Windows 原生后台', items: [
+      '素材库、导入队列、媒体预览和智能整理由见藏主程序内的 Rust 后台处理。',
+      '保留原有图库界面，安装包不再携带 Node.js 运行时。'
+    ] },
     { version: '0.60.1', title: '大库搜索与相似素材整理', items: [
       '大库的全部字段搜索复用内存索引，连续输入时优先计算最新关键词。修改名称、标签或识别文字后仍可立即查到。',
       '相似图片较多时，直接在见藏主程序内使用 Rust 分组，保留原有的分组顺序和取消操作。',
