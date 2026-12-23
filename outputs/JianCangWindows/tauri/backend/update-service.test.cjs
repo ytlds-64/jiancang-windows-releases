@@ -49,15 +49,20 @@ test('production update relays retry failed launches but never send duplicate ac
 
 test('the silent installer propagates its reopen token all the way to a visible gallery', async () => {
   const read = file => fs.readFile(path.join(__dirname, '..', file), 'utf8');
-  const [setup, rust, server, frontend] = await Promise.all([
-    'Candidate-Setup.nsi', 'src-tauri/src/backend.rs', 'backend/server.cjs', 'frontend/tauri-platform.js',
+  const [setup, backend, router, updater, frontend] = await Promise.all([
+    'Candidate-Setup.nsi', 'src-tauri/src/backend.rs', 'src-tauri/src/native/mod.rs',
+    'src-tauri/src/native/update.rs', 'frontend/tauri-platform.js',
   ].map(read));
   const launch = setup.match(/Function LaunchOnlineUpdate\s+([\s\S]+?)FunctionEnd/)[1];
   assert.match(launch, /WriteUpdateReceipt "installed"[\s\S]*"--online-update-reopen"[\s\S]*"\$0 \$UpdateAttempt"[\s\S]*ExecShell "open" "\$INSTDIR\\jiancang-tauri\.exe" "\$0" SW_SHOWNORMAL/);
   assert.match(launch, /FileRead \$2 \$3 128[\s\S]*StrCmp \$3 \$1 opened[\s\S]*SetErrorLevel 10/);
-  assert.match(rust, /if installed && startup\.next\(\)[\s\S]*command\.arg\("--online-update-reopen"\);[\s\S]*command\.arg\(attempt\);/);
-  assert.match(server, /process\.argv\[6\] === '--online-update-reopen', process\.argv\[7\]/);
-  assert.match(server, /if \(args\[0\] === true\) await updates\.confirmReopened\(\)/);
+  // The installed host consumes the launch token in-process. Require the
+  // same ticket and a visible window before the installer sees a receipt.
+  assert.match(backend, /native::Context::open[\s\S]*context\.start\(\)/);
+  assert.doesNotMatch(backend, /node\.exe|server\.cjs/);
+  assert.match(router, /"desktop:status" =>[\s\S]*update::status\(self, arg\(a, 0\) == true\)/);
+  assert.match(updater, /std::env::args_os\(\)\.skip\(1\)[\s\S]*"--online-update-reopen"[\s\S]*s\.len\(\) == 32[\s\S]*ctx\.set\("reopen"/);
+  assert.match(updater, /if visible && ctx\.installed && ctx\.production[\s\S]*v == ctx\.version && stage == "installed" && token\[0\] == t[\s\S]*"\{v\}\|reopened\|\{t\}"[\s\S]*"install-receipt\.txt"/);
   assert.match(frontend, /call\('desktop:status', \[document\.visibilityState === 'visible'\]\)/);
 });
 
