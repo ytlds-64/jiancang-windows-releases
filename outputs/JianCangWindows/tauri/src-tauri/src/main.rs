@@ -4,6 +4,7 @@ mod backend;
 mod desktop;
 mod desktop_preview;
 mod reference;
+mod search;
 #[cfg(windows)]
 mod window_memory;
 #[cfg(windows)]
@@ -899,8 +900,10 @@ fn main() {
                 });
             },
         )
+        .manage(search::SearchState::default())
         .invoke_handler(tauri::generate_handler![
             library_command,
+            search::search_index,
             desktop_preview::preview_command,
             reference::reference_command
         ])

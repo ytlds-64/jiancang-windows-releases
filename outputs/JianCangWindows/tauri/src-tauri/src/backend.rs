@@ -1,3 +1,6 @@
+#[path = "similarity_pipe.rs"]
+mod similarity_pipe;
+use similarity_pipe::SimilarityPipe;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
@@ -14,6 +17,7 @@ const MEDIA_CHUNK: u64 = 8 * 1024 * 1024;
 
 pub struct Backend {
     child: Mutex<Child>,
+    similarity: std::sync::Arc<SimilarityPipe<std::process::ChildStdin>>,
     client: reqwest::Client,
     base: String,
     token: String,
@@ -66,6 +70,7 @@ impl Backend {
             .current_dir(root)
             .env_remove("NODE_OPTIONS")
             .env_remove("NODE_PATH")
+            .env("JIANCANG_SIMILARITY_PIPE", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
@@ -83,6 +88,8 @@ impl Backend {
         }
         let mut child = command.spawn().map_err(|_| "无法启动见藏素材库服务。")?;
         let stdout = child.stdout.take().expect("piped stdout");
+        let similarity = SimilarityPipe::new(child.stdin.take().expect("piped stdin"));
+        let input = std::sync::Arc::clone(&similarity);
         let (ready, receiver) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let mut buffer = BufReader::new(stdout);
@@ -95,6 +102,7 @@ impl Backend {
                 .filter(|count| *count > 0 && (*count as u64) < MAX_HANDSHAKE)
                 .and_then(|_| serde_json::from_str::<Handshake>(&line).ok());
             let _ = ready.send(handshake);
+            input.serve(&mut buffer);
             let _ = std::io::copy(&mut buffer, &mut std::io::sink());
         });
         let handshake = receiver
@@ -116,6 +124,7 @@ impl Backend {
         };
         Ok(Self {
             child: Mutex::new(child),
+            similarity,
             client,
             base: format!("http://127.0.0.1:{}", handshake.port),
             token: handshake.token,
@@ -287,7 +296,7 @@ fn media_range(request: &Request<Vec<u8>>) -> Option<header::HeaderValue> {
 impl Drop for Backend {
     fn drop(&mut self) {
         if let Ok(child) = self.child.get_mut() {
-            drop(child.stdin.take());
+            self.similarity.close();
             let deadline = std::time::Instant::now() + Duration::from_secs(8);
             while std::time::Instant::now() < deadline {
                 match child.try_wait() {

@@ -75,6 +75,38 @@
     let composing = false;
     let timer;
     const normalizedAssets = new WeakMap();
+    const native = window.createJianCangSearchIndex?.(window.jiancangTauriPlatform?.searchIndex,
+      asset => normalizedText(asset, 'all'));
+    function normalizedText(asset, scope) {
+      let cached = normalizedAssets.get(asset);
+      if (scope === 'all' || scope === 'tags') {
+        // Alias memory and OCR may finish loading without a catalog change.
+        const aliases = window.tagMemory?.searchText(asset, asset.sourceLibraryId) ?? '';
+        const ocr = scope === 'all' ? recognizedText(asset) : '';
+        if (cached?.scope !== scope || cached.aliases !== aliases || cached.ocr !== ocr ||
+            cached.name !== asset.name || cached.note !== asset.note || cached.url !== asset.sourceURL ||
+            cached.extension !== asset.extension || cached.library !== asset.sourceName ||
+            cached.tags.length !== asset.tags.length || cached.tags.some((tag, i) => tag !== asset.tags[i])) {
+          const source = scope === 'tags' ? [...asset.tags, aliases].filter(Boolean).join('\0')
+            : [asset.name, asset.note, ...asset.tags, aliases, asset.extension, asset.sourceName, asset.sourceURL, ocr].join('\0');
+          cached = { scope, aliases, ocr, name: asset.name, note: asset.note, url: asset.sourceURL,
+            extension: asset.extension, library: asset.sourceName, tags: asset.tags.slice(), text: canonicalQuery(source) };
+          normalizedAssets.set(asset, cached);
+        }
+      } else {
+        const source = searchableText(asset, scope, recognizedText);
+        if (cached?.scope !== scope || cached.source !== source) {
+          cached = { scope, source, text: canonicalQuery(source) };
+          normalizedAssets.set(asset, cached);
+        }
+      }
+      return cached.text;
+    }
+
+    function prefetch() {
+      if (native && field === 'all') native.prepare(searchTerms(input.value));
+    }
+    input.addEventListener('focus', prefetch);
 
     function close() { if (panel.matches(':popover-open')) panel.hidePopover(); }
     function position() {
@@ -180,6 +212,7 @@
     function changed() {
       update();
       clearTimeout(timer);
+      prefetch();
       timer = setTimeout(onChange, 90);
     }
 
@@ -209,6 +242,10 @@
     update();
 
     return {
+      setAssets(assets) {
+        native?.setAssets(assets);
+        if (assets && input.value) prefetch();
+      },
       get field() { return field; },
       get isOpen() { return panel.matches(':popover-open'); },
       fieldLabel: value => fields.get(validField(value)),
@@ -224,32 +261,16 @@
         const terms = searchTerms(input.value);
         if (!terms.length) return null;
         const scope = field;
+        const indexed = scope === 'all' && native?.prepare(terms);
         return asset => {
           const pdf = scope === 'pdf' || scope === 'all' ? pdfMatch?.(asset) : undefined;
           if (scope === 'pdf' && !pdf?.hasText) return false;
-          let cached = normalizedAssets.get(asset);
-          if (scope === 'all' || scope === 'tags') {
-            // Alias memory and OCR may finish loading without a catalog change.
-            const aliases = window.tagMemory?.searchText(asset, asset.sourceLibraryId) ?? '';
-            const ocr = scope === 'all' ? recognizedText(asset) : '';
-            if (cached?.scope !== scope || cached.aliases !== aliases || cached.ocr !== ocr ||
-                cached.name !== asset.name || cached.note !== asset.note || cached.url !== asset.sourceURL ||
-                cached.extension !== asset.extension || cached.library !== asset.sourceName ||
-                cached.tags.length !== asset.tags.length || cached.tags.some((tag, i) => tag !== asset.tags[i])) {
-              const source = scope === 'tags' ? [...asset.tags, aliases].filter(Boolean).join('\0')
-                : [asset.name, asset.note, ...asset.tags, aliases, asset.extension, asset.sourceName, asset.sourceURL, ocr].join('\0');
-              cached = { scope, aliases, ocr, name: asset.name, note: asset.note, url: asset.sourceURL,
-                extension: asset.extension, library: asset.sourceName, tags: asset.tags.slice(), text: canonicalQuery(source) };
-              normalizedAssets.set(asset, cached);
-            }
-          } else {
-            const source = searchableText(asset, scope, recognizedText);
-            if (cached?.scope !== scope || cached.source !== source) {
-              cached = { scope, source, text: canonicalQuery(source) };
-              normalizedAssets.set(asset, cached);
-            }
+          const text = normalizedText(asset, scope);
+          if (indexed && !pdf?.hits?.size) {
+            const hit = indexed(asset, text);
+            if (hit !== undefined) return hit;
           }
-          return terms.every(term => (cached.text.includes(term.text) || pdf?.hits.has(term.text) === true) !== term.excluded);
+          return terms.every(term => (text.includes(term.text) || pdf?.hits.has(term.text) === true) !== term.excluded);
         };
       },
     };

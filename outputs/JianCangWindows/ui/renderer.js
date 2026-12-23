@@ -956,6 +956,7 @@ async function mutateLocal(id, command, { placement } = {}) {
 function renderCatalogEdit({ registrationId, collection, ids }, { animate = false } = {}) {
   if (!browseCatalog || (scopeId !== null && scopeId !== registrationId)) return;
   browseCatalog = buildBrowseCatalog(catalogEntries());
+  assetSearch.setAssets(browseCatalog.assets);
   assetFilters.updateAssets(browseCatalog.assets);
   rebuildNavigation();
   const shape = JSON.stringify([writableLibraries().map(entry => entry.id), browseCatalog.collections]);
@@ -1553,6 +1554,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   if (connected) {
     if (key !== lastCatalogKey || scopeChanged || navigationBookmark) {
       browseCatalog = buildBrowseCatalog(entries);
+      assetSearch.setAssets(browseCatalog.assets);
       assetFilters.updateAssets(browseCatalog.assets);
       void visual.refresh(browseCatalog.assets);
       rebuildNavigation();
@@ -1579,6 +1581,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   } else {
     browseOrder = null;
     browseCatalog = null;
+    assetSearch.setAssets(null);
     workspaceRestorePending = true;
     navigationHistory.back.length = navigationHistory.forward.length = 0;
     closeViewer({ restore: false });
@@ -2850,7 +2853,8 @@ function browseAssets({ withoutSearch = false } = {}) {
   const comparison = !withoutSearch && visual.comparison;
   const sort = sortSelect.value;
   const assets = browseCatalog.assets;
-  const reusable = !comparison && sort !== 'recent';
+  // Only the recent-view section uses live timestamps for this sort.
+  const reusable = !comparison && !(sort === 'recent' && section === 'recent');
   const cached = reusable && browseOrder?.source === assets && browseOrder.sort === sort &&
     browseOrder.reverse === reverseSort;
   if (browseOrder && browseOrder.source !== assets) browseOrder = null;

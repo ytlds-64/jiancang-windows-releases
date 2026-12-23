@@ -1,0 +1,165 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { setTimeout: wait } = require('node:timers/promises');
+
+function scripts(window) {
+  for (const name of ['search-index', 'asset-search']) {
+    const source = fs.readFileSync(path.join(__dirname, '../ui', name + '.js'), 'utf8');
+    new Function('window', 'localStorage', source)(window, { getItem() { return null; } });
+  }
+  return window;
+}
+
+function database(n = 2049) {
+  return Array.from({ length: n }, (_, i) => ({ name: '素材' + i, tags: [], ocr: '', alias: '' }));
+}
+
+function reference() {
+  const entries = [], calls = [];
+  async function run(request) {
+    calls.push(request);
+    const { size, op, terms } = request;
+    if (op === 'query') {
+      const result = new Uint8Array(Math.ceil(size / 8));
+      for (let i = 0; i < size; i++) {
+        if (terms.every(([word, excluded]) => entries[i].includes(word) !== excluded)) result[i >> 3] |= 1 << (i & 7);
+      }
+      return result.buffer;
+    }
+    if (op === 'patch') for (const [i, text] of request.entries) entries[i] = text;
+    else entries.length = 0;
+    return new ArrayBuffer(0);
+  }
+  return { run, calls };
+}
+
+async function until(fn) {
+  const end = Date.now() + 5000;
+  for (;;) {
+    const value = fn();
+    if (value) return value;
+    if (Date.now() > end) assert.fail('search timeout');
+    await wait(5);
+  }
+}
+
+function harness(invoke) {
+  let hits = 0;
+  const window = scripts({ jiancangTauriPlatform: { searchIndex: invoke },
+    tagMemory: { searchText: asset => asset.alias }, addEventListener() {} });
+  const make = window.createJianCangSearchIndex;
+  window.createJianCangSearchIndex = (...args) => {
+    const engine = make(...args);
+    if (!engine) return null;
+    return { setAssets: engine.setAssets, prepare(terms) {
+      const read = engine.prepare(terms);
+      return read && ((asset, text) => {
+        const hit = read(asset, text);
+        if (hit !== undefined) hits++;
+        return hit;
+      });
+    } };
+  };
+  const el = { dataset: {}, querySelector() { return el; }, querySelectorAll: () => [],
+    addEventListener() {}, setAttribute() {}, matches: () => false, replaceChildren() {} };
+  const input = { ...el, value: '' }, search = window.createJianCangAssetSearch({
+    shell: el, input, recognizedText: a => a.ocr, pdfMatch: a => a.pdf, onChange() {},
+  });
+  return { search, hits: () => hits };
+}
+
+test('integrated all-fields matcher uses exact bit positions, handles edited rows and PDF terms', async () => {
+  const { run, calls } = reference();
+  const { search, hits } = harness(run);
+  const assets = database();
+  assets[7].name = 'ＡＢＣ 风景';
+  assets[8].tags.push('Abc');
+  assets[8].note = '海报';
+  assets[9].pdf = { hasText: true, hits: new Set(['abc']) };
+  assets[2048].alias = 'abc';
+  assets[25].name = 'x'.repeat(128001) + 'abc';
+  const filter = () => assets.filter(search.matcher());
+  const expected = [assets[7], assets[9], assets[25], assets[2048]];
+  search.restore('abc -海报');
+  search.setAssets(assets);
+  assert.deepEqual(filter(), expected);
+  await until(() => calls.some(r => r.op === 'query'));
+  assert.deepEqual(filter(), expected);
+  assert.equal(hits(), assets.length - 2);
+  assets[2048].alias = '';
+  assets[7].name = '改名';
+  assets[8].note = '';
+  assets[13].ocr = 'Ａｂｃ';
+  assets[21].tags.push('ABC');
+  assets[9].pdf.hits.add('海报');
+  const updated = [assets[8], assets[13], assets[21], assets[25]];
+  assert.deepEqual(filter(), updated);
+  await until(() => calls.filter(r => r.op === 'query').length === 2);
+  assert.deepEqual(calls.filter(r => r.op === 'patch').at(-1).entries.map(x => x[0]), [7, 8, 13, 21, 2048]);
+  assert.deepEqual(filter(), updated);
+  const before = hits();
+  search.restore('abc', 'tags');
+  assert.deepEqual(filter(), [assets[8], assets[21]]);
+  assert.equal(hits(), before);
+  search.setAssets(null);
+  assert.equal(calls.at(-1).op, 'clear');
+});
+
+test('slow query cannot replace a newer query or a different catalog', async () => {
+  const { run, calls } = reference();
+  let unblock;
+  const gate = new Promise(resolve => { unblock = resolve; });
+  const engine = scripts({}).createJianCangSearchIndex(async req => {
+    const res = await run(req);
+    if (req.op === 'query' && req.terms[0][0] === 'old') await gate;
+    return res;
+  }, a => a.name);
+  const old = [{ text: 'old', excluded: false }], current = [{ text: '新', excluded: false }];
+  const first = database(), next = database();
+  next[9].name = '新';
+  engine.setAssets(first);
+  assert.equal(engine.prepare(old), null);
+  await until(() => calls.some(r => r.op === 'query'));
+  assert.equal(engine.prepare(current), null);
+  engine.setAssets(next);
+  assert.equal(engine.prepare(current), null);
+  unblock();
+  const lookup = await until(() => engine.prepare(current));
+  assert.equal(lookup(next[9], '新'), true);
+  assert.equal(lookup(next[8], next[8].name), false);
+  assert.equal(lookup(first[9], '新'), undefined);
+  engine.setAssets(null);
+  assert.equal(lookup(next[9], '新'), undefined);
+  assert.equal(calls.filter(r => r.op === 'reset').length, 2);
+});
+
+test('small, oversized and unavailable sessions keep JS behavior, invalid results stop retries', async () => {
+  for (const broken of ['reject', 'wrong length']) {
+    const { run, calls } = reference();
+    const { search, hits } = harness(async req => {
+      const result = await run(req);
+      if (req.op !== 'query') return result;
+      if (broken === 'reject') throw new Error('busy');
+      return new Uint8Array([0]);
+    });
+    search.restore('素材10');
+    search.setAssets(database(2047));
+    search.setAssets(new Array(150001));
+    assert.equal(calls.length, 0);
+    const assets = database(2048);
+    search.setAssets(assets);
+    await until(() => calls.some(r => r.op === 'clear'));
+    assert.equal(search.matcher()(assets[10]), true);
+    assert.equal(search.matcher()(assets[11]), false);
+    assert.equal(hits(), 0);
+    assert.equal(calls.filter(r => r.op === 'reset').length, 1);
+  }
+  const { search } = harness(undefined);
+  search.restore('素材7');
+  search.setAssets(database());
+  assert.equal(search.matcher()(database(8)[7]), true);
+});

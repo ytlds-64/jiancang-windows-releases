@@ -1,76 +1,12 @@
 // Candidate-only CPU worker. Data on stdin never supplies a path to the scanner.
-use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 
-#[derive(Clone, Deserialize)]
-struct Row {
-    signature: [u16; 4],
-    aspect: f64,
-    flat: bool,
-    color: Option<[u8; 3]>,
-}
-
-fn close(a: &Row, b: &Row) -> bool {
-    if a.flat != b.flat || (a.aspect / b.aspect).ln().abs() > 0.36 {
-        return false;
-    }
-    if let (Some(x), Some(y)) = (a.color, b.color) {
-        let dist: u32 = (0..3)
-            .map(|n| (i32::from(x[n]) - i32::from(y[n])).pow(2) as u32)
-            .sum();
-        if dist > if a.flat { 1024 } else { 9025 } {
-            return false;
-        }
-    }
-    (0..4)
-        .map(|i| (a.signature[i] ^ b.signature[i]).count_ones())
-        .sum::<u32>()
-        <= 10
-}
-
-// Preserve renderer order including ties. Each member must qualify, not just the representative.
-fn clusters(rows: &[Row]) -> Vec<Vec<usize>> {
-    let mut masks = vec![0u16];
-    for bit in 0..16 {
-        masks.push(1 << bit);
-        for other in 0..bit {
-            masks.push((1 << bit) | (1 << other));
-        }
-    }
-    let mut buckets: [HashMap<u16, Vec<usize>>; 4] = Default::default();
-    let mut seen = vec![usize::MAX; rows.len()];
-    let mut groups: Vec<Vec<usize>> = vec![];
-    'asset: for (i, row) in rows.iter().enumerate() {
-        for (part, bucket) in buckets.iter().enumerate() {
-            for mask in &masks {
-                if let Some(candidates) = bucket.get(&(row.signature[part] ^ mask)) {
-                    for &c in candidates {
-                        if seen[c] == i {
-                            continue;
-                        }
-                        seen[c] = i;
-                        if groups[c].iter().all(|&j| close(&rows[j], row)) {
-                            groups[c].push(i);
-                            continue 'asset;
-                        }
-                    }
-                }
-            }
-        }
-        for (n, bucket) in buckets.iter_mut().enumerate() {
-            bucket
-                .entry(row.signature[n])
-                .or_default()
-                .push(groups.len());
-        }
-        groups.push(vec![i]);
-    }
-    groups
-}
+mod similarity;
+use similarity::{clusters, Row};
 
 // Explicit offline scan of one directory. Skip links, folders and unstable files.
 fn scan(root: &Path) -> io::Result<()> {
@@ -201,7 +137,7 @@ fn main() -> io::Result<()> {
                 if rows.len() > 50_000 || rows.iter().any(|row| row.aspect <= 0.) {
                     return Err(io::ErrorKind::InvalidInput.into());
                 }
-                json!(clusters(&rows))
+                json!(clusters(&rows, || false))
             }
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
@@ -240,6 +176,9 @@ mod tests {
         b.signature[0] = 63;
         let mut c = b.clone();
         c.signature[1] = 63;
-        assert_eq!(clusters(&[b, a, c]), [vec![0, 1], vec![2]]);
+        assert_eq!(
+            clusters(&[b, a, c], || false).unwrap(),
+            [vec![0, 1], vec![2]]
+        );
     }
 }

@@ -284,6 +284,9 @@ async function start(profile, version, installed, downloads, reopenRequested, re
       transfer.close(), intake.close(), backfill.close()]); }
     finally { clearTimeout(deadline); process.exit(0); }
   }
+  if (process.env.JIANCANG_SIMILARITY_PIPE === '1') {
+    require('./compute.cjs').attachSimilarityPipe(process.stdin, process.stdout);
+  }
   process.stdin.resume();
   process.stdin.once('end', () => void close());
   process.stdin.once('error', () => void close());

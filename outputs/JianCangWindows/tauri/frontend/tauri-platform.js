@@ -549,6 +549,7 @@
   Object.defineProperty(window, 'jiancangTauriPlatform', {
     value: Object.freeze({
       contextBridge, ipcRenderer: renderer, mediaURL, playbackURL,
+      searchIndex: request => nativeInvoke('search_index', { request }),
       fetchThumbnail,
       rebuildVideoPoster: (registration, asset) => call('poster:regenerate', [registration, asset]),
       checkSyncOriginals: registration => call('sync:check-originals', [registration]),

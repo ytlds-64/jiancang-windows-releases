@@ -95,8 +95,14 @@ function toSignature(row, ref) {
 }
 
 function visuallyClose(left, right) {
-  if (left.flat !== right.flat || Math.abs(Math.log(left.aspect / right.aspect)) > 0.36) return false;
-  if (left.color && right.color && Math.hypot(...left.color.map((value, index) => value - right.color[index])) > (left.flat ? 32 : 95)) return false;
+  // Exact same thresholds and inclusive boundaries as compute/src/similarity.rs.
+  const ratio = left.aspect / right.aspect;
+  if (left.flat !== right.flat || ratio < 0.6976763260710311 || ratio > 1.4333294145603401) return false;
+  if (left.color && right.color) {
+    let distance = 0;
+    for (let i = 0; i < 3; i++) distance += (left.color[i] - right.color[i]) ** 2;
+    if (distance > (left.flat ? 32 : 95) ** 2) return false;
+  }
   let differing = 0;
   for (let index = 0; index < left.signature.length; index++) {
     const bits = left.signature[index] ^ right.signature[index];
@@ -114,7 +120,7 @@ async function groupVisual(references, indexed, removed, signal, advance) {
   }
   const groups = [...byPreview].flatMap(([hash, rows]) => rows.length > 1
     ? [{ id: `preview-${hash}`, kind: 'same-preview', members: rows.map(row => row.ref) }] : []);
-  const native = byPreview.size >= 256 && await require('./tauri/backend/compute.cjs')
+  const native = byPreview.size >= 1024 && await require('./tauri/backend/compute.cjs')
     .nativeSimilarity(Array.from(byPreview.values(), rows => rows[0]), signal);
   if (native) {
     for (const cluster of native) {
