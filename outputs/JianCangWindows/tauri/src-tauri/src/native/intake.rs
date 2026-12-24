@@ -76,6 +76,17 @@ fn public(t: &Value) -> Value {
     v["progress"] = json!(if t["status"] == "done" { 1 } else { 0 });
     v
 }
+// A completed task can bridge a visible import to its new catalog item.
+// Older SQLite queues also contain receipts with no result ID. Those rows
+// belong in the queue history only, including after migration to JSON.
+fn inline_task(task: &Value, collections: &Value) -> bool {
+    let eligible = match string(&task["status"]) {
+        "pending" | "running" => true,
+        "done" => !string(&task["resultId"]).trim().is_empty(),
+        _ => false,
+    };
+    eligible && (!collections.is_array() || rows(collections).contains(&task["collectionId"]))
+}
 fn run_next(c: &Context) -> Result<bool, String> {
     let task = {
         let _g = c.intake_lock.lock().map_err(|_| BUSY)?;
@@ -858,10 +869,7 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
                 }
                 if y == false
                     || y["knownRevision"] == q["revision"]
-                    || y["inline"] == true
-                        && (!matches!(k, "running" | "pending" | "done")
-                            || y["collectionIds"].is_array()
-                                && !rows(&y["collectionIds"]).contains(&t["collectionId"]))
+                    || y["inline"] == true && !inline_task(t, &y["collectionIds"])
                 {
                     continue;
                 }
@@ -934,6 +942,46 @@ mod tests {
             .clone();
         c.set("intake", legacy::queue(&c.profile).unwrap());
         (d, c, reg)
+    }
+    #[test]
+    fn gallery_excludes_unlinked_history_after_restart() {
+        let (_d, c, reg) = fixture();
+        let tasks = json!([
+            {"id":"old", "targetId":reg, "status":"done", "resultId":null, "assetId":"moved"},
+            {"id":"blank", "targetId":reg, "status":"done", "resultId":" ", "collectionId":"photos"},
+            {"id":"missing", "targetId":reg, "status":"done"},
+            {"id":"failed", "targetId":reg, "status":"failed"},
+            {"id":"new", "targetId":reg, "status":"done", "resultId":"new-asset"},
+            {"id":"active", "targetId":reg, "status":"running", "collectionId":"photos"},
+            {"id":"waiting", "targetId":reg, "status":"pending"},
+            {"id":"other", "targetId":"elsewhere", "status":"pending"}
+        ]);
+        save(&c, json!({"tasks":tasks, "watches":[], "paused":{}})).unwrap();
+        let reopened = Context::open(&c.root, &c.profile, false, None).unwrap();
+        reopened.set("intake", read_json(&db(&reopened)).unwrap());
+        let list = |options| {
+            reopened
+                .call("local-import:list", &[reg.clone(), options])
+                .unwrap()
+        };
+        let all = list(json!({"inline":true}));
+        assert_eq!(
+            rows(&all["tasks"])
+                .iter()
+                .map(|t| string(&t["id"]))
+                .collect::<Vec<_>>(),
+            ["active", "waiting", "new"]
+        );
+        let photos = list(json!({"inline":true,"collectionIds":["photos"]}));
+        assert_eq!(rows(&photos["tasks"]).len(), 1);
+        assert_eq!(photos["tasks"][0]["id"], "active");
+        let history = list(json!(true));
+        assert_eq!(rows(&history["tasks"]).len(), 7);
+        assert_eq!(
+            history["summary"],
+            json!({"done":4,"failed":1,"running":1,"pending":1})
+        );
+        assert_eq!(read_json(&db(&reopened)).unwrap()["tasks"], tasks);
     }
     #[test]
     fn queued_folder_restart_pause_retry() {
@@ -1075,13 +1123,17 @@ mod tests {
    db.exec("PRAGMA journal_mode=WAL;CREATE TABLE tasks(id,asset_id,batch_id,target_id,collection_id,name,source_json,status,error,result_id,position); CREATE TABLE paused_targets(target_id); INSERT INTO paused_targets VALUES('lib');");
    const stmt=db.prepare('INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)');
    stmt.run("t","asset","batch","lib",null,"完成","","done",null,"result",1);
-   stmt.run("u","asset2","batch","lib",null,"等待",JSON.stringify({kind:"file",path:"demo.png"}),"pending",null,null,2);db.close();
+   stmt.run("u","asset2","batch","lib",null,"等待",JSON.stringify({kind:"file",path:"demo.png"}),"pending",null,null,2);
+   stmt.run("v","moved","batch","lib",null,"旧照片.jpg","","done",null,null,3);db.close();
   "#]).arg(&path).status().unwrap().success());
         let old = fs::read(&path).unwrap();
         let q = legacy::queue(&c.profile).unwrap();
         assert_eq!(q["tasks"][0]["resultId"], "result");
         assert_eq!(q["paused"]["lib"], true);
         assert_eq!(q["tasks"][1]["source"]["path"], "demo.png");
+        assert!(inline_task(&q["tasks"][0], &Value::Null));
+        assert!(inline_task(&q["tasks"][1], &Value::Null));
+        assert!(!inline_task(&q["tasks"][2], &Value::Null));
         assert_eq!(old, fs::read(path).unwrap())
     }
 }

@@ -285,6 +285,15 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
       (!previewScope.collections || previewScope.collections.has(task.collectionId));
   }
 
+  function canPreviewTask(task, previous) {
+    // Only keep a completion while an existing card waits for its catalog entry.
+    // Older inline responses omit status and identify completions by resultId.
+    if (task.status === 'done' || (task.status == null && 'resultId' in task)) {
+      return typeof task.resultId === 'string' && !!task.resultId.trim() && previous.has(task.id);
+    }
+    return task.status == null || task.status === 'pending' || task.status === 'running';
+  }
+
   function importPlaceholder(task, sourceName) {
     const id = `import:${task.targetId}:${task.id}`;
     const name = task.name || '未命名文件';
@@ -352,8 +361,8 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
         const next = Array.isArray(result.removed) ? previous : new Map();
         for (const id of result.removed ?? []) next.delete(id);
         for (const task of result.tasks) {
-          if (task.status === 'failed' || (task.resultId && !previous.has(task.id))) continue;
-          if (matchesPreview(task)) next.set(task.id, task);
+          if (matchesPreview(task) && canPreviewTask(task, previous)) next.set(task.id, task);
+          else next.delete(task.id);
         }
         queue.tasks = next;
         queue.revision = result.inlineRevision;
@@ -370,7 +379,9 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     if (!previewScope?.ids.includes(id) || !Array.isArray(tasks)) return;
     const queue = previewQueue(id);
     for (const task of tasks) {
-      if (matchesPreview(task) && !queue.tasks.has(task.id)) queue.tasks.set(task.id, task);
+      if (matchesPreview(task) && !queue.tasks.has(task.id) && canPreviewTask(task, queue.tasks)) {
+        queue.tasks.set(task.id, task);
+      }
     }
     queue.receipts++;
     requestPreview(id);

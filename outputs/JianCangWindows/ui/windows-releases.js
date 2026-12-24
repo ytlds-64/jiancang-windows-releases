@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.61.1', title: '修复全部素材缩略图', items: [
+      '修复升级后「全部素材」开头可能只显示文件图标和名称的问题。旧导入记录不再占用图库位置。',
+      '保留导入历史和正在导入的预览。更新后重新打开见藏即可，无需重新导入素材。'
+    ] },
     { version: '0.61.0', title: 'Windows 原生后台', items: [
       '素材库、导入队列、媒体预览和智能整理由见藏主程序内的 Rust 后台处理。',
       '保留原有图库界面，安装包不再携带 Node.js 运行时。'
