@@ -181,3 +181,20 @@ test('cached large views invalidate on known dimension change and asset replacem
   h.view.render(input.map((a,i) => i < 80 ? {...a,width:100,height:75} : a));
   assert.equal(h.gallery.style.height, original);
 });
+
+test('replacing media under the same id discards its old dimensions and ignores late callbacks', () => {
+  const input = Array.from({length: 600}, (_, i) => ({id: String(i), mediaRevision: 'before'}));
+  const h = fixture(input);
+  const initial = h.gallery.style.height;
+  for (const item of input.slice(0, 90)) h.view.setRatio(item.id, 0.3, item);
+  h.settle(); h.frame();
+  assert.notEqual(h.gallery.style.height, initial);
+  const replacement = input.map(item => ({...item, mediaRevision: 'after'}));
+  h.view.render(replacement);
+  assert.equal(h.gallery.style.height, initial);
+  for (const item of input.slice(0, 90)) h.view.setRatio(item.id, 0.4, item);
+  assert.equal(h.timeouts.size, 0);
+  for (const item of replacement.slice(0, 90)) h.view.setRatio(item.id, 0.3, item);
+  h.settle(); h.frame();
+  assert.notEqual(h.gallery.style.height, initial);
+});

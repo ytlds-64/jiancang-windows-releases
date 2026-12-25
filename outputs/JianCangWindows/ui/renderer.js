@@ -3065,7 +3065,7 @@ function mountCardThumbnail(picture, asset, button) {
     if (waveform) picture.classList.add('audio-waveform-ready');
     if (!button.isConnected || mediaRatio(asset.width, asset.height)) return;
     const ratio = mediaRatio(thumbnail.naturalWidth, thumbnail.naturalHeight);
-    if (ratio) continuous.setRatio(asset.id, ratio);
+    if (ratio) continuous.setRatio(asset.id, ratio, asset);
   };
   if (asset.kind === 'video' && window.jiancangTauriPlatform?.fetchThumbnail) {
     thumbnail.loading = 'eager';

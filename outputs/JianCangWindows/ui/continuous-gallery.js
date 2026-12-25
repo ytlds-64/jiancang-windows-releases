@@ -20,6 +20,11 @@
     return start;
   }
 
+  function sameMedia(item, source) {
+    return item.mediaRevision === source.mediaRevision && item.byteCount === source.byteCount &&
+      item.sourceAssetId === source.sourceAssetId && item.kind === source.kind;
+  }
+
   function layoutCatalog(assets, width, preferences, knownRatios) {
     const tiles = new Map();
     const lanes = [];
@@ -28,7 +33,9 @@
     let height = 0;
 
     function ratioOf(asset) {
-      const measured = asset.width > 0 && asset.height > 0 ? asset.width / asset.height : knownRatios.get(asset.id);
+      const known = asset.width > 0 && asset.height > 0;
+      const entry = known ? null : knownRatios.get(asset.id);
+      const measured = known ? asset.width / asset.height : entry && sameMedia(asset, entry) ? entry.ratio : undefined;
       return bound(validRatio(measured) ? measured : 4 / 3, 0.21, 5.5);
     }
 
@@ -517,7 +524,8 @@
           (rest.captions ?? options.captions) === options.captions && assets.length === nextAssets.length &&
           nextAssets.every((asset, index) => {
             const previous = assets[index];
-            return previous.id === asset.id && previous.width === asset.width && previous.height === asset.height;
+            return previous.id === asset.id && previous.width === asset.width && previous.height === asset.height &&
+              (layout.isList || (asset.width > 0 && asset.height > 0) || sameMedia(previous, asset));
           });
         assets = nextAssets;
         options = { ...options, ...rest };
@@ -662,10 +670,15 @@
         window.addEventListener('blur', () => finish());
         return () => finish();
       },
-      setRatio(id, ratio) {
-        if (!validRatio(ratio) || !layout.tiles.has(id) || ratios.get(id) === ratio) return;
-        if (ratios.size >= 4096) ratios.delete(ratios.keys().next().value);
-        ratios.set(id, ratio);
+      setRatio(id, ratio, source) {
+        const item = layout.tiles.get(id)?.asset;
+        if (!validRatio(ratio) || !item || (item.width > 0 && item.height > 0) ||
+            (source && !sameMedia(item, source))) return;
+        const prior = ratios.get(id);
+        if (prior?.ratio === ratio && sameMedia(item, prior)) return;
+        if (!prior && ratios.size >= 4096) ratios.delete(ratios.keys().next().value);
+        const {mediaRevision, byteCount, sourceAssetId, kind} = item;
+        ratios.set(id, {ratio, mediaRevision, byteCount, sourceAssetId, kind});
         previousGeometry = currentGeometry = null;
         // Keep card positions stable while scrolling and settle dimensions
         // together once the user pauses. Explicit layout switches still run immediately.

@@ -137,10 +137,12 @@ fn take_one(c: &Context) -> Result<bool, String> {
     }
     let g = c.cloud_lock.lock().map_err(|_| ERR)?;
     let mut db = c.get("cloud");
-    let list = db[&reg]["tasks"].as_array_mut().ok_or(ERR)?;
-    let Some(t) = list.iter_mut().find(|t| t["id"] == task["id"]) else {
+    // A user can remove a running item and enqueue the same ID again
+    // while the file is being read. Never complete its pending replacement.
+    let Some((list, index)) = running_task(&mut db[&reg], &lib, &task["id"]) else {
         return Ok(false);
     };
+    let t = &mut list[index];
     match result {
         Ok(()) => {
             t["status"] = json!("done");
@@ -161,44 +163,65 @@ fn take_one(c: &Context) -> Result<bool, String> {
     }
     Ok(true)
 }
+fn running_task<'a>(
+    q: &'a mut Value,
+    library: &Value,
+    key: &Value,
+) -> Option<(&'a mut Vec<Value>, usize)> {
+    if q["library"] != *library {
+        return None;
+    }
+    let list = q.get_mut("tasks")?.as_array_mut()?;
+    let index = list
+        .iter()
+        .position(|t| t["id"] == *key && t["status"] == "running")?;
+    Some((list, index))
+}
+
 fn status(q: &Value, opts: &Value) -> Value {
-    let mut out = json!({"ok":true,"total":rows(&q["tasks"]).len(),"paused":q["paused"]==true,"done":0,"running":0,"pending":0,"failed":0});
-    let mut total = 0u64;
-    let mut downloaded = 0u64;
-    let mut tasks = vec![];
-    for t in rows(&q["tasks"]) {
-        let st = string(&t["status"]);
-        out[st] = json!(out[st].as_u64().unwrap_or(0) + 1);
+    let tasks = rows(&q["tasks"]);
+    let filter = string(&opts["filter"]);
+    let matches =
+        |t: &&Value| filter.is_empty() || filter == "all" || filter == string(&t["status"]);
+    let mut counts = [0usize; 4];
+    let (mut total, mut downloaded, mut filtered) = (0u64, 0u64, 0usize);
+    for t in tasks {
         let n = t["byteCount"].as_u64().unwrap_or(0);
         total = total.saturating_add(n);
-        if st == "done" {
-            downloaded = downloaded.saturating_add(n)
+        match string(&t["status"]) {
+            "done" => {
+                counts[0] += 1;
+                downloaded = downloaded.saturating_add(n);
+            }
+            "running" => counts[1] += 1,
+            "pending" => counts[2] += 1,
+            "failed" => counts[3] += 1,
+            _ => {}
         }
-        let f = string(&opts["filter"]);
-        if f.is_empty() || f == "all" || f == st {
-            tasks.push(t)
+        if matches(&t) {
+            filtered += 1;
         }
     }
     let limit = (opts["limit"].as_u64().unwrap_or(50) as usize).clamp(1, 200);
-    let offset = opts["offset"].as_u64().unwrap_or_default() as usize;
-    let offset = if offset >= tasks.len() {
-        tasks.len().saturating_sub(1) / limit * limit
+    let requested = opts["offset"].as_u64().unwrap_or_default() as usize;
+    let offset = if requested >= filtered {
+        filtered.saturating_sub(1) / limit * limit
     } else {
-        offset
+        requested
     };
-    out["totalBytes"] = json!(total);
-    out["downloadedBytes"] = json!(downloaded);
-    out["offset"] = json!(offset);
-    out["limit"] = json!(limit);
-    out["filteredTotal"] = json!(tasks.len());
+    let [done, running, pending, failed] = counts;
+    let mut out = json!({"ok":true,"total":tasks.len(),"paused":q["paused"]==true,
+        "done":done,"running":running,"pending":pending,"failed":failed,
+        "totalBytes":total,"downloadedBytes":downloaded,"offset":offset,"limit":limit,"filteredTotal":filtered});
+    if opts["includeTasks"] == false {
+        out["tasks"] = json!([]);
+        return out;
+    }
     out["tasks"] = json!(tasks
-        .into_iter()
+        .iter()
+        .filter(matches)
         .skip(offset)
-        .take(if opts["includeTasks"] == false {
-            0
-        } else {
-            limit
-        })
+        .take(limit)
         .map(|t| {
             let mut row = t.clone();
             row["downloadedBytes"] = if row["status"] == "done" {
@@ -385,10 +408,15 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
         return Err("原件记录读取失败，请关闭旧版后再试。".into());
     }
     let _g = c.cloud_lock.lock().map_err(|_| ERR)?;
-    let mut db = c.get("cloud");
     if name == "cloud-originals:status" {
-        return Ok(status(&db[reg], y));
+        let cache = c.cache.lock().map_err(|_| ERR)?;
+        let q = cache
+            .get("cloud")
+            .and_then(|db| db.get(reg))
+            .unwrap_or(&Value::Null);
+        return Ok(status(q, y));
     }
+    let mut db = c.get("cloud");
     let lib = c.library()?.entry(reg)?.clone();
     if !matches!(string(&lib["kind"]), "jiancang" | "eagle") {
         return Err("请选择同步库或 Eagle 库".into());
@@ -548,4 +576,30 @@ fn synced_original_and_offline_document() {
         webpage(&c, "offline-web:get", &reference, &Value::Null).unwrap(),
         Value::Null
     );
+}
+
+#[test]
+fn removed_cloud_task_cannot_complete_its_replacement() {
+    let mut queue = json!({"library":"one","tasks":[{"id":"a","status":"pending"}]});
+    assert!(running_task(&mut queue, &json!("one"), &json!("a")).is_none());
+    queue["tasks"][0]["status"] = json!("running");
+    assert!(running_task(&mut queue, &json!("two"), &json!("a")).is_none());
+    assert!(running_task(&mut queue, &json!("one"), &json!("a")).is_some());
+}
+#[test]
+fn large_cloud_status_preserves_totals_and_clamps_filtered_page() {
+    let tasks: Vec<_> = (0..10001)
+        .map(|i| json!({"id":i,"byteCount":4,"status":if i%2==0 {"done"} else {"pending"}}))
+        .collect();
+    let q = json!({"tasks":tasks});
+    let out = status(&q, &json!({"filter":"done","limit":100,"offset":50000}));
+    assert_eq!(out["offset"], 5000);
+    assert_eq!(out["filteredTotal"], 5001);
+    assert_eq!(out["tasks"][0]["id"], 10000);
+    assert_eq!(out["tasks"][0]["downloadedBytes"], 4);
+    let summary = status(&q, &json!({"includeTasks":false}));
+    assert_eq!(summary["tasks"], json!([]));
+    assert_eq!(summary["totalBytes"], 40004);
+    assert_eq!(summary["downloadedBytes"], 20004);
+    assert_eq!(summary["pending"], 5000);
 }

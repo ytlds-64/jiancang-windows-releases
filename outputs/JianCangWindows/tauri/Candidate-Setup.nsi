@@ -221,6 +221,10 @@ Function LaunchOnlineUpdate
     ClearErrors
     ExecShell "open" "$INSTDIR\jiancang-tauri.exe" "$0" SW_SHOWNORMAL
     IfErrors 0 wait_for_ready
+    ; If the shell cannot dispatch the launch, try the installed binary directly.
+    ClearErrors
+    Exec '"$INSTDIR\jiancang-tauri.exe" $0'
+    IfErrors 0 wait_for_ready
     IntOp $2 $2 - 1
     StrCmp $2 0 launch_failed
     Sleep 500
@@ -229,7 +233,7 @@ Function LaunchOnlineUpdate
   ; Wait in the installation section, which runs on the worker thread.
   ; A successful ShellExecute only proves that Windows accepted the request.
   wait_for_ready:
-  StrCpy $0 120
+  StrCpy $0 240
   wait_for_window:
     Sleep 250
     ClearErrors

@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(any(test, windows))]
 const ERROR: &str = "无法读取剪贴板，请重新复制图片或文件。";
 
 #[cfg(windows)]
