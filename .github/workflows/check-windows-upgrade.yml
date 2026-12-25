@@ -1,0 +1,94 @@
+name: Verify live Windows channel
+on:
+  push:
+    branches: ['qa/windows-upgrade-*']
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download and check the two installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repo='ytlds-64/jiancang-windows-releases'
+          gh release download v0.61.1 -R $repo -p 'JianCang-Windows-0.61.1-x64-Setup.exe' -O old.exe
+          if ($LASTEXITCODE) {throw 'Previous download failed'}
+          gh release download tauri-windows-x64 -R $repo -p 'JianCang-Windows-0.62.1-x64-Setup.exe' -O new.exe
+          if ($LASTEXITCODE) {throw 'Candidate download failed'}
+          if ((Get-FileHash old.exe).Hash -ne '4b6b151bedea6e6147c7ef4aa75a2b285fbce7aa5da2815a29f1391a531e0032') {throw 'Previous digest mismatch'}
+          if ((Get-FileHash new.exe).Hash -ne '6fbbbfe7881bd052a60bfb21c01e4416ee3093bd9192764fcf8a0c5f7707e856') {throw 'Candidate digest mismatch'}
+      - name: Install the current stable release and run the online update installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target="$env:LOCALAPPDATA\Programs\JianCang-WebView2"
+          $exe="$target\jiancang-tauri.exe"
+          $cache="$env:APPDATA\com.jiancang.desktop.tauri\windows-webview2-updates"
+          $receipt="$cache\install-receipt.txt"
+          if (Test-Path $target) {throw 'Expected a clean runner'}
+          $p=Start-Process .\old.exe -ArgumentList '/S' -PassThru
+          if (!$p.WaitForExit(120000) -or $p.ExitCode -ne 0) {throw "Previous setup failed $($p.ExitCode)"}
+          if ((Get-Content "$target\backend\install-state.json" -Raw|ConvertFrom-Json).version -ne '0.61.1') {throw 'Incorrect baseline'}
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9222'
+          $old=Start-Process $exe -PassThru
+          for ($i=0;$i -lt 60;$i++) {
+            $old.Refresh()
+            if ($old.HasExited) {throw 'Previous app exited unexpectedly'}
+            if ($old.MainWindowHandle -ne 0) {break}
+            Start-Sleep 1
+          }
+          if (!$old.MainWindowHandle) {throw 'No previous window'}
+          Write-Host "Running 0.61.1 PID $($old.Id)"
+
+          @'
+          const wait=ms=>new Promise(r=>setTimeout(r,ms));
+          async function test(){
+           let page;
+           for(let i=0;i<40;i++){
+            const list=await fetch('http://127.0.0.1:9222/json/list').then(r=>r.json()).catch(()=>[]);
+            page=list.find(p=>p.type==='page'&&p.url!=='about:blank');
+            if(page) break;
+            await wait(1000);
+           }
+           if(!page)throw Error('No WebView');
+           const ws=new WebSocket(page.webSocketDebuggerUrl);
+           await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});
+           let id=0;
+           const evaluate=expression=>new Promise((resolve,reject)=>{
+             ws.onmessage=e=>{const msg=JSON.parse(e.data);if(msg.id===id)resolve(msg.result?.result?.value)};
+             ws.send(JSON.stringify({id:++id,method:'Runtime.evaluate',params:{expression,returnByValue:true}}));
+           });
+           for(const button of ['view','install']){
+             let clicked=false;
+             for(let i=0;i<60;i++){
+              const text=await evaluate("(()=>{const el=document.getElementById('windows-update-"+button+"');if(!el||!el.getClientRects().length||el.disabled)return '';const text=el.innerText;el.click();return text})()");
+              if(text){console.log('Clicked',text);clicked=true;break}
+              await wait(1000);
+             }
+             if(!clicked)throw Error('Missing '+button);
+           }
+           for(let i=0;i<6;i++){
+             console.log(await evaluate("document.getElementById('windows-update-status')?.innerText"));
+             await wait(500)
+           }
+           ws.close()
+          }
+          setTimeout(()=>process.exit(1),145000).unref()
+          test().then(()=>process.exit(0)).catch(e=>{console.error(e);process.exit(1)})
+          '@ | Set-Content test.cjs -Encoding utf8
+          node test.cjs
+          if ($LASTEXITCODE) {throw 'UI check failed'}
+          for ($i=0;$i -lt 180;$i++) {
+            if ((Test-Path $receipt) -and (Get-Content $receipt -Raw) -match '^0[.]62[.]1[|]reopened[|][0-9a-f]{32}') {break}
+            Start-Sleep 1
+          }
+          if (!$old.HasExited -or $i -eq 180) {throw 'No automatic reopen receipt'}
+          if ((Get-Content "$target\backend\install-state.json" -Raw|ConvertFrom-Json).version -ne '0.62.1') {throw 'Incorrect upgrade version'}
+          $app=Get-Process jiancang-tauri | Where-Object {$_.Path -eq $exe -and $_.MainWindowHandle -ne 0 -and $_.Id -ne $old.Id}
+          if (!$app) {throw 'No replacement window'}
+          Write-Host "PASS live channel 0.61.1 to 0.62.1, visible gallery PID $($app.Id)"
