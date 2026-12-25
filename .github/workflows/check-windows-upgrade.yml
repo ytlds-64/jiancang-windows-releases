@@ -1,0 +1,60 @@
+name: Verify Windows upgrade
+on:
+  push:
+    branches: ['qa/windows-upgrade-*']
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download and check the two installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $repo='ytlds-64/jiancang-windows-releases'
+          gh release download tauri-windows-x64 -R $repo -p 'JianCang-Windows-0.61.1-x64-Setup.exe' -O old.exe
+          if ($LASTEXITCODE) {throw 'Previous download failed'}
+          gh release download v0.62.1 -R $repo -p 'JianCang-Windows-0.62.1-x64-Setup.exe' -O new.exe
+          if ($LASTEXITCODE) {throw 'Candidate download failed'}
+          if ((Get-FileHash old.exe).Hash -ne '4b6b151bedea6e6147c7ef4aa75a2b285fbce7aa5da2815a29f1391a531e0032') {throw 'Previous digest mismatch'}
+          if ((Get-FileHash new.exe).Hash -ne '6fbbbfe7881bd052a60bfb21c01e4416ee3093bd9192764fcf8a0c5f7707e856') {throw 'Candidate digest mismatch'}
+      - name: Install the current stable release and run the online update installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target="$env:LOCALAPPDATA\Programs\JianCang-WebView2"
+          $exe="$target\jiancang-tauri.exe"
+          $cache="$env:APPDATA\com.jiancang.desktop.tauri\windows-webview2-updates"
+          $receipt="$cache\install-receipt.txt"
+          if (Test-Path $target) {throw 'Expected a clean runner'}
+          $p=Start-Process .\old.exe -ArgumentList '/S' -PassThru
+          if (!$p.WaitForExit(120000) -or $p.ExitCode -ne 0) {throw "Previous setup failed $($p.ExitCode)"}
+          if ((Get-Content "$target\backend\install-state.json" -Raw|ConvertFrom-Json).version -ne '0.61.1') {throw 'Incorrect baseline'}
+          $old=Start-Process $exe -PassThru
+          for ($i=0;$i -lt 60;$i++) {
+            $old.Refresh()
+            if ($old.HasExited) {throw 'Previous app exited unexpectedly'}
+            if ($old.MainWindowHandle -ne 0) {break}
+            Start-Sleep 1
+          }
+          if (!$old.MainWindowHandle) {throw 'No previous window'}
+          Write-Host "Running 0.61.1 PID $($old.Id)"
+          $stage="$cache\download-6fbbbfe7881bd052a60bfb21c01e4416ee3093bd9192764fcf8a0c5f7707e856"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          $setup="$stage\JianCang-Windows-0.62.1-x64-Setup.exe"
+          Move-Item new.exe $setup
+          $ticket=[guid]::NewGuid().ToString('N')
+          $p=Start-Process $setup -ArgumentList @('/S',"/ONLINEUPDATE=$ticket") -WorkingDirectory $stage -PassThru
+          if (!$p.WaitForExit(180000)) {throw 'Installation timed out'}
+          Write-Host "Update returned $($p.ExitCode)"
+          if (Test-Path $receipt) {Get-Content $receipt}
+          if ($p.ExitCode -ne 0 -or !$old.HasExited) {throw 'Installer handoff failed'}
+          if ((Get-Content "$target\backend\install-state.json" -Raw|ConvertFrom-Json).version -ne '0.62.1') {throw 'Incorrect upgrade version'}
+          if ((Get-Content $receipt -Raw).Trim() -cne "0.62.1|reopened|$ticket") {throw 'Missing visible gallery acknowledgment'}
+          $app=Get-Process jiancang-tauri | Where-Object {$_.Path -eq $exe -and $_.MainWindowHandle -ne 0 -and $_.Id -ne $old.Id}
+          if (!$app) {throw 'No replacement window'}
+          Write-Host "PASS 0.61.1 to 0.62.1, visible gallery PID $($app.Id)"
