@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.66.0', title: '图片直方图与明暗分析', items: [
+      '在素材详情中查看 RGB 直方图和明暗分布。',
+      '显示两端亮度占比，方便对比画面曝光。',
+    ] },
     { version: '0.65.0', title: '连续找图和配色筛选', items: [
       '从相似结果继续找图，支持回到上一轮参考图。',
       '保留最近使用的色值，快速重用配色条件。',

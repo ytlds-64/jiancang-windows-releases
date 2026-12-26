@@ -5011,6 +5011,73 @@ function leaveInspectorEditor(assetId) {
   editor.refresh = null;
 }
 
+function inspectorHistogram(asset) {
+  const panel = node('details', 'tone-histogram');
+  const status = node('div', '', '正在分析…');
+  status.setAttribute('role', 'status');
+  panel.append(node('summary', '', '直方图'), status);
+  let loading = false;
+  panel.ontoggle = async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    try {
+      const image = makePhoto('');
+      image.crossOrigin = 'anonymous';
+      image.src = assetURL('palette-image', asset);
+      await image.decode();
+      if (!panel.isConnected || !panel.open) { loading = false; return; }
+      const scale = Math.min(1, 160 / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = node('canvas');
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const bins = Array.from({length: 4}, () => new Float64Array(64));
+      let weight = 0, sum = 0, dark = 0, light = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const a = pixels[i + 3] / 255;
+        if (!a) continue;
+        const y = pixels[i] * .2126 + pixels[i+1] * .7152 + pixels[i+2] * .0722;
+        for (let c = 0; c < 3; c++) bins[c][pixels[i+c] >> 2] += a;
+        bins[3][y >> 2] += a;
+        weight += a;
+        sum += a * y;
+        if (y <= 5) dark += a;
+        if (y >= 250) light += a;
+      }
+      if (!weight) { status.textContent = '图片完全透明'; return; }
+      const mode = node('select');
+      mode.setAttribute('aria-label', '直方图通道');
+      mode.append(new Option('RGB', 'rgb'), new Option('亮度', 'luma'));
+      canvas.width = 512;
+      canvas.height = 160;
+      canvas.setAttribute('role', 'img');
+      mode.onchange = () => {
+        const channels = mode.value === 'rgb' ? [0,1,2] : [3];
+        const peak = Math.max(...channels.map(c => Math.max(...bins[c])));
+        ctx.clearRect(0, 0, 512, 160);
+        ctx.lineWidth = 3;
+        for (const c of channels) {
+          ctx.strokeStyle = ['#ff796c','#54db98','#75acff','#f5f5f5'][c];
+          ctx.beginPath();
+          bins[c].forEach((value,i) => ctx.lineTo(4 + i * 8, 156 - value / peak * 152));
+          ctx.stroke();
+        }
+        canvas.setAttribute('aria-label', mode.selectedOptions[0].text + '分布');
+      };
+      mode.onchange();
+      status.before(mode, canvas);
+      status.textContent = '平均亮度 ' + Math.round(sum/weight) + ' · 暗部 ' + (100*dark/weight).toFixed(1) + '% · 高光 ' + (100*light/weight).toFixed(1) + '%';
+      panel.append(node('small', '', '按缩略图估算 · 暗部 ≤ 5，高光 ≥ 250'));
+    } catch {
+      status.textContent = '无法读取图片，收起后可重试';
+      loading = false;
+    }
+  };
+  return panel;
+}
+
 function inspectorPalette(asset, indexed) {
   const swatches = node('div', 'inspector-palette');
   swatches.setAttribute('role', 'group');
@@ -6163,6 +6230,9 @@ function renderInspector() {
     while (stage.nextSibling) stage.nextSibling.remove();
   } else body.append(stage);
   body.append(inspectorPalette(asset, recognition?.palette ?? (recognition?.primaryColor ? [recognition.primaryColor] : [])));
+  if ((asset.kind === 'image' || asset.extension === 'livp') && (asset.available || asset.thumbnailAvailable)) {
+    body.append(inspectorHistogram(asset));
+  }
   body.append(inspectorEditor(asset, collections, gate, previousCollections));
 
   const info = node('div', 'info');

@@ -297,3 +297,9 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
   .library-summary,.inspector-selection,.preview-stage { animation:jc-detail-in 180ms ease-out; }
   @keyframes jc-detail-in { from { opacity:.1; transform:translateY(5px); } }
 }
+
+.tone-histogram { margin: 10px 0; font-size: 12px; line-height: 1.7; }
+.tone-histogram summary { cursor: pointer; font-weight: 600; }
+.tone-histogram select { margin-top: 6px; font: inherit; }
+.tone-histogram canvas { display: block; width: 100%; height: 80px; margin: 6px 0; background: #19191b; border-radius: 6px; }
+.tone-histogram small { opacity: .75; }
