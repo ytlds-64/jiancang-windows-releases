@@ -23,6 +23,7 @@ const INVALID: &str = "素材库记录格式不正确，请先检查原件和索
 const STALE: &str = "素材库内容已变化，请刷新后重试。";
 const UNSAFE: &str = "文件位于素材库外或路径已变化。";
 const LIMIT: &str = "素材库超过本机安全读取上限。";
+const LOCAL_BYTES: u64 = 256 * 1024 * 1024;
 const MANIFEST: &str = "jiancang-local.json";
 fn ids(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -169,7 +170,14 @@ fn save(root: &Path, name: &str, data: &Value, replace: bool) -> R<()> {
         return Err(UNSAFE.into());
     }
     let stage = stage(root, |file| {
-        serde_json::to_writer(file, data).map_err(|_| INVALID.to_string())
+        let mut writer = std::io::BufWriter::with_capacity(128 * 1024, &mut *file);
+        serde_json::to_writer(&mut writer, data).map_err(|_| INVALID.to_string())?;
+        writer.flush().map_err(err)?;
+        drop(writer);
+        if name == MANIFEST && file.metadata().map_err(err)?.len() > LOCAL_BYTES {
+            return Err(LIMIT.into());
+        }
+        Ok(())
     })?;
     let target = root.join(name);
     if replace {

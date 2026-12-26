@@ -3,7 +3,7 @@
 (() => {
   // The catalog remains authoritative. No IPC runs inside the synchronous
   // filter. A known answer may accelerate it, never delay or rerun a render.
-  const minimum = 2048, maximum = 150000;
+  const minimum = 2048, maximum = 300000;
   const malformed = /[\uD800-\uDFFF]/u;
   const yieldFrame = () => new Promise(resolve => setTimeout(resolve, 0));
 
@@ -93,6 +93,11 @@
       active = null;
       catalog = assets;
       if (retired) void pump();
+      if (assets && assets.length >= minimum && assets.length <= maximum && globalThis.requestIdleCallback) {
+        requestIdleCallback(() => {
+          if (assets === catalog && !active) prepare([]);
+        }, { timeout: 2000 });
+      }
     }
     function prepare(terms) {
       if (!catalog || catalog.length < minimum || catalog.length > maximum || active?.failed) return null;

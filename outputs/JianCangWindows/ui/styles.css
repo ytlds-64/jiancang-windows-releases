@@ -896,3 +896,7 @@ dialog[open] { animation: dialog-in 155ms cubic-bezier(.2,.72,.3,1); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; }
 }
+
+.asset-match-reason { color: var(--muted); font-size: 11px; line-height: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asset-match-reason mark { background: rgba(255, 154, 82, .28); color: inherit; font-weight: 700; border-radius: 2px; }
+.asset-card .asset-list-detail[hidden], .asset-card .asset-info[hidden] { display: none; }

@@ -1,10 +1,16 @@
 // The renderer owns NFKC, locale, field boundaries and aliases. Never normalize
 // or tokenize a second time. Each UTF-8 text has the same ordinal as its asset.
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::{
+    fs::File,
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
+    path::PathBuf,
+};
 
-const MAX_DOCS: usize = 150_000;
-const MAX_TOTAL: usize = 32 * 1024 * 1024;
+const MAX_DOCS: usize = 300_000;
+const MAX_TOTAL: usize = 96 * 1024 * 1024;
 const MAX_DOC: usize = 512 * 1024;
 const MAX_PATCH: usize = 1024 * 1024;
 const MAX_ENTRIES: usize = 500;
@@ -57,6 +63,10 @@ pub(crate) struct Session {
     bytes: usize,
     docs: Vec<Option<Box<str>>>,
     postings: Vec<Block>,
+    pub(crate) cache_path: Option<PathBuf>,
+    cache: Option<File>,
+    restored: usize,
+    ready: Vec<bool>,
 }
 
 impl Session {
@@ -79,7 +89,11 @@ impl Session {
                     return Err(STALE);
                 }
                 // Drop the old catalog before allocating another one.
+                let path = self.cache_path.take();
                 *self = Self::default();
+                self.cache_path = path;
+                self.cache = self.cache_path.as_ref().and_then(|p| File::open(p).ok());
+                self.ready.resize(size.div_ceil(64), false);
                 self.docs.resize_with(size, || None);
                 self.postings.resize_with(size.div_ceil(64), || [0; SLOTS]);
                 self.generation = req.generation;
@@ -132,7 +146,17 @@ impl Session {
         if incoming > MAX_PATCH || bytes > MAX_TOTAL {
             return Err(INVALID);
         }
+        let was_incomplete = self.loaded < self.docs.len();
+        let mut touched = HashSet::new();
         for (id, text) in entries {
+            if !self.ready[id / 64] {
+                if self.docs[id].is_none() {
+                    self.loaded += 1;
+                }
+                self.docs[id] = Some(text.into_boxed_str());
+                touched.insert(id / 64);
+                continue;
+            }
             let block = &mut self.postings[id / 64];
             let bit = 1u64 << (id % 64);
             if let Some(old) = &self.docs[id] {
@@ -156,7 +180,88 @@ impl Session {
             }
             self.docs[id] = Some(text.into_boxed_str());
         }
+        for n in touched {
+            let docs = &self.docs[n * 64..self.docs.len().min((n + 1) * 64)];
+            if docs.iter().any(Option::is_none) {
+                continue;
+            }
+            let block = &mut self.postings[n];
+            if self
+                .cache
+                .as_mut()
+                .is_some_and(|f| Self::restore_block(f, n, docs, block))
+            {
+                self.restored += 1;
+            } else {
+                for (i, text) in docs.iter().enumerate() {
+                    for slot in slots(text.as_deref().unwrap_or_default()) {
+                        block[slot] |= 1 << i;
+                    }
+                }
+            }
+            self.ready[n] = true;
+        }
+        if was_incomplete && self.loaded == self.docs.len() {
+            self.cache = None;
+            if self.restored != self.postings.len() {
+                let _ = self.save_cache();
+            }
+        }
         self.bytes = bytes;
+        Ok(())
+    }
+
+    // Fixed records contain folded posting masks only. Exact length-prefixed
+    // inputs bind each ordinal to its document, including OCR and tag aliases.
+    fn digest(docs: &[Option<Box<str>>], bytes: &[u8]) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update(b"jiancang-trigrams-v1");
+        for d in docs {
+            let text = d.as_deref().unwrap_or_default();
+            h.update((text.len() as u64).to_le_bytes());
+            h.update(text.as_bytes());
+        }
+        h.update(bytes);
+        h.finalize().into()
+    }
+    fn restore_block(f: &mut File, n: usize, docs: &[Option<Box<str>>], out: &mut Block) -> bool {
+        let mut bytes = [0u8; SLOTS * 8];
+        let mut digest = [0u8; 32];
+        if f.seek(SeekFrom::Start((n * (bytes.len() + 32)) as u64))
+            .is_err()
+            || f.read_exact(&mut digest).is_err()
+            || f.read_exact(&mut bytes).is_err()
+            || digest != Self::digest(docs, &bytes)
+        {
+            return false;
+        }
+        for (dst, chunk) in out.iter_mut().zip(bytes.chunks_exact(8)) {
+            *dst = u64::from_le_bytes(chunk.try_into().unwrap());
+        }
+        true
+    }
+    fn save_cache(&self) -> std::io::Result<()> {
+        let Some(path) = &self.cache_path else {
+            return Ok(());
+        };
+        let Some(dir) = path.parent() else {
+            return Ok(());
+        };
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        {
+            let mut writer = BufWriter::with_capacity(131072, temp.as_file_mut());
+            let mut bytes = [0u8; SLOTS * 8];
+            for (docs, block) in self.docs.chunks(64).zip(&self.postings) {
+                for (chunk, mask) in bytes.chunks_exact_mut(8).zip(block) {
+                    chunk.copy_from_slice(&mask.to_le_bytes());
+                }
+                writer.write_all(&Self::digest(docs, &bytes))?;
+                writer.write_all(&bytes)?;
+            }
+            writer.flush()?;
+        }
+        temp.persist(path)?;
         Ok(())
     }
 
@@ -401,5 +506,78 @@ mod tests {
         .unwrap();
         assert_eq!(find(&mut s, json!([[x, false]])), Ok(vec![8, 0]));
         assert_eq!(find(&mut s, json!([[y, false]])), Ok(vec![0, 2]));
+    }
+}
+
+#[cfg(test)]
+mod persistence {
+    use super::*;
+    #[test]
+    fn reopen_patch_and_repair() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("search.bin");
+        let load = |count: usize| {
+            let mut s = Session {
+                cache_path: Some(file.clone()),
+                ..Default::default()
+            };
+            s.apply(Request {
+                op: Operation::Reset,
+                generation: "test".into(),
+                size: Some(count),
+                revision: Some(0),
+                entries: vec![],
+                terms: vec![],
+            })
+            .unwrap();
+            for i in (0..count).step_by(500) {
+                s.patch(
+                    (i..count.min(i + 500))
+                        .map(|j| {
+                            (
+                                j,
+                                format!(
+                                    "{} 设计 project{}",
+                                    if j % 10 == 0 { "海报" } else { "参考" },
+                                    j
+                                ),
+                            )
+                        })
+                        .collect(),
+                )
+                .unwrap();
+            }
+            s
+        };
+        assert_eq!(load(530).restored, 0);
+        let mut cached = load(530);
+        assert_eq!(cached.restored, 9);
+        cached.patch(vec![(0, "替换".into())]).unwrap();
+        assert_eq!(cached.query(&[("海报".into(), false)])[0], 0);
+        assert_eq!(cached.query(&[("替换".into(), false)])[0], 1);
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[40] ^= 1;
+        std::fs::write(&file, bytes).unwrap();
+        assert_eq!(load(530).restored, 8);
+        assert_eq!(load(530).restored, 9);
+        if std::env::var_os("JC_SEARCH_PERF").is_some() {
+            for n in [100_000, 300_000] {
+                for pass in 0..2 {
+                    let t = std::time::Instant::now();
+                    let index = load(n);
+                    let build = t.elapsed();
+                    let q = std::time::Instant::now();
+                    let result = index.query(&[("海报".into(), false)]);
+                    let elapsed = q.elapsed();
+                    for i in 0..n {
+                        assert_eq!(result[i / 8] & (1 << (i % 8)) != 0, i % 10 == 0);
+                    }
+                    println!(
+                        "docs={n} pass={pass} restored={} build={build:?} query={elapsed:?}",
+                        index.restored
+                    );
+                }
+            }
+        }
     }
 }

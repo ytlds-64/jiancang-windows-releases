@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.63.0', title: '大图库检索与匹配提示', items: [
+      '扩展原生搜索索引容量，复用已验证的本机索引，索引不可用时保留普通检索。',
+      '搜索结果显示匹配字段和关键词高亮，优化图库滚动与后台处理。',
+    ] },
     { version: '0.62.1', title: '修复在线更新与自动重启', items: [
       '更新连接失败时自动重试，支持系统代理和备用下载入口，下载中断后可续传。',
       '在官方通道开启自动更新后，发现新版会自动下载、校验、安装并重新打开见藏。',

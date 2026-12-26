@@ -3084,6 +3084,24 @@ function cardKey(asset, isList) {
 }
 
 function updateCard(button, asset) {
+  const detail = button.querySelector('.asset-info, .asset-list-detail');
+  if (detail) {
+    const reason = searchInput.value.trim() && assetSearch.excerpt(asset);
+    let line = detail.parentElement.querySelector('.asset-match-reason');
+    if (reason) {
+      if (!line) {
+        line = node('span', 'asset-match-reason');
+        detail.after(line);
+      }
+      const label = reason.label + ' · ' + reason.before;
+      line.replaceChildren(label, node('mark', '', reason.hit), reason.after);
+      line.title = line.textContent;
+      detail.hidden = true;
+    } else if (line) {
+      line.remove();
+      detail.hidden = false;
+    }
+  }
   const picture = button.querySelector('.asset-picture');
   const count = photoStacks.badges.get(asset.id);
   let stack = picture?.querySelector('.post-stack-count');
@@ -3354,7 +3372,7 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
   const presented = importing.length ? [...importing, ...visibleAssets] : visibleAssets;
   const layout = galleryLayout();
   syncGalleryLayout(layout);
-  continuous.render(presented, { ...layout, selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport, stackCovers });
+  continuous.render(presented, { ...layout, captions: layout.captions || Boolean(searchInput.value.trim()), selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport, stackCovers });
   const inStash = section === 'stash';
   const unavailable = inStash ? [...selectionStash].filter(id => {
     const asset = assetById.get(id);

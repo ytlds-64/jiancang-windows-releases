@@ -216,10 +216,15 @@
       animation.oncancel = cleanup;
     }
 
+    let lastScrollTop;
     function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers, scrollOnly = false) {
       const current = viewport();
       const margin = bound(scroller.clientHeight * 0.65, 280, 820);
-      const required = inRange(layout.lanes, current.top - margin, current.bottom + margin);
+      const delta = scrollOnly && Number.isFinite(lastScrollTop) ? current.top - lastScrollTop : 0;
+      lastScrollTop = current.top;
+      // Shift, rather than enlarge, the prefetch window during a fast fling.
+      const offset = bound(delta, -margin * .45, margin * .45);
+      const required = inRange(layout.lanes, current.top - margin + offset, current.bottom + margin + offset);
       const focusedID = document.activeElement?.dataset?.assetId;
       const focusedTile = layout.tiles.get(focusedID);
       if (focusedTile && !required.includes(focusedTile)) required.push(focusedTile);

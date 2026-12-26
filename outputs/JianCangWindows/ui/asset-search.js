@@ -77,6 +77,31 @@
     const normalizedAssets = new WeakMap();
     const native = window.createJianCangSearchIndex?.(window.jiancangTauriPlatform?.searchIndex,
       asset => normalizedText(asset, 'all'));
+    // Only build excerpts for mounted cards. Search and match offsets use
+    // the same normalized string, never indices into a different original.
+    function excerpt(asset) {
+      const term = searchTerms(input.value).find(t => !t.excluded)?.text;
+      if (!term) return null;
+      const rows = [['name', asset.name], ['tags', ...(asset.tags ?? []), window.tagMemory?.searchText(asset, asset.sourceLibraryId)],
+        ['note', asset.note], ['source', asset.sourceURL], ['site', sourceSite(asset.sourceURL)],
+        ['extension', asset.extension], ['library', asset.sourceName], ['ocr', recognizedText(asset)]];
+      for (const [key, ...values] of rows) {
+        if (field !== 'all' && key !== field) continue;
+        for (const value of values) {
+          const text = normalize(value);
+          const i = text.indexOf(term);
+          if (i < 0) continue;
+          const prefix = Array.from(text.slice(Math.max(0, i - 12), i)).slice(-5).join('');
+          return { label: fields.get(key) || (key === 'library' ? '素材库' : '类型'),
+            before: (i > prefix.length ? '…' : '') + prefix, hit: term,
+            after: Array.from(text.slice(i + term.length, i + term.length + 80)).slice(0, 34).join('') };
+        }
+      }
+      const pdf = pdfMatch?.(asset);
+      return (field === 'pdf' || field === 'all') && pdf?.hits?.has(term)
+        ? { label: pdf.page ? 'PDF 第 ' + pdf.page + ' 页' : 'PDF 正文', before: '', hit: term, after: '' } : null;
+    }
+
     function normalizedText(asset, scope) {
       let cached = normalizedAssets.get(asset);
       if (scope === 'all' || scope === 'tags') {
@@ -246,6 +271,7 @@
         native?.setAssets(assets);
         if (assets && input.value) prefetch();
       },
+      excerpt,
       get field() { return field; },
       get isOpen() { return panel.matches(':popover-open'); },
       fieldLabel: value => fields.get(validField(value)),

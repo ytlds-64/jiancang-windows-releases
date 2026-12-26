@@ -148,7 +148,7 @@ test('small, oversized and unavailable sessions keep JS behavior, invalid result
     });
     search.restore('素材10');
     search.setAssets(database(2047));
-    search.setAssets(new Array(150001));
+    search.setAssets(new Array(300001));
     assert.equal(calls.length, 0);
     const assets = database(2048);
     search.setAssets(assets);
@@ -162,4 +162,19 @@ test('small, oversized and unavailable sessions keep JS behavior, invalid result
   search.restore('素材7');
   search.setAssets(database());
   assert.equal(search.matcher()(database(8)[7]), true);
+});
+
+test('search reasons respect scopes, normalization, exclusions and PDF pages', () => {
+  const { search } = harness();
+  const a = { name: 'ＡＢＣ', note: '海报', tags: ['产品'], ocr: '咖啡', pdf: { hits: new Set(['正文']), page: 7 } };
+  search.restore('abc -不含');
+  assert.equal(search.excerpt(a).label, '名称');
+  search.restore('海报','tags');
+  assert.equal(search.excerpt(a), null);
+  search.restore('咖啡','ocr');
+  assert.equal(search.excerpt(a).hit, '咖啡');
+  search.restore('正文','pdf');
+  assert.equal(search.excerpt(a).label, 'PDF 第 7 页');
+  search.restore('-test');
+  assert.equal(search.excerpt(a), null);
 });

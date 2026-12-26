@@ -114,7 +114,7 @@ fn validate(m: &Value) -> R<()> {
     }
     if ["collections", "assets"]
         .iter()
-        .any(|key| m[*key].as_object().is_some_and(|o| o.len() > 100000))
+        .any(|key| m[*key].as_object().is_some_and(|o| o.len() > if *key == "assets" { 300_000 } else { 100_000 }))
     {
         return Err(LIMIT.into());
     }
@@ -144,7 +144,7 @@ pub(super) fn create(parent: &Path, label: &str) -> R<PathBuf> {
     Ok(root)
 }
 fn read(root: &Path) -> R<Value> {
-    let m = load_json(root, &root.join(MANIFEST), 128 * 1024 * 1024)?;
+    let m = load_json(root, &root.join(MANIFEST), LOCAL_BYTES)?;
     validate(&m)?;
     Ok(m)
 }
@@ -230,9 +230,6 @@ fn commit(root: &Path, m: &mut Value, stamp: &str) -> R<()> {
     }
     m["revision"] = json!(rev);
     validate(m)?;
-    if m.to_string().len() > 128 * 1024 * 1024 {
-        return Err(LIMIT.into());
-    }
     if media_stamp(&root.join(MANIFEST)).as_deref() != Some(stamp) {
         return Err(STALE.into());
     }

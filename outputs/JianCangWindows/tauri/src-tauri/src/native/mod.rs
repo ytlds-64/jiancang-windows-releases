@@ -55,7 +55,11 @@ pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     let parent = path.parent().ok_or("保存位置无效")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    serde_json::to_writer(temp.as_file_mut(), value).map_err(|e| e.to_string())?;
+    {
+        let mut writer = std::io::BufWriter::new(temp.as_file_mut());
+        serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+    }
     temp.write_all(b"\n")
         .and_then(|_| temp.as_file().sync_all())
         .map_err(|e| e.to_string())?;
