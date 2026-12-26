@@ -1,0 +1,36 @@
+name: Windows large catalog search regression
+on:
+  push:
+    branches: ['qa/windows-upgrade-*']
+permissions:
+  contents: read
+jobs:
+  search:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Exercise committed index with 100k and 300k documents
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          git init -q
+          git fetch --depth 1 https://github.com/ytlds-64/jiancang-windows-releases.git 8d5d5184497fe962ff44c6b74e5efc35f1e12cfd
+          if ($LASTEXITCODE) {throw 'Source unavailable'}
+          git checkout FETCH_HEAD -- outputs/JianCangWindows/tauri/src-tauri/src/search/index.rs
+          if ($LASTEXITCODE) {throw 'Missing index'}
+          New-Item -ItemType Directory src
+          Copy-Item outputs/JianCangWindows/tauri/src-tauri/src/search/index.rs src/lib.rs
+          @'
+          [package]
+          name="jiancang-search-qa"
+          version="0.63.1"
+          edition="2021"
+          [dependencies]
+          serde={version="1",features=["derive"]}
+          serde_json="1"
+          sha2="0.10"
+          tempfile="3"
+          '@ | Set-Content Cargo.toml -Encoding utf8
+          $env:JC_SEARCH_PERF='1'
+          cargo test --release --lib -- --nocapture
+          if ($LASTEXITCODE) {throw 'Index validation failed'}
