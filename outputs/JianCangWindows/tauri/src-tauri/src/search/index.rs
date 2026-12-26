@@ -41,10 +41,10 @@ pub(crate) struct Request {
     terms: Vec<(String, bool)>,
 }
 
-// Each block covers 64 consecutive ordinals. Folding trigrams into 1024
+// Each block covers 64 consecutive ordinals. Folding trigrams into 512
 // posting masks bounds memory even on OCR, random file names or long URLs.
 // Collisions can only add candidates; exact matching always decides the result.
-const SLOTS: usize = 1024;
+const SLOTS: usize = 512;
 type Block = [u64; SLOTS];
 const MAX_PROBES: usize = 16;
 
@@ -132,11 +132,13 @@ impl Session {
         }
         // Validate the entire patch first. Rejected batches must never leave
         // half-updated documents attached to a previously acknowledged revision.
-        let mut seen = HashSet::with_capacity(entries.len());
+        // Initial WebView batches are ordered; only arbitrary edits need a set.
+        let ordered = entries.windows(2).all(|pair| pair[0].0 < pair[1].0);
+        let mut seen = HashSet::new();
         let mut incoming = 0;
         let mut replaced = 0;
         for (id, text) in &entries {
-            if *id >= self.docs.len() || text.len() > MAX_DOC || !seen.insert(*id) {
+            if *id >= self.docs.len() || text.len() > MAX_DOC || (!ordered && !seen.insert(*id)) {
                 return Err(INVALID);
             }
             incoming += text.len();
@@ -147,14 +149,16 @@ impl Session {
             return Err(INVALID);
         }
         let was_incomplete = self.loaded < self.docs.len();
-        let mut touched = HashSet::new();
+        let mut touched = Vec::with_capacity(entries.len().div_ceil(64) + 1);
         for (id, text) in entries {
             if !self.ready[id / 64] {
                 if self.docs[id].is_none() {
                     self.loaded += 1;
                 }
                 self.docs[id] = Some(text.into_boxed_str());
-                touched.insert(id / 64);
+                if touched.last() != Some(&(id / 64)) {
+                    touched.push(id / 64);
+                }
                 continue;
             }
             let block = &mut self.postings[id / 64];
@@ -179,6 +183,10 @@ impl Session {
                 block[slot] |= bit;
             }
             self.docs[id] = Some(text.into_boxed_str());
+        }
+        if !ordered {
+            touched.sort_unstable();
+            touched.dedup();
         }
         for n in touched {
             let docs = &self.docs[n * 64..self.docs.len().min((n + 1) * 64)];
@@ -215,7 +223,7 @@ impl Session {
     // inputs bind each ordinal to its document, including OCR and tag aliases.
     fn digest(docs: &[Option<Box<str>>], bytes: &[u8]) -> [u8; 32] {
         let mut h = Sha256::new();
-        h.update(b"jiancang-trigrams-v1");
+        h.update(b"jiancang-trigrams-v2");
         for d in docs {
             let text = d.as_deref().unwrap_or_default();
             h.update((text.len() as u64).to_le_bytes());
@@ -282,8 +290,11 @@ impl Session {
             }
         }
         let matches = |doc: &Option<Box<str>>| {
-            doc.as_deref()
-                .is_some_and(|text| terms.iter().all(|(term, neg)| text.contains(term) != *neg))
+            doc.as_deref().is_some_and(|text| {
+                terms
+                    .iter()
+                    .all(|(term, neg)| (text.starts_with(term) || text.contains(term)) != *neg)
+            })
         };
         let mut bitmap = Vec::with_capacity(self.postings.len() * 8);
         for (docs, block) in self.docs.chunks(64).zip(&self.postings) {
@@ -562,10 +573,12 @@ mod persistence {
         assert_eq!(load(530).restored, 9);
         if std::env::var_os("JC_SEARCH_PERF").is_some() {
             for n in [100_000, 300_000] {
+                std::fs::remove_file(&file).unwrap();
                 for pass in 0..2 {
                     let t = std::time::Instant::now();
                     let index = load(n);
                     let build = t.elapsed();
+                    assert_eq!(index.restored, if pass == 0 { 0 } else { n.div_ceil(64) });
                     let q = std::time::Instant::now();
                     let result = index.query(&[("海报".into(), false)]);
                     let elapsed = q.elapsed();

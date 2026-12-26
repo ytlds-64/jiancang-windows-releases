@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.63.1', title: '加快大图库首次建索引和搜索', items: [
+      '减少批量建索引时的重复计算，缩小磁盘索引并加快重启恢复。',
+      '优化常用关键词的匹配，保留原文精确复核和缓存损坏重建。',
+    ] },
     { version: '0.63.0', title: '大图库检索与匹配提示', items: [
       '扩展原生搜索索引容量，复用已验证的本机索引，索引不可用时保留普通检索。',
       '搜索结果显示匹配字段和关键词高亮，优化图库滚动与后台处理。',
