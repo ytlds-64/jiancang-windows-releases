@@ -257,6 +257,7 @@
             <label class="layout-control"><span data-icon="layout" aria-hidden="true"></span>
               <select id="layout-select" aria-label="浏览布局">
                 <option value="masonry">瀑布流</option>
+                <option value="grid">方格</option>
                 <option value="rows">等高</option>
                 <option value="list">列表</option>
                 <option value="default" id="gallery-use-default" hidden>恢复默认显示</option>
@@ -266,7 +267,10 @@
               <span data-icon="image" aria-hidden="true"></span>
               <input id="thumbnail-size" type="range" min="108" max="310" step="2" value="170" aria-label="缩略图大小">
             </label>
-            </div><label class="a2-row post-stack-option"><span>同帖素材成组</span><input type="checkbox" id="post-stack-enabled"></label>
+            </div>
+            <label class="a2-row" id="spacing-row">间距 <input type="range" id="tile-gap" min="2" max="20" value="7" aria-label="缩略图间距"><output for="tile-gap" id="gap-value">7</output></label>
+            <label class="a2-row">直角缩略图<input type="checkbox" id="square-corners"></label>
+            <label class="a2-row post-stack-option"><span>同帖素材成组</span><input type="checkbox" id="post-stack-enabled"></label>
             <button id="toggle-captions" type="button" class="icon-button" aria-label="显示素材名称" aria-pressed="true" title="显示素材名称" data-icon="captions"></button>
             </div><span class="options-divider" aria-hidden="true"></span>
           </div>

@@ -87,11 +87,12 @@
 
   const layoutsKey = 'jiancang-collection-layouts-v1';
   const maximumLayouts = 512;
-  const layouts = new Set(['masonry', 'rows', 'list']);
+  const layouts = new Set(['masonry', 'rows', 'list', 'grid']);
   const validCollectionKey = value => typeof value === 'string' && value.length > 0 && value.length <= 401;
 
   function cleanLayout(input) {
     const value = {};
+    if (Number.isInteger(input?.gap) && input.gap >= 2 && input.gap <= 20) value.gap = input.gap;
     if (layouts.has(input?.layout)) value.layout = input.layout;
     if (Number.isFinite(input?.tileSize) && input.tileSize >= 108 && input.tileSize <= 310) value.tileSize = input.tileSize;
     if (typeof input?.captions === 'boolean') value.captions = input.captions;

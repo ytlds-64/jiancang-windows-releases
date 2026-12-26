@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.64.0', title: '画廊与详情栏升级', items: [
+      '可分别调整图片大小和间距，改进切换布局与搜索时的动效。',
+      '改进批量选择、缩略图和详情栏，支持减少动态效果。',
+    ] },
     { version: '0.63.1', title: '加快大图库首次建索引和搜索', items: [
       '减少批量建索引时的重复计算，缩小磁盘索引并加快重启恢复。',
       '优化常用关键词的匹配，保留原文精确复核和缓存损坏重建。',

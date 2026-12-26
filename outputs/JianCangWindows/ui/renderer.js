@@ -546,7 +546,8 @@ function loadPreferences() {
   const recent = Array.isArray(saved.recent) ? saved.recent.filter(entry => Array.isArray(entry) &&
     typeof entry[0] === 'string' && Number.isFinite(entry[1])).slice(-200) : [];
   return {
-    layout: ['rows', 'list'].includes(saved.layout) ? saved.layout : 'masonry',
+    gap: clamp(Number(saved.gap) || 7, 2, 20),
+    layout: ['rows', 'list', 'grid'].includes(saved.layout) ? saved.layout : 'masonry',
     tileSize: clamp(Number(saved.tileSize) || 162, 108, 310),
     captions: saved.captions === true,
     filmstrip: saved.filmstrip !== false,
@@ -581,6 +582,9 @@ function syncGalleryLayout(layout = galleryLayout()) {
   const key = collectionLayoutKey();
   layoutSelect.value = layout.layout;
   preferredSize.value = layout.tileSize;
+  byId('tile-gap').value = layout.gap;
+  byId('gap-value').value = layout.gap;
+  byId('spacing-row').hidden = layout.layout === 'list';
   byId('toggle-captions').setAttribute('aria-pressed', String(layout.captions));
   byId('gallery-use-default').hidden = !collectionLayouts.has(key);
   layoutSelect.title = key ? '当前集合的显示设置' : '默认图库显示设置';
@@ -5901,6 +5905,26 @@ function renderBatchInspector() {
   const size = selection.querySelector('.inspector-selection-size');
   size.textContent = assets.length === known.length ? `总大小 ${total}` : known.length ? `已知大小 ${total}` : '素材大小暂不可用';
   size.hidden = !assets.length;
+  let kinds = selection.querySelector('.selection-kinds');
+  if (!kinds) { kinds = node('div', 'selection-kinds'); size.after(kinds); }
+  kinds.replaceChildren();
+  if (!provisional) {
+    const groups = new Map();
+    for (const { kind } of assets) groups.set(kind, (groups.get(kind) || 0) + 1);
+    for (const [kind, amount] of groups) {
+      const name = ({ image: '图片', video: '视频', audio: '音频', document: '文档', pdf: 'PDF' })[kind] || kind;
+      const chip = node('button', '', name + ' · ' + counts.format(amount));
+      chip.type = 'button';
+      chip.disabled = groups.size < 2 || batchWorking;
+      chip.title = '仅保留选中的' + name;
+      chip.onclick = () => {
+        if (batchWorking) return;
+        const ids = assets.filter(item => item.kind === kind).map(item => item.id);
+        applyAssetSelection(new Set(ids), ids[0]);
+      };
+      kinds.append(chip);
+    }
+  }
   preview.querySelector('.inspector-selection-menu').hidden = provisional;
   selection.querySelector('.inspector-selection-actions').hidden = provisional;
   const details = selection.querySelector('.inspector-batch-details');
@@ -6011,10 +6035,29 @@ function renderInspector() {
   if (showBatch) { renderBatchInspector(); return; }
   batchInspectorDraft = undefined;
   if (!asset) {
-    if (selectionKey || !preview.firstChild) {
+    const samples = visibleAssets.slice(0, 6);
+    const summaryKey = JSON.stringify([visibleAssets.length, samples.map(item => [item.id, assetContentRevision(item)])]);
+    if (selectionKey || preview.querySelector('.library-summary')?.dataset.key !== summaryKey) {
       disposeInspectorAudio();
       disposeDocumentPreview(preview.querySelector('.preview-stage'));
-      preview.replaceChildren(mediaMessage('inspector', '选择素材查看详情'));
+      const panel = node('section', 'library-summary');
+      panel.dataset.key = summaryKey;
+      panel.append(node('small', '', '当前视图'), node('h2', '', counts.format(visibleAssets.length) + ' 项素材'));
+      const strip = node('div', 'summary-covers');
+      for (const item of samples) {
+        const button = node('button');
+        button.type = 'button';
+        button.title = item.name || '查看素材';
+        button.setAttribute('aria-label', button.title);
+        button.onclick = () => { selectAsset(item.id); continuous.focus(item.id); };
+        const image = node('img');
+        image.alt = '';
+        button.append(image);
+        loadThumbnail(image, item, false, { failed: () => button.replaceChildren(glyph(kindIcon(item.kind))) });
+        strip.append(button);
+      }
+      panel.append(strip, node('p', '', '选择素材查看详情'));
+      preview.replaceChildren(panel);
     }
     selectionKey = '';
     delete preview.dataset.inspectedAsset;
@@ -6944,6 +6987,18 @@ byId('viewer-zoom').addEventListener('input', event => {
   if (!geometry) return;
   const { minimum, maximum } = geometry;
   setViewerScale(minimum * Math.pow(maximum / minimum, event.currentTarget.valueAsNumber / 100));
+});
+const corners = byId('square-corners');
+try { corners.checked = localStorage.getItem('jc.square') === 'true'; } catch {}
+document.documentElement.classList.toggle('square-tiles', corners.checked);
+corners.addEventListener('change', () => {
+  document.documentElement.classList.toggle('square-tiles', corners.checked);
+  try { localStorage.setItem('jc.square', String(corners.checked)); } catch {}
+});
+byId('tile-gap').addEventListener('input', event => {
+  const gap = event.target.valueAsNumber;
+  byId('gap-value').value = gap;
+  applyGalleryLayout({ gap });
 });
 preferredSize.addEventListener('input', () => applyGalleryLayout({ tileSize: preferredSize.valueAsNumber }, false));
 preferredSize.addEventListener('change', () => { collectionLayouts.save(); savePreferences(); });

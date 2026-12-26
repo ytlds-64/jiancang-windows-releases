@@ -270,3 +270,30 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
   }
 }
 @keyframes health-progress { to { rotate: 1turn; } }
+
+/* Shared gallery surfaces */
+#a2-display { border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 12px 36px #20160921; }
+#spacing-row[hidden] { display:none; }
+#tile-gap { width: 112px; accent-color: var(--accent); }
+#gap-value { min-width: 2ch; font-variant-numeric: tabular-nums; }
+.sidebar .navigation-number { font-variant-numeric: tabular-nums; color:var(--muted); font-size:12px; }
+.sidebar .navigation-button, .sidebar .collection-row { border-radius:9px; }
+.sidebar .collection-row.is-current { box-shadow: inset 3px 0 var(--accent); }
+.gallery-toolbar { border-bottom:1px solid var(--line); }
+.asset-card .asset-frame { border-radius:10px; overflow:hidden; }
+.square-tiles .asset-card .asset-frame { border-radius:0; }
+.asset-card[aria-pressed=true] .asset-frame { outline:2px solid var(--accent); outline-offset:-2px; }
+.library-summary { padding:20px; color:var(--muted); }
+.library-summary h2 { color:var(--ink); margin:6px 0 16px; font-size:22px; }
+.summary-covers { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; }
+.summary-covers button { background:var(--image-bed); aspect-ratio:1; border-radius:8px; padding:0; overflow:hidden; }
+.summary-covers img { width:100%; height:100%; object-fit:cover; }
+.selection-kinds { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; }
+.selection-kinds button { background:var(--accent-tint); color:var(--active-ink); border-radius:20px; font-size:12px; padding:4px 9px; }
+@media (prefers-reduced-motion:no-preference) {
+  .sidebar .navigation-button, .summary-covers button, .asset-card .asset-picture { transition:transform 165ms ease-out,background-color 140ms; }
+  .sidebar .navigation-button:active, .summary-covers button:active { transform:scale(.97); }
+  .asset-card:hover .asset-picture { transform:scale(1.018); }
+  .library-summary,.inspector-selection,.preview-stage { animation:jc-detail-in 180ms ease-out; }
+  @keyframes jc-detail-in { from { opacity:.1; transform:translateY(5px); } }
+}

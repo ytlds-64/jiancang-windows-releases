@@ -186,7 +186,7 @@
 
   function cancel() { active?.cancel(); }
 
-  function run({ from, to, fade, reveal, phase = 'open', duration = 215 }) {
+  function run({ from, to, fade, reveal, phase = 'open', duration = 255 }) {
     cancel();
     if (reduced.matches) return null;
     if (!from || !to) return centeredFade(fade, phase);

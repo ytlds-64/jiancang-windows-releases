@@ -4,7 +4,7 @@
   const gap = 7;
   const captionHeight = 43;
   const listRowHeight = 54;
-  const motionDuration = 215;
+  const motionDuration = 245;
 
   const bound = (value, min, max) => Math.min(max, Math.max(min, value));
   const validRatio = value => Number.isFinite(value) && value > 0;
@@ -26,6 +26,7 @@
   }
 
   function layoutCatalog(assets, width, preferences, knownRatios) {
+    const gap = bound(preferences.gap ?? 7, 2, 20);
     const tiles = new Map();
     const lanes = [];
     const rows = [];
@@ -105,7 +106,7 @@
         while (column < columns - 1 && nextTops[column] > minimum + 1) column++;
         // Fit exceptionally tall thumbnails into a usable card. The image
         // still retains its complete composition via object-fit: contain.
-        const imageHeight = Math.min(tileWidth / ratioOf(asset), Math.max(440, tileWidth * 2.65));
+        const imageHeight = preferences.layout === 'grid' ? tileWidth : Math.min(tileWidth / ratioOf(asset), Math.max(440, tileWidth * 2.65));
         const lane = lanes[column];
         const tile = place(lane, asset, index, column * (tileWidth + gap), nextTops[column], tileWidth, imageHeight);
         tile.column = column;
@@ -133,9 +134,10 @@
     let layout = layoutCatalog([], 1, options, new Map());
     // Keep just one prior geometry for a tab or panel round trip. Exact
     // identity checks prevent stale labels, ordering and source revisions.
-    let currentGeometry, previousGeometry;
+    let currentGeometry, previousGeometry, currentKey;
     function resolveLayout() {
-      const key = [width, options.layout, options.tileSize, options.captions].join('/');
+      const key = [width, options.layout, options.tileSize, options.gap, options.captions].join('/');
+      currentKey = key;
       const cached = previousGeometry;
       previousGeometry = currentGeometry;
       const match = cached && key === cached.key && assets.length === cached.items.length &&
@@ -151,7 +153,7 @@
     let pendingLayout = false;
     let pendingAnimation = false;
     let pendingViewportPreservation = false;
-    let mediaLayoutTimer;
+    let mediaLayoutTimer, relayoutTimer;
     const ratios = new Map();
     const cards = new Map();
     const departing = new Map();
@@ -318,8 +320,8 @@
           if (replacing || switchingMode) {
             card.motion?.cancel();
             const cover = origin && previousBoxes.get(stackCovers.get(id));
-            card.motion = card.element.animate([cover ? stackFrame(box, cover) : { opacity: 0 }, { opacity: 1, transform: 'none' }], {
-              duration: cover ? motionDuration : motionDuration - 30, easing: cover ? 'cubic-bezier(.22,.78,.26,1)' : 'ease-out',
+            card.motion = card.element.animate([cover ? stackFrame(box, cover) : { opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: 'none' }], {
+              duration: cover ? motionDuration : 155, easing: cover ? 'cubic-bezier(.22,.78,.26,1)' : 'ease-out',
             });
           }
           continue;
@@ -365,7 +367,7 @@
       const anchors = canAnchor ? inRange(layout.lanes, previous.top, preserveViewport ? previous.bottom : previous.top + 4)
         .filter(tile => tile.bottom > previous.top) : [];
       if (preserveViewport) {
-        anchors.sort((a, b) => Math.max(a.y, previous.top) - Math.max(b.y, previous.top) || a.x - b.x);
+        anchors.sort((a, b) => Number(b.asset.id === options.selectedId) - Number(a.asset.id === options.selectedId) || Math.max(a.y, previous.top) - Math.max(b.y, previous.top) || a.x - b.x);
       }
       for (const card of cards.values()) card.motion?.cancel();
       if (!useMotion) {
@@ -524,9 +526,10 @@
       refreshVisibility,
       render(nextAssets, nextOptions = {}) {
         const { animate = false, preserveViewport = false, stackCovers, ...rest } = nextOptions;
-        const sameLayout = !dirtyLayout && width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&
+        const sameItems = assets === nextAssets;
+        const sameLayout = !dirtyLayout && currentKey === [width, rest.layout ?? options.layout, rest.tileSize ?? options.tileSize, rest.gap ?? options.gap, rest.captions ?? options.captions].join("/") && width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&
           (rest.layout ?? options.layout) === options.layout && (rest.tileSize ?? options.tileSize) === options.tileSize &&
-          (rest.captions ?? options.captions) === options.captions && assets.length === nextAssets.length &&
+          (rest.gap ?? options.gap) === options.gap && (rest.captions ?? options.captions) === options.captions && assets.length === nextAssets.length &&
           nextAssets.every((asset, index) => {
             const previous = assets[index];
             return previous.id === asset.id && previous.width === asset.width && previous.height === asset.height &&
@@ -536,7 +539,7 @@
         options = { ...options, ...rest };
         if (sameLayout) {
           if (currentGeometry) currentGeometry.items = assets;
-          for (const asset of assets) {
+          if (!sameItems) for (const asset of assets) {
             const tile = layout.tiles.get(asset.id);
             if (tile.asset !== asset) tile.asset = asset;
           }
@@ -696,9 +699,12 @@
         recalculate({ resizePanels: apply, animate, preserveViewport: true });
       },
       relayout(nextOptions = {}) {
+        clearTimeout(relayoutTimer);
         const { animate = false, ...rest } = nextOptions;
         options = { ...options, ...rest };
-        schedule(true, animate);
+        if (assets.length >= 50000) {
+          relayoutTimer = setTimeout(() => schedule(true, animate, true), 100);
+        } else schedule(true, animate, true);
       },
       renderedCard(id) { return cards.get(id)?.element; },
       renderedCards() { return Array.from(cards.values(), card => card.element); },
