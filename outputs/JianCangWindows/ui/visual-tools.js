@@ -1110,6 +1110,10 @@
     let colorTest;
     let textTest;
     let similar = null;
+    // Bounded session history. Never store reference images or file paths.
+    const trail = [];
+    const recentColors = [];
+    function resetTrail() { similar = null; trail.length = 0; }
     let seed = null;
     let job = null;
     let followUp = null;
@@ -1179,7 +1183,33 @@
     referenceFields.append(referenceColor, colorMatch.label, tolerance.label);
     ocrLabel.append(ocr);
     ocrFields.append(ocrMode.label, ocrLabel);
-    colors.container.append(primary, referenceFields);
+    const recents = element('div', { class: 'jc-recent-colors', hidden: '' });
+    function rememberColor(value) {
+      const color = hexColor(value);
+      if (!color) return;
+      const index = recentColors.indexOf(color);
+      if (index !== -1) recentColors.splice(index, 1);
+      recentColors.unshift(color);
+      recentColors.length = Math.min(8, recentColors.length);
+      recents.hidden = false;
+      recents.replaceChildren(element('span', {}, '最近使用'));
+      for (const entry of recentColors) {
+        const choice = button('', 'jc-recent-dot');
+        choice.title = entry.toUpperCase();
+        choice.setAttribute('aria-label', '使用 ' + choice.title);
+        choice.style.backgroundColor = entry;
+        choice.onclick = () => {
+          hex.value = entry.toUpperCase();
+          hex.dispatchEvent(new Event('input'));
+          hex.focus();
+        };
+        recents.append(choice);
+      }
+      const forget = button('清空', 'tool-button');
+      forget.onclick = () => { recentColors.length = 0; recents.replaceChildren(); recents.hidden = true; };
+      recents.append(forget);
+    }
+    colors.container.append(primary, referenceFields, recents);
     text.container.append(ocrFields);
     header.append(heading, total, dismiss);
     const combine = button('组合查询', 'outline-button');
@@ -1387,8 +1417,19 @@
         chip.addEventListener('click', action);
         items.push(chip);
       }
+      if (similar && trail.length) {
+        const back = button('← 上一轮 · ' + trail.length, 'asset-filter-chip jc-search-back');
+        back.title = trail.at(-1).name;
+        back.onclick = () => {
+          if (!trail.length) return;
+          similar = trail.pop();
+          renderChips();
+          onChange();
+        };
+        items.push(back);
+      }
       if (similar) add(`相似图片 · ${similar.name}`, () => {
-        similar = null; renderChips(); onChange();
+        resetTrail(); renderChips(); onChange();
       });
       if (filter.color) add(colorLabel(filter), () => updateFilters({ ocr: filter.ocr, ocrMode: filter.ocrMode, facets: filter.facets }));
       if (textLabel(filter)) add(`图片文字 · ${textLabel(filter)}`, () => updateFilters({ ...filter, ocr: '', ocrMode: 'phrase' }));
@@ -1505,7 +1546,11 @@
         if (!current.previewPNG) ranks.set(current.id, 0);
         for (const [id] of [...scores].sort((a,b) => b[1] - a[1])) ranks.set(id, ranks.size);
         if (ranks.size === (current.previewPNG ? 0 : 1)) { errors('当前范围内没有找到匹配的图片。'); return; }
-        similar = { name: current.name, ranks };
+        if (similar && (current.previewPNG || similar.id !== current.id)) {
+          trail.push(similar);
+          if (trail.length > 6) trail.shift();
+        }
+        similar = { name: current.name, ranks, id: current.id };
         dialog.close();
         renderChips();
         onChange();
@@ -1645,7 +1690,7 @@
     }
 
     function restore(value, notifyChange = true) {
-      similar = null;
+      resetTrail();
       updateFilters(value, notifyChange);
     }
 
@@ -1713,6 +1758,7 @@
         }
         dialog.close();
         options.consumeQuery?.(transferredQuery);
+        rememberColor(sample);
         restore(selected);
         if (incomplete) notify(`已用 ${scoped.length - incomplete} 张图片的已有结果筛选，${incomplete} 张暂无${needsText ? '文字识别' : '分析'}结果。`);
       };
@@ -1736,6 +1782,7 @@
       try {
         const result = await bridge.copyVisualColor(sample.toUpperCase());
         if (!result?.ok) throw new Error(result?.message || '无法复制色值。');
+        rememberColor(sample);
         copiedColor = sample;
         showState();
       } catch (error) { errors(error.message); }
@@ -1766,7 +1813,7 @@
           return !!row && (!color || color(row)) && (!text || text(row));
         };
       },
-      clearsSimilarity: () => { if (similar) { similar = null; renderChips(); } },
+      clearsSimilarity: () => { if (similar) { resetTrail(); renderChips(); } },
       get active() { return !!(colorTest || textTest || similar || filter.facets); },
       get comparison() { return similar; },
       matches(asset) {

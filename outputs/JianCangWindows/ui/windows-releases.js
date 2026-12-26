@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.65.0', title: '连续找图和配色筛选', items: [
+      '从相似结果继续找图，支持回到上一轮参考图。',
+      '保留最近使用的色值，快速重用配色条件。',
+    ] },
     { version: '0.64.0', title: '画廊与详情栏升级', items: [
       '可分别调整图片大小和间距，改进切换布局与搜索时的动效。',
       '改进批量选择、缩略图和详情栏，支持减少动态效果。',

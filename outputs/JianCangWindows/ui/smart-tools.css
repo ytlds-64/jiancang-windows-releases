@@ -429,3 +429,8 @@
 .journal-body article span { color: var(--muted); }
 .journal-confirm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; grid-column: 1/-1; }
 .journal-confirm span { flex: 1 1 185px; }
+
+.jc-recent-colors:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:9px; color:var(--muted); font-size:12px; margin-top:10px; }
+.jc-recent-dot { width:23px; height:23px; border-radius:50%; border:1px solid var(--line); padding:0; }
+.jc-recent-dot:hover,.jc-recent-dot:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.jc-search-back { color:var(--active-ink); background:var(--accent-tint); }
