@@ -285,7 +285,7 @@
           const element = makeCard(tile.asset, layout.isList);
           card = { key, asset: tile.asset, element, motion: null, isList: layout.isList };
           cards.set(id, card);
-        } else if (card.asset !== tile.asset) {
+        } else if (card.asset !== tile.asset || !scrollOnly) {
           updateCard(card.element, tile.asset, card.asset);
           card.asset = tile.asset;
         }
