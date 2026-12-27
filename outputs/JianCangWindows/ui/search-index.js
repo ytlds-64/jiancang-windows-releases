@@ -3,7 +3,7 @@
 (() => {
   // The catalog remains authoritative. No IPC runs inside the synchronous
   // filter. A known answer may accelerate it, never delay or rerun a render.
-  const minimum = 2048, maximum = 300000;
+  const minimum = 2048, maximum = 500000;
   const malformed = /[\uD800-\uDFFF]/u;
   const yieldFrame = () => new Promise(resolve => setTimeout(resolve, 0));
 

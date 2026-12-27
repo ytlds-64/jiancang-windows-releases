@@ -114,7 +114,7 @@ fn validate(m: &Value) -> R<()> {
     }
     if ["collections", "assets"]
         .iter()
-        .any(|key| m[*key].as_object().is_some_and(|o| o.len() > if *key == "assets" { 300_000 } else { 100_000 }))
+        .any(|key| m[*key].as_object().is_some_and(|o| o.len() > if *key == "assets" { 500_000 } else { 100_000 }))
     {
         return Err(LIMIT.into());
     }

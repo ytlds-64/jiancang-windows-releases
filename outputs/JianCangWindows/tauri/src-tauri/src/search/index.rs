@@ -9,7 +9,7 @@ use std::{
     path::PathBuf,
 };
 
-const MAX_DOCS: usize = 300_000;
+const MAX_DOCS: usize = 500_000;
 const MAX_TOTAL: usize = 96 * 1024 * 1024;
 const MAX_DOC: usize = 512 * 1024;
 const MAX_PATCH: usize = 1024 * 1024;
@@ -572,7 +572,7 @@ mod persistence {
         assert_eq!(load(530).restored, 8);
         assert_eq!(load(530).restored, 9);
         if std::env::var_os("JC_SEARCH_PERF").is_some() {
-            for n in [100_000, 300_000] {
+            for n in [100_000, 300_000, 500_000] {
                 std::fs::remove_file(&file).unwrap();
                 for pass in 0..2 {
                     let t = std::time::Instant::now();

@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.70.0', title: '视觉搜索与专业选片', items: [
+      '新增局部取样、多图参考与视觉筛选。',
+      '支持多图对比和选片样张，扩展大库检索测试。',
+    ] },
     { version: '0.66.0', title: '图片直方图与明暗分析', items: [
       '在素材详情中查看 RGB 直方图和明暗分布。',
       '显示两端亮度占比，方便对比画面曝光。',
