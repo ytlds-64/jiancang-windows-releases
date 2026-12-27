@@ -148,7 +148,7 @@ test('small, oversized and unavailable sessions keep JS behavior, invalid result
     });
     search.restore('素材10');
     search.setAssets(database(2047));
-    search.setAssets(new Array(300001));
+    search.setAssets(new Array(500001));
     assert.equal(calls.length, 0);
     const assets = database(2048);
     search.setAssets(assets);
