@@ -9,7 +9,11 @@ function createA2Workspace() {
     const flight = flights.get(panel);
     if (!flight) return;
     flights.delete(panel);
-    flight.cancel();
+    for (const animation of flight) animation.cancel();
+    if (panel === preview) {
+      workspace.classList.remove('inspector-moving');
+      scrollingGallery.style.removeProperty('--inspector-overhang');
+    }
     panel.classList.remove('panel-sliding', 'panel-departing');
     for (const name of ['left','top','width','height']) panel.style.removeProperty('--slide-' + name);
   }
@@ -20,12 +24,23 @@ function createA2Workspace() {
     const shown = () => !panel.hidden && (panel === preview || !panel.inert);
     const start = side && !reduceMotion.matches && (shown() || flights.has(panel))
       ? panel.getBoundingClientRect() : null;
+    const right = side === 1 && !reduceMotion.matches;
+    const tools = right && document.querySelector(viewer ? '.viewer-tools' : '.gallery-options');
+    const toolsStart = tools && tools.getBoundingClientRect().right;
     clearFlight(panel);
     const home = start && shown() ? panel.getBoundingClientRect() : null;
+    // Shorten a reversal to the distance left. Use the same clock for the
+    // rail, the toolbar and the gallery's visible-card transforms.
+    const fraction = start?.width ? (workspace.getBoundingClientRect().right - start.left) / start.width : 0;
+    const timing = right ? {
+      duration: Math.min(290, Math.max(105, 290 * (home ? fraction : 1 - fraction))),
+      easing: 'cubic-bezier(.28,.12,.22,1)'
+    } : undefined;
+    if (right) workspace.classList.add('inspector-moving');
     // Dragging a divider bypasses this path. A click commits its final geometry
     // immediately so hit testing, media playback and scroll anchors stay live.
     if (!viewer) {
-      continuous.resizePanels(apply);
+      continuous.resizePanels(apply, true, timing);
     } else {
       const image = !reduceMotion.matches && !viewerMotion && viewer.mode === 'fit' && zoomableImage();
       const before = image && image.getBoundingClientRect();
@@ -37,10 +52,11 @@ function createA2Workspace() {
         const x = before.left + before.width / 2 - after.left - after.width / 2;
         const y = before.top + before.height / 2 - after.top - after.height / 2;
         if (after.width && Math.abs(x) + Math.abs(y) + Math.abs(before.width - after.width) > .5) {
-          mediaMotion = motion(viewerMedia, [
+          const frames = [
             { transform: 'translate(' + x + 'px,' + y + 'px) scale(' + before.width / after.width + ')' },
             { transform: 'none' },
-          ], 215);
+          ];
+          mediaMotion = right ? viewerMedia.animate(frames, timing) : motion(viewerMedia, frames, 215);
         }
       }
     }
@@ -51,7 +67,10 @@ function createA2Workspace() {
     if (reduceMotion.matches) return;
     const entering = shown();
     const box = entering ? panel.getBoundingClientRect() : home;
-    if (!box?.width || !box.height) return;
+    if (!box?.width || !box.height) {
+      if (right) workspace.classList.remove('inspector-moving');
+      return;
+    }
     if (!entering) {
       // Keep the departing rail painted above the reflowed gallery. It is no
       // longer a grid item and cannot receive focus, clicks or drag gestures.
@@ -61,13 +80,25 @@ function createA2Workspace() {
     panel.classList.add('panel-sliding');
     const from = start?.width ? start.left - box.left : side * box.width;
     const to = entering ? 0 : side * box.width;
-    const flight = panel.animate([from, to].map(x => ({ transform: 'translate3d(' + x + 'px,0,0)' })), {
+    const options = { fill: 'both', ...(timing || {
       duration: Math.min(245, Math.max(90, 245 * Math.abs(to - from) / box.width)),
-      easing: 'cubic-bezier(.22,.78,.26,1)', fill: 'both'
-    });
+      easing: 'cubic-bezier(.22,.78,.26,1)'
+    }) };
+    const slide = (element, a, b) => element.animate([a, b].map(x => ({
+      transform: 'translate3d(' + x + 'px,0,0)'
+    })), options);
+    const flight = [slide(panel, from, to)];
+    if (right) {
+      // Leave room for cards moving in from the old right edge, without
+      // changing the measured gallery width or resizing it on every frame.
+      if (entering && !viewer) scrollingGallery.style.setProperty('--inspector-overhang', box.width + 'px');
+      const delta = toolsStart - tools.getBoundingClientRect().right;
+      if (Math.abs(delta) > .5) flight.push(slide(tools, delta, 0));
+      if (entering) flight.push(slide(inspectorHandle, from, 0));
+    }
     flights.set(panel, flight);
     const finish = () => { if (flights.get(panel) === flight) clearFlight(panel); };
-    void flight.finished.then(finish, finish);
+    void flight[0].finished.then(finish, finish);
   }
   function finishPanels() { for (const panel of flights.keys()) clearFlight(panel); }
   reduceMotion.addEventListener('change', finishPanels);

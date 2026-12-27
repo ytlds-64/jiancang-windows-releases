@@ -219,7 +219,7 @@
     }
 
     let lastScrollTop;
-    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers, scrollOnly = false) {
+    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers, scrollOnly = false, panelTiming) {
       const current = viewport();
       const margin = bound(scroller.clientHeight * 0.65, 280, 820);
       const delta = scrollOnly && Number.isFinite(lastScrollTop) ? current.top - lastScrollTop : 0;
@@ -338,11 +338,11 @@
             transform: `translate(${dx}px, ${dy}px) scale(${previous.width / box.width}, ${previous.height / box.height})`,
           },
           { transformOrigin: 'top left', transform: 'none' },
-        ], { duration: motionDuration, easing: 'cubic-bezier(.22,.78,.26,1)' });
+        ], panelTiming || { duration: motionDuration, easing: 'cubic-bezier(.22,.78,.26,1)' });
       }
     }
 
-    function recalculate({ animate = false, replacing = false, preserveViewport = false, resizePanels, stackCovers } = {}) {
+    function recalculate({ animate = false, replacing = false, preserveViewport = false, resizePanels, stackCovers, panelTiming } = {}) {
       const previous = viewport();
       const useMotion = animate && !reducedMotion.matches && scroller.clientHeight > 0 &&
         getComputedStyle(scroller).visibility === 'visible';
@@ -395,7 +395,7 @@
         scroller.scrollTop += target.y + safeOffset - viewport().top;
         break;
       }
-      updateViewport(boxes, replacing || Boolean(resizePanels), switchingMode, stackCovers);
+      updateViewport(boxes, replacing || Boolean(resizePanels), switchingMode, stackCovers, false, panelTiming);
     }
 
     function schedule(needsLayout = false, animate = false, preserveViewport = false) {
@@ -693,11 +693,11 @@
         // together once the user pauses. Explicit layout switches still run immediately.
         if (!layout.isList) scheduleMediaLayout();
       },
-      resizePanels(apply, animate = true) {
+      resizePanels(apply, animate = true, panelTiming) {
         if (frame) cancelAnimationFrame(frame);
         frame = 0;
         pendingLayout = pendingAnimation = pendingViewportPreservation = false;
-        recalculate({ resizePanels: apply, animate, preserveViewport: true });
+        recalculate({ resizePanels: apply, animate, panelTiming, preserveViewport: true });
       },
       relayout(nextOptions = {}) {
         clearTimeout(relayoutTimer);

@@ -2460,6 +2460,9 @@ function makeNavRow(title, icon, count, current, handler) {
 }
 
 function selectView(nextSection, nextCollection = null, { record = true } = {}) {
+  const activeRow = '.navigation-row.is-current';
+  const oldRow = !reduceMotion.matches && librarySidebar.querySelector(activeRow);
+  const prior = oldRow && (oldRow.querySelector('.nav-highlight') || oldRow).getBoundingClientRect();
   const openingStash = nextSection === 'stash' && section !== 'stash';
   const scopeChanged = nextSection === 'stash' && scopeId !== null;
   if (record && (nextSection !== section || nextCollection !== collectionId || scopeChanged || smart.active)) recordNavigation();
@@ -2492,7 +2495,26 @@ function selectView(nextSection, nextCollection = null, { record = true } = {}) 
     void intake.updateQueue();
   }
   rememberWorkspace();
-  document.querySelector('.navigation-row.is-current .navigation-button')?.focus({ preventScroll: true });
+  const currentRow = librarySidebar.querySelector(activeRow);
+  currentRow?.querySelector('.navigation-button')?.focus({ preventScroll: true });
+  if (currentRow && prior?.height) {
+    const box = currentRow.getBoundingClientRect();
+    const dy = prior.top - box.top;
+    // Only move the selection fill. Labels, folder toggles and hit targets
+    // never leave their rows. Distant selections fade in at the destination.
+    if (box.height && Math.abs(dy) > 1) {
+      const mark = node('span', 'nav-highlight');
+      mark.setAttribute('aria-hidden', 'true');
+      currentRow.prepend(mark);
+      const offset = Math.abs(dy) <= 4 * box.height ? dy : 0;
+      const animation = motion(mark, [
+        { transform: 'translateY(' + offset + 'px)', opacity: offset ? .8 : 0 },
+        { transform: 'none', opacity: 1 }
+      ], offset ? 205 : 140);
+      if (animation) animation.onfinish = animation.oncancel = () => mark.remove();
+      else mark.remove();
+    }
+  }
 }
 
 function openFoundCollection(item) {
@@ -5415,26 +5437,56 @@ function inspectorHistogram(asset) {
       const mode = node('select');
       mode.setAttribute('aria-label', '直方图通道');
       mode.append(new Option('RGB', 'rgb'), new Option('亮度', 'luma'));
-      canvas.width = 512;
-      canvas.height = 160;
+      canvas.width = 768;
+      canvas.height = 144;
       canvas.setAttribute('role', 'img');
       mode.onchange = () => {
-        const channels = mode.value === 'rgb' ? [0,1,2] : [3];
+        const rgb = mode.value === 'rgb';
+        const channels = rgb ? [0,1,2] : [3];
         const peak = Math.max(...channels.map(c => Math.max(...bins[c])));
-        ctx.clearRect(0, 0, 512, 160);
-        ctx.lineWidth = 3;
-        for (const c of channels) {
-          ctx.strokeStyle = ['#ff796c','#54db98','#75acff','#f5f5f5'][c];
-          ctx.beginPath();
-          bins[c].forEach((value,i) => ctx.lineTo(4 + i * 8, 156 - value / peak * 152));
-          ctx.stroke();
+        const { width, height } = canvas;
+        const step = width / bins[0].length;
+        ctx.clearRect(0, 0, width, height);
+        ctx.save();
+        // Add on the transparent canvas so overlaps are independent of channel order.
+        if (rgb) {
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.globalAlpha = .44;
         }
+        for (const c of channels) {
+          const ys = bins[c].map(count => height - (height - 5) * count / peak);
+          // Monotone interpolation passes through bin centers without inventing peaks.
+          const slopes = ys.map((y, i) => {
+            const left = y - ys[i-1], right = ys[i+1] - y;
+            return left * right > 0 ? 2 * left * right / (left + right) : 0;
+          });
+          ctx.fillStyle = ['#fa7767','#50ba85','#6685ed','#929299'][c];
+          ctx.beginPath();
+          ctx.moveTo(0, height);
+          ctx.lineTo(0, ys[0]);
+          ctx.lineTo(step / 2, ys[0]);
+          for (let i = 1; i < ys.length; i++) {
+            const x = (i + .5) * step;
+            ctx.bezierCurveTo(x - step * 2/3, ys[i-1] + slopes[i-1]/3,
+              x - step/3, ys[i] - slopes[i]/3, x, ys[i]);
+          }
+          ctx.lineTo(width, ys[ys.length-1]);
+          ctx.lineTo(width, height);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
         canvas.setAttribute('aria-label', mode.selectedOptions[0].text + '分布');
       };
       mode.onchange();
       status.before(mode, canvas);
-      status.textContent = '平均亮度 ' + Math.round(sum/weight) + ' · 暗部 ' + (100*dark/weight).toFixed(1) + '% · 高光 ' + (100*light/weight).toFixed(1) + '%';
-      panel.append(node('small', '', '按缩略图估算 · 暗部 ≤ 5，高光 ≥ 250'));
+      status.replaceChildren(
+        node('span', '', '平均亮度 ' + Math.round(sum/weight)),
+        node('span', '', '暗部 ' + (100*dark/weight).toFixed(1) + '%'),
+        node('span', '', '高光 ' + (100*light/weight).toFixed(1) + '%')
+      );
+      status.title = '按缩略图估算 · 暗部 ≤ 5，高光 ≥ 250';
+      panel.append(node('small', '', status.title));
     } catch {
       status.textContent = '无法读取图片，收起后可重试';
       loading = false;
@@ -7582,9 +7634,31 @@ function installQuickPalette() {
   hex.autocomplete = 'off';
   hex.maxLength = 7;
   hex.spellcheck = false;
-  function choose(color) {
+  const indexAction = node('button', 'quick-index', '尚无颜色索引，前往分析图片');
+  indexAction.type = 'button';
+  indexAction.hidden = true;
+  let selected = '';
+  indexAction.onclick = () => {
     popup.hidePopover();
-    visual.quickColor(color);
+    visual.openColor(selected);
+  };
+  function refresh(color) {
+    selected = color.toUpperCase();
+    hex.value = selected;
+    hex.setCustomValidity('');
+    const keepFocus = recent.contains(document.activeElement);
+    const entries = visual.recentColors().slice(0, 6);
+    recent.replaceChildren(glyph('history'), ...entries.map(dot));
+    if (!entries.length) recent.append(node('span', '', '最近使用'));
+    for (const swatch of popup.querySelectorAll('[data-swatch]')) {
+      swatch.setAttribute('aria-pressed', String(swatch.dataset.swatch === selected));
+    }
+    if (keepFocus) recent.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+  }
+  function choose(color) {
+    indexAction.hidden = visual.quickColor(color);
+    refresh(color);
+    place();
   }
   function dot(value) {
     const control = node('button');
@@ -7592,6 +7666,7 @@ function installQuickPalette() {
     const label = value.toUpperCase();
     control.setAttribute('aria-label', '查找 ' + label);
     control.title = label;
+    control.dataset.swatch = label;
     control.style.backgroundColor = value;
     control.onclick = () => choose(value);
     return control;
@@ -7619,7 +7694,7 @@ function installQuickPalette() {
     if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit.click(); }
   };
   bottom.append(recent, hex, submit);
-  popup.append(hues, tones, bottom);
+  popup.append(hues, tones, bottom, indexAction);
   function place() {
     if (!popup.matches(':popover-open')) return;
     const anchor = button.getBoundingClientRect();
@@ -7630,11 +7705,9 @@ function installQuickPalette() {
     const open = event.newState === 'open';
     button.setAttribute('aria-expanded', String(open));
     if (!open) return;
-    hex.value = /^#[0-9a-f]{6}$/i.test(visual.snapshot().color) ? visual.snapshot().color.toUpperCase() : '';
-    hex.setCustomValidity('');
-    const entries = visual.recentColors().slice(0, 6);
-    recent.replaceChildren(glyph('history'), ...entries.map(dot));
-    if (!entries.length) recent.append(node('span', '', '最近使用'));
+    indexAction.hidden = true;
+    const current = visual.snapshot().color;
+    refresh(/^#[0-9a-f]{6}$/i.test(current) ? current : '');
   });
   popup.addEventListener('toggle', () => {
     if (!popup.matches(':popover-open')) return;

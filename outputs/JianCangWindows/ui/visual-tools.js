@@ -190,14 +190,23 @@
     const resumeAnalysis = button('继续上次分析…');
     const discardAnalysis = button('移除断点','tool-button');
     resumeAnalysis.hidden = discardAnalysis.hidden = true;
-    const configure = button('AI 设置', 'tool-button');
+    const iconAction = (label, name, hint = label) => {
+      const action = button('', 'icon-button');
+      action.title = hint;
+      action.setAttribute('aria-label', label);
+      action.append(glyph(name));
+      return action;
+    };
+    const configure = iconAction('AI 设置', 'adjust');
     const topics = element('select', { 'aria-label': '发现新集合' });
     const useTheme = button('选用此主题', 'tool-button');
-    const clear = button('清除缓存', 'tool-button');
-    const forget = button('重置偏好', 'tool-button');
-    const editRules = button('整理规则', 'tool-button');
+    const clear = iconAction('清除缓存', 'trash', '清除本库的识别缓存');
+    const forget = iconAction('重置偏好', 'history', '重置本库的整理偏好');
+    const editRules = iconAction('整理规则', 'listRows');
     editRules.id = 'curation-rules';
-    modelBar.append(method, analyse, resumeAnalysis, discardAnalysis, configure, editRules, topics, useTheme, clear, forget);
+    const settings = element('div', { class: 'curation-settings', role: 'group', 'aria-label': '整理设置' });
+    settings.append(configure, editRules, clear, forget);
+    modelBar.append(method, analyse, resumeAnalysis, discardAnalysis, topics, useTheme, settings);
     controls.insertBefore(modelBar, origins);
     const stop = button('暂停分析');
     stop.hidden = true;
@@ -565,7 +574,7 @@
       const edit = element('div', { class: 'curation-edit' });
       const field = element('input', { type: 'text', maxlength: '128', placeholder: '自填标签',
         'aria-label': asset.name + ' 的自填标签' });
-      const add = button('添加', 'tool-button');
+      const add = iconAction('添加', 'plus', '添加标签（Enter）');
       add.onclick = () => {
         const value = field.value.trim().normalize('NFC');
         if (!value) return;
@@ -1917,12 +1926,12 @@
       recentColors: () => [...recentColors],
       quickColor(value) {
         const color = hexColor(value);
-        if (!color) return;
-        // If there is no local index, let the normal analysis dialog explain
-        // its scope. Choosing a chip must not start an expensive indexing job.
-        if (!usableAssets().some(a => hasResult(a, false))) return open(null, color);
+        // Keep the palette usable while the index is empty. Only the explicit
+        // analysis action opens the consent dialog or starts an indexing job.
+        if (!color || !usableAssets().some(a => hasResult(a, false))) return false;
         rememberColor(color);
         restore({ ...filter, color, colors: [] });
+        return true;
       },
       openColor: color => open(null, color),
       describe(value) {

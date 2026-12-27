@@ -1,20 +1,20 @@
 /* Windows A2 secondary surfaces. Keep sizing of editing canvases and their toolbars local. */
 dialog {
   --dialog-pad: clamp(16px, 3vw, 24px);
-  --dialog-field: color-mix(in srgb, var(--rail) 72%, var(--canvas));
-  --dialog-rule: color-mix(in srgb, var(--ink) 11%, transparent);
-  --radius: 9px;
+  --dialog-field: color-mix(in srgb, var(--ink) 5%, var(--paper));
+  --dialog-rule: color-mix(in srgb, var(--ink) 9%, transparent);
+  --radius: 7px;
   accent-color: var(--accent);
-  border-radius: 18px;
+  border-radius: 15px;
   border-color: var(--dialog-rule);
-  box-shadow: 0 2px 5px #1b0e0714, 0 20px 64px #170d0638;
+  box-shadow: 0 2px 6px #0001, 0 18px 56px #0003;
   overscroll-behavior: contain;
   scrollbar-color: color-mix(in srgb, var(--muted) 48%, transparent) transparent;
 }
-dialog::backdrop { background: #221a153f; }
-:root[data-theme="dark"] dialog::backdrop { background: #0e0b0a94; }
+dialog::backdrop { background: #14151833; }
+:root[data-theme="dark"] dialog::backdrop { background: #090a0c78; }
 dialog :is(.dialog-head, .warnings-head), dialog.picking-shortlists-dialog > header {
-  padding: 14px calc(var(--dialog-pad) - 7px) 14px var(--dialog-pad);
+  padding: 12px calc(var(--dialog-pad) - 7px) 12px var(--dialog-pad);
   border-bottom: 1px solid var(--dialog-rule);
   background: var(--paper);
 }
@@ -22,16 +22,16 @@ dialog :is(.dialog-head, .warnings-head) h2, dialog.picking-shortlists-dialog > 
   display: flex;
   align-items: center;
   gap: 9px;
-  font-weight: 650;
+  font-weight: 600;
   font-size: 18px;
   line-height: 1.4;
 }
-dialog h2 > :is(svg, [data-icon]) { display: inline-flex; flex: none; color: var(--accent); }
-dialog h2 > svg, dialog h2 > [data-icon] svg { width: 21px; height: 21px; stroke-width: 1.8; }
+dialog h2 > :is(svg, [data-icon]) { display: inline-flex; flex: none; color: var(--muted); }
+dialog h2 > svg, dialog h2 > [data-icon] svg { width: 19px; height: 19px; stroke-width: 1.7; }
 dialog :is(.dialog-head, .warnings-head) .icon-button { border-radius: 50%; color: var(--muted); }
 dialog :is(.dialog-head, .warnings-head) .icon-button:hover { color: var(--ink); background: var(--hover); }
-dialog :is(.primary-button, .outline-button, .tool-button, .status-button) { border-radius: 9px; }
-dialog :where(.outline-button) { border-color: var(--dialog-rule); }
+dialog :is(.primary-button, .outline-button, .tool-button, .status-button) { border-radius: var(--radius); }
+dialog .outline-button { border-color: var(--dialog-rule); background-color: transparent; }
 dialog :is(.intake-field, .ai-input-field, .tag-manager-field, .cloud-originals-scope, .organize-field) {
   min-width: 0;
   gap: 6px;
@@ -41,7 +41,7 @@ dialog :is(.intake-field, .ai-input-field, .tag-manager-field, .cloud-originals-
 dialog :is(.intake-field, .tag-manager-field, .ai-input-field, .local-backup-fields, .organize-field) > :is(input:not([type="checkbox"],[type="radio"],[type="range"]), select, textarea),
 dialog :is(.visual-hex-row, .ai-model-selection, .cloud-originals-select) {
   border: 1px solid var(--dialog-rule);
-  border-radius: 9px;
+  border-radius: var(--radius);
   background-color: var(--dialog-field);
   min-height: 38px;
   color: var(--ink);
@@ -58,7 +58,7 @@ dialog :is(.local-intake-body, .browser-capture-body, .cloud-originals-body, .sm
 dialog :is(.organize-footer, .duplicate-review-footer, .sync-conflicts-footer, .structured-export-footer, .windows-update-actions,
             .image-tools-footer, .video-trim-footer, .collection-finder-footer) {
   padding-inline: var(--dialog-pad);
-  background-color: var(--rail);
+  background-color: var(--paper);
   border-top: 1px solid var(--dialog-rule);
 }
 dialog :is(.organize-footer, .structured-export-footer, .windows-update-actions) { padding-block: 13px; }
@@ -114,10 +114,20 @@ dialog.libraries-dialog { width: min(94vw, 634px); max-height: 91dvh; }
 .library-maintenance .outline-button:hover { color: var(--ink); background: var(--hover); }
 
 @media (prefers-reduced-motion: no-preference) {
-  dialog[open] { animation: dialog-in 180ms cubic-bezier(.18,.8,.28,1); }
+  dialog[open] { animation: dialog-arrive 210ms cubic-bezier(.2,.78,.24,1); }
+  dialog :is(.primary-button, .outline-button, .icon-button, .tool-button, .tag-row-action, .tag-filter-link) {
+    transition: background-color 120ms, color 120ms, border-color 120ms, scale 110ms ease-out;
+  }
+  dialog button:is(.primary-button, .outline-button, .icon-button, .tool-button, .tag-row-action):enabled:active {
+    scale: .965;
+  }
   dialog[open]::backdrop { animation: backdrop-in 150ms ease-out; }
   dialog .visual-swatch span { transition: transform 140ms ease-out; }
   dialog .visual-swatch:hover span { transform: translateY(-2px); }
+}
+@keyframes dialog-arrive {
+  from { opacity: 0; transform: translateY(9px) scale(.985); }
+  to { opacity: 1; transform: none; }
 }
 @keyframes backdrop-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
@@ -153,12 +163,6 @@ dialog.duplicate-review-dialog:has(.duplicate-groups[hidden]) { width: min(94vw,
 .duplicate-toolbar .duplicate-mode { border-radius: 9px; min-height: 33px; background: var(--dialog-field); }
 .duplicate-card-grid .duplicate-card { padding: 10px; border-radius: 12px; }
 .duplicate-card .duplicate-preview { border-radius: 8px; }
-.tag-manager-table .tag-filter-link { margin: 0; padding-inline: 11px; border-radius: 20px; background: var(--dialog-field); }
-.tag-manager-table tbody :is(tr:hover, tr:focus-within) { background: var(--rail); }
-.tag-manager-table tbody :is(tr:hover, tr:focus-within) .tag-filter-link { color: var(--active-ink); background: var(--accent-tint); }
-.tag-manager-table tbody td { padding-block: 7px; border-bottom-color: var(--dialog-rule); }
-.tag-manager-table .tag-count-cell { color: var(--muted); }
-dialog .tag-manager-summary { background: var(--rail); padding-block: 12px; }
 dialog.local-import-dialog > .dialog-head, dialog.cloud-originals-dialog > .dialog-head, #shortcut-dialog > .dialog-head {
   position: sticky;
   top: 0;
