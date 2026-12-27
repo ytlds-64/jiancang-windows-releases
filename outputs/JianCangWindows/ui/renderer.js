@@ -2150,26 +2150,62 @@ function bindCollectionDrop(row, item, registrationId) {
   });
 }
 
-function setCompactDragImage(event, element) {
-  const image = element.querySelector('.asset-picture img');
+// A single rounded surface for HTML collection drags and Explorer's native
+// bitmap. Keep the latter inside the 240px transport limit, including shadows.
+function dragSurface(image, assets, native = false) {
   const canvas = node('canvas');
-  const hasImage = image?.naturalWidth && image?.naturalHeight;
-  const scale = hasImage ? Math.min(1, 56 / image.naturalWidth, 56 / image.naturalHeight) : 1;
-  canvas.width = hasImage ? Math.max(1, Math.round(image.naturalWidth * scale)) : 32;
-  canvas.height = hasImage ? Math.max(1, Math.round(image.naturalHeight * scale)) : 38;
-  const context = canvas.getContext('2d');
-  if (!context) return;
-  context.globalAlpha = 0.72;
-  if (hasImage) context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  else {
-    context.fillStyle = '#38404b';
-    context.beginPath();
-    context.roundRect(0, 0, canvas.width, canvas.height, 4);
-    context.fill();
-    context.fillStyle = '#bac3cf';
-    for (const top of [12, 18, 24]) context.fillRect(8, top, 16, 2);
+  const scale = native ? clamp(window.devicePixelRatio || 1, 1, 2.4) : 1;
+  canvas.width = canvas.height = Math.round(100 * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.scale(scale, scale);
+  const count = assets.length;
+  const size = window.previewTransitions.imageSize(image);
+  const ratio = size ? clamp(size.width / size.height, .62, 1.6) : .8;
+  const width = 68 * Math.min(1, ratio), height = 68 / Math.max(1, ratio);
+  for (let i = Math.min(2, count - 1); i >= 0; i--) {
+    const pic = i ? cardImage(assets[i].id) : image;
+    const source = window.previewTransitions.imageSize(pic);
+    ctx.save();
+    ctx.translate(48 + i * 4, 49 - i * 3);
+    ctx.rotate(reduceMotion.matches ? 0 : [-.075,.08,.22][i]);
+    ctx.beginPath();
+    ctx.roundRect(-width/2, -height/2, width, height, 6);
+    ctx.shadowColor = '#0d111b59';
+    ctx.shadowBlur = 6 * scale;
+    ctx.shadowOffsetY = 3 * scale;
+    ctx.fillStyle = i ? '#d9dbdf' : '#525962';
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.clip();
+    if (source) {
+      const factor = Math.max(width / source.width, height / source.height);
+      const w = source.width * factor, h = source.height * factor;
+      ctx.drawImage(pic, -w/2, -h/2, w, h);
+    } else {
+      ctx.fillStyle = '#f0f1f4';
+      for (const y of [-6,0,6]) ctx.fillRect(-9, y, 18, 1.5);
+    }
+    ctx.strokeStyle = '#ffffffd9';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
   }
-  event.dataTransfer.setDragImage(canvas, Math.floor(canvas.width / 2), Math.floor(canvas.height / 2));
+  if (count > 1) {
+    const label = count > 999 ? '999+' : String(count);
+    ctx.font = '600 11px system-ui';
+    const w = Math.max(20, 10 + ctx.measureText(label).width);
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--primary');
+    ctx.beginPath(); ctx.roundRect(94-w, 7, w, 20, 10); ctx.fill();
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--primary-ink');
+    ctx.textAlign = 'center'; ctx.fillText(label, 94-w/2, 21);
+  }
+  return canvas;
+}
+
+function setCompactDragImage(event, element, assets) {
+  const canvas = dragSurface(element.querySelector('.asset-picture img'), assets);
+  if (canvas) event.dataTransfer.setDragImage(canvas, canvas.width / 2, canvas.height / 2);
 }
 
 function canDragInspectorPreview(asset) {
@@ -2182,16 +2218,11 @@ function nativeDragThumbnail(element, asset) {
     displayedPhoto(element) ?? cardImage(asset.id);
   const size = window.previewTransitions.imageSize(image);
   if (!size || image.dataset.previewPhotoId && image.dataset.previewPhotoId !== asset.id) return null;
-  const edge = Math.round(80 * clamp(window.devicePixelRatio || 1, 1, 3));
-  const scale = Math.min(1, edge / size.width, edge / size.height);
-  const canvas = node('canvas');
-  const width = canvas.width = Math.max(1, Math.round(size.width * scale));
-  const height = canvas.height = Math.max(1, Math.round(size.height * scale));
-  const context = canvas.getContext('2d');
-  if (!context) return null;
   try {
-    context.globalAlpha = 0.72;
-    context.drawImage(image, 0, 0, width, height);
+    const canvas = dragSurface(image, [asset], true);
+    if (!canvas) return null;
+    const {width, height} = canvas;
+    const context = canvas.getContext('2d');
     return { width, height, rgba: Array.from(context.getImageData(0, 0, width, height).data) };
   } catch { return null; }
 }
@@ -2266,10 +2297,10 @@ function bindAssetDrag(element, asset, { toCollection = false, collectionGrip = 
         showToast('请选中同一个素材库里的素材，再拖到该库的集合。');
         return;
       }
-      collectionDrag = { registrationId: current.sourceLibraryId, ids: assets.map(item => item.sourceAssetId) };
+      collectionDrag = { registrationId: current.sourceLibraryId, ids: assets.map(item => item.sourceAssetId), references: assets.map(item => item.id) };
       event.dataTransfer.setData(collectionDragType, current.sourceLibraryId);
       event.dataTransfer.effectAllowed = 'copy';
-      setCompactDragImage(event, element);
+      setCompactDragImage(event, element, assets);
       return;
     }
     event.preventDefault();
@@ -4103,10 +4134,11 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
   image.dataset.previewPhotoId = asset.id;
   const isViewer = element === viewerMedia;
   const changingPage = isViewer && viewer?.pageDirection;
-  const warmed = changingPage && (warmPhotos.get(originalURL) || warmPhotos.get(thumbnailURL));
+  const warmURL = warmPhotos.has(originalURL) ? originalURL : thumbnailURL;
+  const warmed = changingPage && warmPhotos.get(warmURL);
   const ready = warmed?.complete && warmed.naturalWidth && warmed.dataset.decoded;
   if(ready) {
-    warmPhotos.delete(warmed.src===originalURL?originalURL:thumbnailURL);
+    warmPhotos.delete(warmURL);
     warmed.dataset.previewPhotoId=asset.id;
     warmed.alt=asset.name;warmed.draggable=false;
   }
@@ -4127,7 +4159,7 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
     element.append(loading);
   }
   if (seed) onMediaChange?.(seed);
-  if(ready && warmed.src===originalURL)return;
+  if(ready && warmURL===originalURL)return;
   loadImageSources(image, [originalURL, thumbnailURL], {
     decoded: true,
     loaded: () => {
@@ -4383,7 +4415,7 @@ function animateViewerPage() {
   current.pageDirection=0;
   clearTimeout(current.pageDeadline);
   const now=performance.now();
-  const timing={duration:now-(current.lastSlide||-1000)<430?215:350,easing:'cubic-bezier(.32,.02,.24,1)',fill:'both'};
+  const timing={duration:now-(current.lastSlide||-1000)<390?170:265,easing:'cubic-bezier(.32,.02,.24,1)',fill:'both'};
   current.lastSlide=now;
   const move=(el,x,y)=>el.animate([{transform:'translate3d('+x+'px,0,0)'},{transform:'translate3d('+y+'px,0,0)'}],timing);
   const enter=move(viewerMedia,offset,0);
@@ -6607,7 +6639,7 @@ function renderInspector() {
     while (stage.nextSibling) stage.nextSibling.remove();
   } else body.append(stage);
   if (['image','video'].includes(asset.kind) && !asset.trashed) {
-    const studioButton = node('button','outline-button studio-open','视觉选片');
+    const studioButton = makeIconAction('视觉选片', 'multiselect', 'studio-open');
     studioButton.onclick = () => openStudio([asset]);
     body.append(studioButton);
   }
@@ -6699,6 +6731,7 @@ function updateInspectorVisibility() {
   const revealed = showing && preview.hidden;
   workspace.classList.toggle('has-preview', showing);
   preview.hidden = !showing;
+  preview.inert = !showing;
   inspectorHandle.hidden = !showing;
   byId('toggle-inspector').setAttribute('aria-pressed', String(showing));
   byId('toggle-inspector').title = showing ? '收起详情栏' : '显示详情栏';
@@ -6724,7 +6757,7 @@ function toggleInspector() {
 }
 
 function inspectorMaxWidth() {
-  const available = workspace.clientWidth - librarySidebar.offsetWidth;
+  const available = workspace.clientWidth - (librarySidebar.inert ? 0 : librarySidebar.offsetWidth);
   return Math.round(clamp(available * 0.43, 228, 520));
 }
 
@@ -6741,7 +6774,7 @@ function syncPanelWidths() {
   const inspectorMax = inspectorMaxWidth();
   const inspectorWidth = clamp(preferences.inspectorWidth, 228, inspectorMax);
   workspace.style.setProperty('--preview-width', `${inspectorWidth}px`);
-  if (windowsCaption) viewerToolbar.style.setProperty('--viewer-sidebar-width', `${librarySidebar.offsetWidth}px`);
+  if (windowsCaption) viewerToolbar.style.setProperty('--viewer-sidebar-width', `${librarySidebar.inert ? 0 : librarySidebar.offsetWidth}px`);
   for (const [handle, value, min, max] of [
     [sidebarHandle, librarySidebar.offsetWidth, 152, sidebarMax],
     [inspectorHandle, inspectorWidth, 228, inspectorMax],
@@ -7511,46 +7544,184 @@ referencePicker.multiple=true;
 referencePicker.accept='image/jpeg,image/png,image/webp,image/avif,image/gif,image/bmp';
 referencePicker.hidden=true;
 referencePicker.onchange=()=>{const files=[...referencePicker.files];referencePicker.value='';if(files.length)beginVisualDrop(files);};
-const pickImageButton=node('button','search-image-drop','以图搜图');
+function makeIconAction(title, icon, extra = '') {
+  const button = node('button', 'icon-button ' + extra);
+  button.type = 'button';
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  button.append(glyph(icon));
+  return button;
+}
+const pickImageButton = makeIconAction('以图搜图', 'image', 'search-image-drop');
 pickImageButton.type='button';
 pickImageButton.title='拖入图片或点击选择 1–4 张参考图';
 pickImageButton.onclick=()=>referencePicker.click();
 byId('search-key').before(pickImageButton);
 document.body.append(referencePicker);
-function beginVisualDrop(files, asset) {
-  if (viewer) closeViewer({restore:false});
-  if (asset?.kind==='image') return visual.open(asset);
-  if (!files.length) { showToast('请拖入本地图片或图库中的图片'); return; }
-  void visual.dropImages(files);
+// Quick colour lookup shares the detailed search's current filters, local
+// index and bounded recent colours. No secondary copy of the search state.
+function installQuickPalette() {
+  const button = makeIconAction('按颜色查找', 'palette', 'search-image-drop');
+  const popup = node('div', 'quick-palette');
+  popup.id = 'quick-palette';
+  popup.popover = 'auto';
+  popup.setAttribute('role', 'region');
+  popup.setAttribute('aria-label', '按颜色查找');
+  button.popoverTargetElement = popup;
+  button.setAttribute('aria-controls', popup.id);
+  button.setAttribute('aria-expanded', 'false');
+  pickImageButton.before(button);
+  document.body.append(popup);
+  const hues = node('div', 'quick-hues');
+  const tones = node('div', 'quick-tones');
+  const bottom = node('div', 'quick-bottom');
+  const recent = node('div', 'quick-recent');
+  const hex = node('input');
+  hex.placeholder = '#RRGGBB';
+  hex.setAttribute('aria-label', '十六进制色值');
+  hex.autocomplete = 'off';
+  hex.maxLength = 7;
+  hex.spellcheck = false;
+  function choose(color) {
+    popup.hidePopover();
+    visual.quickColor(color);
+  }
+  function dot(value) {
+    const control = node('button');
+    control.type = 'button';
+    const label = value.toUpperCase();
+    control.setAttribute('aria-label', '查找 ' + label);
+    control.title = label;
+    control.style.backgroundColor = value;
+    control.onclick = () => choose(value);
+    return control;
+  }
+  const colors = ['#e64537','#f58e31','#f3cb38','#5eae56','#2cb6ba','#3588dc','#8956be','#db639f','#87543b','#ffffff','#939393','#191919'];
+  hues.append(...colors.map(dot));
+  for (const [tint, mix] of [[255,.70],[255,.33],[0,.07],[0,.42]]) {
+    for (const value of colors.slice(0, 9).concat('#7f7f7f')) {
+      const tone = value.replace(/[a-f0-9]{2}/gi, channel =>
+        Math.round(parseInt(channel, 16) * (1 - mix) + tint * mix).toString(16).padStart(2, '0'));
+      tones.append(dot(tone));
+    }
+  }
+  const submit = makeIconAction('应用色值', 'check');
+  submit.onclick = () => {
+    const value = hex.value.trim().replace(/^#/, '');
+    if (/^[a-f0-9]{6}$/i.test(value)) choose('#' + value);
+    else {
+      hex.setCustomValidity('请输入六位 HEX 色值');
+      hex.reportValidity();
+    }
+  };
+  hex.oninput = () => hex.setCustomValidity('');
+  hex.onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit.click(); }
+  };
+  bottom.append(recent, hex, submit);
+  popup.append(hues, tones, bottom);
+  function place() {
+    if (!popup.matches(':popover-open')) return;
+    const anchor = button.getBoundingClientRect();
+    popup.style.left = Math.max(8, Math.min(innerWidth - popup.offsetWidth - 8, anchor.right - popup.offsetWidth)) + 'px';
+    popup.style.top = anchor.bottom + 9 + 'px';
+  }
+  popup.addEventListener('beforetoggle', event => {
+    const open = event.newState === 'open';
+    button.setAttribute('aria-expanded', String(open));
+    if (!open) return;
+    hex.value = /^#[0-9a-f]{6}$/i.test(visual.snapshot().color) ? visual.snapshot().color.toUpperCase() : '';
+    hex.setCustomValidity('');
+    const entries = visual.recentColors().slice(0, 6);
+    recent.replaceChildren(glyph('history'), ...entries.map(dot));
+    if (!entries.length) recent.append(node('span', '', '最近使用'));
+  });
+  popup.addEventListener('toggle', () => {
+    if (!popup.matches(':popover-open')) return;
+    place();
+    motion(popup, [{opacity: 0, transform: 'translateY(-5px)'}, {opacity: 1, transform: 'none'}], 145);
+  });
+  window.addEventListener('resize', place);
 }
-for(const name of ['dragenter','dragover','drop']){
-  window.addEventListener(name,event=>{
-    const target=event.target;
-    if(!searchShell.contains(target)||target.closest?.('#search-options'))return;
-    const dt=event.dataTransfer;
-    if(!dt||(!dt.types.includes('Files')&&!collectionDrag&&!nativeDragToken))return;
+installQuickPalette();
+
+const dragCue = node('span', 'search-drag-cue', '放进来，找相似的');
+dragCue.prepend(glyph('image'));
+searchShell.append(dragCue);
+let arriving;
+function flyReference(source, origin) {
+  if (!origin || !source || reduceMotion.matches || !searchShell.clientWidth) return;
+  const width = source.naturalWidth || source.width;
+  const height = source.naturalHeight || source.height;
+  if (!width || !height) return;
+  const tile = node('canvas','search-arrival');
+  tile.setAttribute('aria-hidden', 'true');
+  tile.width = tile.height = 144;
+  const side = Math.min(width, height);
+  const ctx = tile.getContext('2d');
+  if (!ctx) return;
+  try { ctx.drawImage(source,(width-side)/2,(height-side)/2,side,side,0,0,144,144); }
+  catch { return; }
+  const target = searchInput.getBoundingClientRect();
+  const x = byId('query-sample')?.getBoundingClientRect().left ?? target.left;
+  const deltaX = x + 13 - origin.x, deltaY = target.top + target.height / 2 - origin.y;
+  tile.style.left = origin.x - 36 + 'px';
+  tile.style.top = origin.y - 36 + 'px';
+  arriving?.cancel();
+  document.body.append(tile);
+  arriving = tile.animate([
+    { transform: 'rotate(-6deg) scale(.95)' },
+    { transform: 'translate(' + deltaX*.58 + 'px,' + (deltaY*.58 - 10) + 'px) rotate(-3deg) scale(.72)', offset: .48 },
+    { transform: 'translate(' + deltaX + 'px,' + deltaY + 'px) scale(.36)' },
+  ], {duration: 285, easing: 'cubic-bezier(.23,.72,.22,1)'});
+  const remove = () => tile.remove();
+  void arriving.finished.then(remove, remove);
+}
+function beginVisualDrop(files, asset, origin, refs) {
+  if (viewer) closeViewer({restore:false});
+  if (asset?.kind === 'image') {
+    const references = refs || [asset];
+    if (references.length <= 4 && references.every(a => a.kind === 'image' && !a.trashed)) {
+      flyReference(cardImage(asset.id) || displayedPhoto(preview), origin);
+    }
+    return visual.dropAssets(references);
+  }
+  if (!files.length) { showToast('请拖入本地图片或图库中的图片'); return; }
+  void visual.dropImages(files, canvas => flyReference(canvas, origin));
+}
+function endSearchDrag() { searchShell.classList.remove('search-drop','search-receptive'); }
+for (const name of ['dragenter','dragover','drop']) {
+  window.addEventListener(name,event => {
+    const dt = event.dataTransfer;
+    if (!dt || (!dt.types.includes('Files') && !collectionDrag && !nativeDragToken)) return;
+    if (name === 'drop') endSearchDrag();
+    else searchShell.classList.add('search-receptive');
+    const target = event.target;
+    if (!searchShell.contains(target) || target.closest?.('#search-options')) return;
     event.stopImmediatePropagation();
     event.preventDefault();
     window.dispatchEvent(new Event('jc-search-clear-import'));
-    dt.dropEffect='copy';
-    searchShell.classList.toggle('search-drop',name!=='drop');
-    if(name!=='drop')return;
-    const ready=nativeDragToken && [...preparedDragCopies].find(([,p])=>p.token===nativeDragToken);
-    const source=ready?assetById.get(ready[0]):collectionDrag&&visibleAssets.find(a=>a.sourceLibraryId===collectionDrag.registrationId&&a.sourceAssetId===collectionDrag.ids[0]);
-    beginVisualDrop([...dt.files],source);
+    dt.dropEffect = 'copy';
+    if (name !== 'drop') { searchShell.classList.add('search-drop'); return; }
+    const ready = nativeDragToken && [...preparedDragCopies].find(([,p])=>p.token===nativeDragToken);
+    const refs = collectionDrag?.references.map(id => assetById.get(id)).filter(Boolean);
+    const source = ready ? assetById.get(ready[0]) : refs?.[0];
+    beginVisualDrop([...dt.files], source, { x:event.clientX, y:event.clientY }, refs);
   },true);
 }
-searchShell.addEventListener('dragleave',e=>{if(!searchShell.contains(e.relatedTarget))searchShell.classList.remove('search-drop');});
-window.addEventListener('dragend',()=>searchShell.classList.remove('search-drop'));
+searchShell.addEventListener('dragleave',e=>{ if (!searchShell.contains(e.relatedTarget)) searchShell.classList.remove('search-drop'); });
+window.addEventListener('dragleave', e => { if (!e.relatedTarget && !document.elementFromPoint(e.clientX,e.clientY)) endSearchDrag(); });
+window.addEventListener('dragend',endSearchDrag);
+window.addEventListener('blur',endSearchDrag);
 searchInput.placeholder='搜索素材，或拖入图片找相似';
 const quickBar=node('div','viewer-direct');
-for(const [title,action] of [
-  ['找相似',a=>beginVisualDrop([],a)],
-  ['选片',a=>openStudio([a])],
-  ['编辑',a=>byId(a.kind==='video'?'viewer-video-trim':'viewer-image-tools').click()],
-  ['导出',()=>byId('viewer-export').click()]
+for(const [title,icon,action] of [
+  ['找相似','search',a=>beginVisualDrop([],a)],
+  ['选片','multiselect',a=>openStudio([a])],
+  ['编辑','edit',a=>byId(a.kind==='video'?'viewer-video-trim':'viewer-image-tools').click()],
+  ['导出','export',()=>byId('viewer-export').click()]
 ]){
-  const b=node('button','',title);b.type='button';
+  const b = makeIconAction(title, icon);
   b.onclick=()=>{const a=assetById.get(viewer?.assetId);if(a)action(a);};
   quickBar.append(b);
 }
@@ -7568,7 +7739,7 @@ bridge.onDragUnavailable?.(token => {
   showToast('拖出副本已变化，请重新准备。');
 });
 bridge.onDragConcluded?.(token => {
-  if (nativeDragToken === token) nativeDragToken = undefined;
+  if (nativeDragToken === token) { nativeDragToken = undefined; endSearchDrag(); }
 });
 for (const name of ['dragenter', 'dragover', 'drop']) {
   document.addEventListener(name, event => {

@@ -1,4 +1,4 @@
-# 见藏 Windows 0.71.0 源码
+# 见藏 Windows 0.72.0 源码
 
 此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.9、构建与安装打包脚本和自动化测试。
 
@@ -6,6 +6,10 @@
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.72.0
+
+左右栏沿窗口边缘滑动，支持中途反向。单图和多图拖动增加缩略图与数量提示，放入搜索框后自动查找相似图片。可在搜索框旁直接打开色板，选择色阶、复用最近颜色或输入 HEX。大图工具栏使用带提示的图标，保留键盘和减少动态效果设置。
 
 ## 0.71.0
 

@@ -4,7 +4,24 @@
 function createA2Workspace() {
   const leftButtons = document.querySelectorAll('.a2-show-left');
   let mediaMotion;
+  const flights = new Map();
+  function clearFlight(panel) {
+    const flight = flights.get(panel);
+    if (!flight) return;
+    flights.delete(panel);
+    flight.cancel();
+    panel.classList.remove('panel-sliding', 'panel-departing');
+    for (const name of ['left','top','width','height']) panel.style.removeProperty('--slide-' + name);
+  }
   function changeLayout(panel, apply) {
+    const side = panel === librarySidebar ? -1 : panel === preview ? 1 : 0;
+    // Sample the presentation position before interrupting a flight. The panel
+    // owns its media and scroll position throughout, even on a rapid reversal.
+    const shown = () => !panel.hidden && (panel === preview || !panel.inert);
+    const start = side && !reduceMotion.matches && (shown() || flights.has(panel))
+      ? panel.getBoundingClientRect() : null;
+    clearFlight(panel);
+    const home = start && shown() ? panel.getBoundingClientRect() : null;
     // Dragging a divider bypasses this path. A click commits its final geometry
     // immediately so hit testing, media playback and scroll anchors stay live.
     if (!viewer) {
@@ -27,11 +44,34 @@ function createA2Workspace() {
         }
       }
     }
-    if (!panel.hidden && !panel.inert) {
-      const offset = panel === librarySidebar ? 'translateX(-16px)' : panel === preview ? 'translateX(16px)' : 'translateY(10px)';
-      motion(panel, [{ opacity: 0, transform: offset }, { opacity: 1, transform: 'none' }], 185);
+    if (!side) {
+      if (shown()) motion(panel, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], 185);
+      return;
     }
+    if (reduceMotion.matches) return;
+    const entering = shown();
+    const box = entering ? panel.getBoundingClientRect() : home;
+    if (!box?.width || !box.height) return;
+    if (!entering) {
+      // Keep the departing rail painted above the reflowed gallery. It is no
+      // longer a grid item and cannot receive focus, clicks or drag gestures.
+      for (const name of ['left','top','width','height']) panel.style.setProperty('--slide-' + name, box[name] + 'px');
+      panel.classList.add('panel-departing');
+    }
+    panel.classList.add('panel-sliding');
+    const from = start?.width ? start.left - box.left : side * box.width;
+    const to = entering ? 0 : side * box.width;
+    const flight = panel.animate([from, to].map(x => ({ transform: 'translate3d(' + x + 'px,0,0)' })), {
+      duration: Math.min(245, Math.max(90, 245 * Math.abs(to - from) / box.width)),
+      easing: 'cubic-bezier(.22,.78,.26,1)', fill: 'both'
+    });
+    flights.set(panel, flight);
+    const finish = () => { if (flights.get(panel) === flight) clearFlight(panel); };
+    void flight.finished.then(finish, finish);
   }
+  function finishPanels() { for (const panel of flights.keys()) clearFlight(panel); }
+  reduceMotion.addEventListener('change', finishPanels);
+  window.addEventListener('resize', finishPanels);
   const syncLeft = () => {
     workspace.classList.toggle('a2-left-hidden', preferences.railHidden);
     librarySidebar.inert = preferences.railHidden;
@@ -85,7 +125,9 @@ function createA2Workspace() {
   }
   viewMenu.append(history);
   const insertButton = byId('local-import-button');
-  insertButton.replaceChildren(glyph('plus'), node('span', '', '导入'));
+  insertButton.replaceChildren(glyph('plus'));
+  insertButton.setAttribute('aria-label', '导入素材');
+  insertButton.title = '导入素材';
   const tools = byId('a2-viewer-actions');
   const zoom = byId('viewer-zoom-controls');
   tools.prepend(zoom);

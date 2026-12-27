@@ -4,6 +4,11 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.72.0', title: '侧栏、拖图搜索与颜色筛选', items: [
+      '左右侧栏随图库一起滑入和收起，连续切换时动效可接续。',
+      '拖动素材到搜索框即可找相似，松手后显示参考图和搜索进度。',
+      '新增快捷色板、明暗色阶和最近用色，精简预览工具栏并优化翻页。',
+    ] },
     { version: '0.71.0', title: '图库与预览', items: [
       '精简图库与属性栏，优化预览翻页。',
       '改善图片搜索与交互连续性。',

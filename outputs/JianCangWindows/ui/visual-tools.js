@@ -1121,6 +1121,7 @@
 
 
     let comparing = false;
+    let decodeRequest = 0;
     let dialogSession = 0;
     let copiedColor = '';
 
@@ -1264,7 +1265,7 @@
     });
     body.append(scope, status, progress, portion.label, external, upload, colors.container, text.container, facetGroup, issue);
 
-    async function compareFiles(files, direct=false) {
+    async function compareFiles(files, direct=false, onPreview) {
       const fail = direct ? notify : errors;
       if (!direct && (!dialog.open || external.disabled)) return;
       if (files.length < 1 || files.length > 4) { fail('请选择 1–4 张参考图。'); return; }
@@ -1272,7 +1273,11 @@
         fail('请选择 64 MB 以内的 JPEG、PNG、WebP、GIF、BMP 或 AVIF 图片。');
         return;
       }
+      // A dropped file may be corrupt. Keep the active search alive until the
+      // replacement has decoded, while allowing only the newest decode to win.
       const session = dialogSession;
+      const request = ++decodeRequest;
+      const current = () => request === decodeRequest && session === dialogSession;
       comparing = true;
       showState();
       errors('');
@@ -1283,7 +1288,7 @@
         for (const file of files) {
           const image = await createImageBitmap(file);
           try {
-            if (!direct && !dialog.open || session !== dialogSession) return;
+            if ((!direct && !dialog.open) || !current()) return;
             const canvas = document.createElement('canvas');
             const w = image.width * (['left','right','center'].includes(region) ? .6 : 1);
             const h = image.height * (['top','bottom','center'].includes(region) ? .6 : 1);
@@ -1295,6 +1300,7 @@
             const context = canvas.getContext('2d');
             context.imageSmoothingQuality = 'high';
             context.drawImage(image, x, y, w, h, 0, 0, canvas.width, canvas.height);
+            if (!thumbnail) onPreview?.(canvas);
             thumbnail ??= canvas;
             previews.push(canvas.toDataURL('image/png').split(',')[1]);
           } finally { image.close(); }
@@ -1302,9 +1308,9 @@
         const name = files.length === 1 ? files[0].name : files.length + ' 张参考图';
         await open({ previewPNG: previews[0], previews, thumbnail, name: name + (region === 'full' ? '' : ' · ' + portion.select.selectedOptions[0].textContent) });
       } catch {
-        if (dialogSession === session) fail('图片无法解码，请尝试其他参考图。');
+        if (current()) fail('图片无法解码，请尝试其他参考图。');
       } finally {
-        if (dialogSession === session || !dialog.open) { comparing = false; showState(); }
+        if (request === decodeRequest) { comparing = false; showState(); }
       }
     }
     dialog.append(header, body, actions);
@@ -1414,9 +1420,29 @@
     });
     palette.append(...swatches);
 
+    let activeScan, sweepUntil = 0, sweepTimeout;
+    function syncScan(shell) {
+      if (!shell) return;
+      clearTimeout(sweepTimeout);
+      if (similar?.pending && similar !== activeScan) {
+        activeScan = similar;
+        sweepUntil = performance.now() + 650;
+        shell.classList.add('search-scanning');
+      }
+      shell.setAttribute('aria-busy', String(!!similar?.pending));
+      if (!similar?.pending) {
+        // Cached matches can arrive in the same task. Paint one brief sweep
+        // anyway without delaying results or reporting a false busy state.
+        const remaining = similar && similar === activeScan ? sweepUntil - performance.now() : 0;
+        const end = () => { activeScan = null; shell.classList.remove('search-scanning'); };
+        if (remaining > 0) sweepTimeout = setTimeout(end, remaining);
+        else end();
+      }
+    }
     function renderChips() {
       const field=document.getElementById?.('search-input');
       if(field) {
+        syncScan(field.closest?.('#search-shell'));
         let sample=document.getElementById('query-sample');
         if(!similar?.sample)sample?.remove();
         else if(sample!==similar.sample){
@@ -1599,14 +1625,14 @@
         await fetchBatch(batch);
       } finally { runningBatch=null; scheduleAnalysis(); }
     }
-    async function instant(current) {
+    async function instant(current, references = [current]) {
       const session=++dialogSession;
       if(similar) similar.pending=false;
       if(dialog.open) dialog.close();
       if(similar && (current.previewPNG || current.id!==similar.id)) {
         trail.push(similar); if(trail.length>6)trail.shift();
       }
-      const result={name:current.name,id:current.id,ranks:new Map(),scores:new Map(),pending:true};
+      const result={name:references.length > 1 ? references.length + ' 张参考图' : current.name,id:current.id,ranks:new Map(),scores:new Map(),pending:true};
       const alive=()=>session===dialogSession && similar===result;
       result.sample=current.thumbnail;
       if(!result.sample && current.id && options.thumbnailURL){
@@ -1625,12 +1651,17 @@
             queries.push(unpack(row));
           }
         } else {
-          if(!hasResult(current,false)) await fetchBatch([current]);
-          if(!hasResult(current,false)) await indexBatch([current],alive);
-          if(!alive())return;
-          const row=cachedRecord(current);
-          if(!row) throw Error('参考图暂不可读');
-          queries.push(row);
+          const missing = references.filter(asset => !hasResult(asset,false));
+          if (missing.length) await fetchBatch(missing);
+          if (!alive()) return;
+          const todo = missing.filter(asset => !hasResult(asset,false));
+          if (todo.length) await indexBatch(todo, alive);
+          if (!alive()) return;
+          for (const asset of references) {
+            const row = cachedRecord(asset);
+            if (!row) throw Error('参考图暂不可读');
+            queries.push(row);
+          }
         }
         if(!alive())return;
         const assets=usableAssets(), missing=[];
@@ -1873,10 +1904,25 @@
 
     return {
       element: trigger, chips, open, openCuration, refresh, restore,
-      async dropImages(files) {
-        ++dialogSession;
+      async dropImages(files, onPreview) {
         portion.select.value='full';
-        return compareFiles(files,true);
+        return compareFiles(files,true,onPreview);
+      },
+      dropAssets(assets) {
+        if (!assets.length || assets.length > 4 || assets.some(a => a.kind !== 'image' || a.trashed)) {
+          notify('请选择 1–4 张图片作为参考图。'); return;
+        }
+        return instant(assets[0], assets);
+      },
+      recentColors: () => [...recentColors],
+      quickColor(value) {
+        const color = hexColor(value);
+        if (!color) return;
+        // If there is no local index, let the normal analysis dialog explain
+        // its scope. Choosing a chip must not start an expensive indexing job.
+        if (!usableAssets().some(a => hasResult(a, false))) return open(null, color);
+        rememberColor(color);
+        restore({ ...filter, color, colors: [] });
       },
       openColor: color => open(null, color),
       describe(value) {
