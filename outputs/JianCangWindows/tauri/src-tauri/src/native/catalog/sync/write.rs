@@ -695,6 +695,62 @@ pub(super) fn conflicts(store: &Store, writable: bool) -> Vec<Value> {
     }
     list
 }
+// Only explicit note merges are reversible here. Keep operation references
+// in the private write journal, never copies of notes supplied by the client.
+// A concurrent edit (even an identical value), deletion or incomplete replica
+// disables the entire batch. Undo publishes new causal records, never deletes.
+fn merged_note_preview(store: &Store, journal: &Value) -> Option<Value> {
+    let saved = &journal["mergedNotesUndo"];
+    let entries = ids(&saved["items"]);
+    if entries.is_empty()
+        || entries.len() > 80
+        || !uuid(s(&saved["id"]))
+        || !ids(&journal["pending"]).is_empty()
+    {
+        return None;
+    }
+    let old_ids: HashSet<_> = entries.iter().map(|item| s(&item["before"])).collect();
+    let prior: HashMap<_, _> = store
+        .ops
+        .iter()
+        .filter(|op| old_ids.contains(op.id.as_str()))
+        .map(|op| (op.id.as_str(), op))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut preview = Vec::new();
+    for item in entries {
+        let key = s(&item["key"]);
+        let entity = store.assets.get(key)?;
+        let original = prior.get(s(&item["before"]))?;
+        let merged = entity.winner(&store.ops, "note")?;
+        let before = original.changes.get("note")?.as_str()?;
+        let current = merged.changes.get("note")?.as_str()?;
+        if !seen.insert(key)
+            || original.kind != "asset"
+            || original.key != key
+            || entity.fields.get("note")?.len() != 1
+            || entity.fields.get("life")?.len() != 1
+            || entity.fields.get("deletedAt")?.len() != 1
+            || entity.get(&store.ops, "life") != true
+            || !entity.get(&store.ops, "deletedAt").is_null()
+            || entity.winner(&store.ops, "life")?.id != item["life"]
+            || entity.winner(&store.ops, "deletedAt")?.id != item["trash"]
+            || merged.id != item["after"]
+            || merged.device != journal["device"]
+            || !dominates(&merged.clock, &original.clock)
+            || sha256(before.as_bytes()) != item["oldDigest"]
+            || sha256(current.as_bytes()) != item["newDigest"]
+        {
+            return None;
+        }
+        preview.push(json!({
+            "key":key, "name":entity.get(&store.ops, "name"),
+            "current":current, "before":before
+        }));
+    }
+    Some(json!({"id":saved["id"],"items":preview}))
+}
+
 pub(in super::super) fn command(
     profile: &Path,
     root: &Path,
@@ -719,13 +775,40 @@ pub(in super::super) fn command(
         publish_queue(root, e, profile, &mut j, &store)?;
         return Ok(json!({"ok":true,"pending":0}));
     }
-    let mut issues = conflicts(&store, store.check(e).is_ok());
+    if name == "sync-conflicts:resolve" && b["action"] == "undoMergedNotes" {
+        store.check(e)?;
+        let preview = merged_note_preview(&store, &j)
+            .filter(|undo| undo["id"] == b["batchId"])
+            .ok_or("备注或素材版本已变化，无法撤回本次合并。请刷新后查看。")?;
+        let mut records = Vec::new();
+        for item in ids(&preview["items"]) {
+            let key = s(&item["key"]);
+            records.push(record(
+                "asset",
+                key,
+                json!({"note":wrap("note", &item["before"])}),
+                original_descriptor(&store, key)?,
+            ));
+        }
+        let count = records.len();
+        assemble(&store, e, &mut j, records)?;
+        j["mergedNotesUndo"] = Value::Null;
+        transact(root, e, profile, &mut j, &store)?;
+        return Ok(json!({"ok":true,"count":count}));
+    }
+    let writable = store.check(e).is_ok();
+    let mut issues = conflicts(&store, writable);
     issues.retain(|row| !ids(&j["acknowledged"]).contains(&row["signature"]));
     if name == "sync-conflicts:list" {
         let total = issues.len();
         issues.truncate(200);
+        let undo = if writable {
+            merged_note_preview(&store, &j)
+        } else {
+            None
+        };
         return Ok(
-            json!({"format":store.header["version"],"total":total,"truncated":total>issues.len(),"conflicts":issues,"logIncomplete":store.waiting>0}),
+            json!({"mergedNotesUndo":undo,"format":store.header["version"],"total":total,"truncated":total>issues.len(),"conflicts":issues,"logIncomplete":store.waiting>0}),
         );
     }
     let commands = match name {
@@ -739,6 +822,7 @@ pub(in super::super) fn command(
     let mut seen = HashSet::new();
     let mut edits = vec![];
     let mut results = vec![];
+    let mut merged_notes = vec![];
     for cmd in commands {
         let row = issues
             .iter()
@@ -787,11 +871,26 @@ pub(in super::super) fn command(
             } else {
                 &Value::Null
             };
-            edits.push(record(kind, key, json!({(field):wrap(field,value)}), a));
+            let edit = record(kind, key, json!({(field):wrap(field,value)}), a);
+            if cmd["choiceId"] == "merge-notes" && kind == "asset" && field == "note" {
+                let state = store.assets.get(key).ok_or(STALE)?;
+                let old = state.get(&store.ops, field);
+                merged_notes.push(json!({
+                    "key":key, "before":row["winnerId"], "after":edit["id"],
+                    "life":state.winner(&store.ops, "life").map(|op| &op.id),
+                    "trash":state.winner(&store.ops, "deletedAt").map(|op| &op.id),
+                    "oldDigest":sha256(s(old).as_bytes()),
+                    "newDigest":sha256(s(value).as_bytes())
+                }));
+            }
+            edits.push(edit);
         }
         results.push(json!({"signature":row["signature"],"status":"resolved","acknowledged":ack}))
     }
     assemble(&store, e, &mut j, edits)?;
+    if !merged_notes.is_empty() {
+        j["mergedNotesUndo"] = json!({"id":id(),"items":merged_notes});
+    }
     transact(root, e, profile, &mut j, &store)?;
     Ok(
         json!({"ok":true,"count":commands.len(),"results":results,"pending":0,"acknowledged":results[0]["acknowledged"]}),

@@ -1298,13 +1298,22 @@
       chips.hidden = items.length === 0;
     }
 
-    async function loadRecords(assets, request) {
+    async function loadRecords(assets, request, reuse) {
       const list = assets.filter(asset => asset.kind === 'image' || asset.extension === 'livp');
       const next = new Map();
       const failures = new Map();
-      for (let index = 0; index < list.length; index += 260) {
+      // Catalog edits replace the projected asset objects. Keep a complete
+      // revision-matched descriptor (and its native cache ticket) across
+      // metadata-only edits. Explicit analysis completion always re-reads.
+      const pending = reuse ? list.filter(asset => {
+        const row = cachedRecord(asset);
+        if (!row) return true;
+        next.set(asset.id, row);
+        return false;
+      }) : list;
+      for (let index = 0; index < pending.length; index += 260) {
         try {
-          const data = await bridge.visualLookup(list.slice(index, index + 260).map(refFor));
+          const data = await bridge.visualLookup(pending.slice(index, index + 260).map(refFor));
           if (request !== recordRequest || !Array.isArray(data)) return;
           for (const row of data) {
             if (row.analysisStatus === 'failed') { failures.set(refKey(row), row.revision); continue; }
@@ -1362,7 +1371,7 @@
       finally { untilStarted = false; showState(); scheduleAnalysis(); }
     }
 
-    function refresh(assets) {
+    function refresh(assets, { reuse = false } = {}) {
       if (smart && toggle.checked && getCollections) {
         importQueue.clear();
         for (const asset of assets) {
@@ -1374,7 +1383,7 @@
         }
         scheduleAnalysis();
       }
-      recordsReady = loadRecords(assets, ++recordRequest);
+      recordsReady = loadRecords(assets, ++recordRequest, reuse);
       return recordsReady;
     }
 
@@ -1453,6 +1462,11 @@
         await fetchBatch(batch);
       } finally { runningBatch=null; scheduleAnalysis(); }
     }
+    function packedSample(row) {
+      return !row?.visualHash || row.flat || !row.paletteWeights?.length ? null :
+        [row.visualHash,row.regions,smart.weightedColors(row)];
+    }
+    const nativeRank = window.jianCangRanking.createRanker((...args) => bridge.findSimilar(...args), packedSample);
     async function instant(current, references = [current]) {
       ++dialogSession;
       const interrupted = similar?.pending;
@@ -1479,6 +1493,7 @@
         if(current.previewPNG) {
           for(const previewPNG of current.previews || [current.previewPNG]) {
             const row=await bridge.findSimilar({previewPNG},[],{describe:true});
+            if (!alive()) return;
             if(!row?.visualHash) throw Error('无法读取参考图');
             queries.push(unpack(row));
           }
@@ -1497,47 +1512,76 @@
         }
         if(!alive())return;
         const assets=usableAssets(), missing=[];
+        const order = window.jianCangRanking.orderedResults();
         let last=0, dirty=false;
         function show(done=false) {
           if(!alive() || (!done && (!dirty || performance.now()-last<220 && result.ranks.size)))return;
           result.pending=!done;
-          if(dirty) result.ranks=new Map([...result.scores].sort((a,b)=>b[1]-a[1]).map(([id],i)=>[id,i]));
+          if (dirty) result.ranks = order.publish();
           last=performance.now(); dirty=false;
-          renderChips();onChange({refresh:true});
+          renderChips();onChange({refresh:true, partial:!done});
         }
-        function match(a, scores) {
-          if (excluded.has(a.id)) return true;
-          const row=cachedRecord(a);
-          if(!row) return false;
-          let score = combine === 'all' ? 1 : 0;
-          const post = mode === 'series' && window.jianCangPostKey?.(a.sourceURL);
-          for (const [i,q] of queries.entries()) {
-            const value = post && post === posts[i] ? .99 : affinity(q,row,!!current.previewPNG,mode,scores?.[i]);
-            score = combine === 'all' ? Math.min(score, value) : Math.max(score, value);
+        const seeds=queries.map(packedSample);
+        let useNative=mode!=='strict' && assets.length>=128 && seeds.every(Boolean) && !!bridge.findSimilar;
+        async function rankBatch(batch, collectMissing) {
+          const native=[], fallback=[], ordered=[];
+          for (const [index,asset] of batch.entries()) {
+            if (excluded.has(asset.id)) continue;
+            const row = cachedRecord(asset);
+            if (!row) {
+              if (collectMissing && canAnalyze(asset) && failedRecords.get(asset.id)!==refFor(asset).revision) missing.push(asset);
+              continue;
+            }
+            const post = mode === 'series' && window.jianCangPostKey?.(asset.sourceURL);
+            const entry = { index, row, post };
+            // Preserve strict, exact, same-post and legacy descriptor semantics.
+            // Those exceptions take the original JS path, including multi-ref AND.
+            if (useNative && row.visualHash && !row.flat && row.paletteWeights?.length &&
+                !queries.some((q,i) => q.flat !== row.flat || post && post === posts[i] ||
+                  q.contentHash && q.contentHash === row.contentHash || q.previewHash && q.previewHash === row.previewHash)) {
+              native.push(entry);
+            } else fallback.push(entry);
           }
-          if(score>0) { result.scores.set(a.id,score); dirty=true; }
-          return true;
-        }
-        function packed(row) {
-          return !row || row.flat || !row.paletteWeights?.length ? null :
-            [row.visualHash,row.regions,smart.weightedColors(row)];
-        }
-        const seeds=queries.map(packed);
-        let useNative=mode!=='strict' && assets.length>=128 && seeds.some(Boolean) && !!bridge.findSimilar;
-        let deadline=performance.now()+9;
-        for(let offset=0;offset<assets.length;offset+=128) {
-          const chunk=assets.slice(offset,offset+128);
-          let scores;
-          if(useNative) {
+          if (native.length) {
             try {
-              scores=await bridge.findSimilar(seeds,chunk.map(a=>packed(cachedRecord(a))),{rank:true,series:mode==='series'});
-              useNative=Array.isArray(scores) && scores.length===chunk.length;
-            } catch { useNative=false; }
-            if(!alive())return;
+              const scores = await nativeRank(seeds,native.map(e=>e.row),mode==='series',combine==='all');
+              if (!alive()) return;
+              for (const [i,score] of scores.ordered) ordered.push([native[i].index,score]);
+              for (const i of scores.missing) fallback.push(native[i]);
+            } catch {
+              if (!alive()) return;
+              useNative=false;
+              fallback.push(...native);
+            }
           }
-          for (const [index,a] of chunk.entries()) {
-            if(!match(a,useNative?scores[index]:null)&&canAnalyze(a)&&failedRecords.get(a.id)!==refFor(a).revision) missing.push(a);
-            if(performance.now()>deadline) {show();await pause(0);if(!alive())return;deadline=performance.now()+9;}
+          for (const { index,row,post } of fallback) {
+            let score = combine === 'all' ? 1 : 0;
+            for (const [i,q] of queries.entries()) {
+              const value = post && post === posts[i] ? .99 : affinity(q,row,!!current.previewPNG,mode);
+              score = combine === 'all' ? Math.min(score, value) : Math.max(score, value);
+            }
+            if(score>0) ordered.push([index,score]);
+          }
+          if (fallback.length) ordered.sort((a,b)=>b[1]-a[1] || a[0]-b[0]);
+          if (ordered.length) {
+            order.append(ordered.map(([index,score]) => {
+              const id = batch[index].id;
+              result.scores.set(id,score);
+              return [id,score];
+            }));
+            dirty=true;
+          }
+        }
+        let deadline=performance.now()+8;
+        for (let offset=0; offset<assets.length;) {
+          // A short first batch makes the first visible candidate independent
+          // of library size. Bound subsequent work and check cancellation after IPC.
+          const size = offset && useNative ? 512 : 128;
+          await rankBatch(assets.slice(offset,offset+size),true);
+          if (!alive()) return;
+          offset+=size;
+          if (performance.now()>deadline || dirty && !result.ranks.size) {
+            show();await pause(0);if(!alive())return;deadline=performance.now()+8;
           }
         }
         show();
@@ -1549,7 +1593,7 @@
           const todo=missingRecords(batch);
           if(todo.length) await indexBatch(todo,alive);
           if(!alive())return;
-          batch.forEach(asset => match(asset));show();
+          await rankBatch(batch,false);show();
         }
         if (!alive()) return;
         show(true);

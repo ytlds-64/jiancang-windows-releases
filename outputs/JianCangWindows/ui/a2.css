@@ -216,7 +216,7 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
 }
 
 /* One painted row. Its two fixed hit areas replace the count, never the text. */
-.sidebar .collection-row { --tools:0; --swap:140ms ease; }
+.sidebar .collection-row { --tools:0; --swap:110ms ease-out; }
 .sidebar .collection-row:is(:hover,:has(:focus-visible),.is-collection-sort-moving) { --tools:1; }
 .sidebar .collection-row:not(:has(button.collection-toggle)) .collection-toggle { width:7px; }
 .sidebar .collection-row:has(.collection-menu-button,.collection-order-handle) .navigation-button { padding-right:57px; }
@@ -614,7 +614,8 @@ body .brand { font-size:16px; letter-spacing:0; gap:7px; }
   pointer-events:none; background:var(--accent-tint);
 }
 @media (prefers-reduced-motion:no-preference) {
-  .sidebar .navigation-row:not(.is-current) { transition:background-color .14s; }
+  .sidebar .navigation-row:not(.is-current) { transition:background-color var(--swap, 110ms ease-out); }
+  .sidebar .collection-row:has(:focus-visible):not(.is-current,.is-collection-drop-target) { background-color:var(--hover); }
   .preview-panel details[open] > :not(summary,select) { animation:detail-reveal .17s ease-out; }
   @keyframes detail-reveal { from { opacity:.35; translate:0 -3px; } }
   .asset-card .asset-frame::after { transition:border-color .14s, box-shadow .14s; }

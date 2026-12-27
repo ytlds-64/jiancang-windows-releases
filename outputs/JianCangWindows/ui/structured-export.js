@@ -175,6 +175,7 @@
     let previewGeneration = 0;
     let result = null;
     let previousDirectory = '';
+    let resumeID, pausing=false;
 
     const dialog = element('dialog', 'local-intake-dialog structured-export-dialog');
     dialog.id = 'structured-export-dialog';
@@ -259,7 +260,29 @@
     retry.id = 'structured-export-retry';
     const start = button('导出原件', 'primary-button', () => void exportSelection());
     start.id = 'structured-export-start';
-    footer.append(dismiss, retry, start);
+    const pause = button('暂停', 'outline-button', async () => {
+      if (!busy || pausing) return;
+      pausing=true;
+      renderControls();
+      try {
+        const answer=await bridge.pauseExport();
+        if(!answer?.ok)throw Error(answer?.message || '暂停失败');
+      } catch(error){ pausing=false;showError(error.message); renderControls(); }
+    });
+    const queue = button('加入队列','outline-button',async()=>{
+      if (busy || choosing || !plan || resumeID) return;
+      choosing=true;
+      renderControls();
+      try {
+        const answer = await bridge.enqueueExport(references,settings());
+        if(!answer?.id)throw Error(answer?.message || '无法暂存导出');
+        dialog.close();
+        notify('已加入后台任务，选定保存位置后可继续导出。');
+      } catch(error){showError(error.message);}
+      finally { choosing=false;renderControls(); }
+    });
+    queue.id='delivery-enqueue';pause.id='delivery-pause';
+    footer.append(dismiss, queue, pause, retry, start);
     dialog.append(header, body, footer);
     document.body.append(dialog);
     dialog.addEventListener('cancel', event => { if (busy || choosing) event.preventDefault(); });
@@ -278,6 +301,12 @@
       close.disabled = dismiss.disabled = busy || choosing;
       start.hidden = !!result;
       start.disabled = busy || choosing || rechecking || !destination || !plan?.available;
+      queue.hidden = !bridge.enqueueExport || !!result || !!resumeID || busy;
+      queue.disabled = !plan || choosing || rechecking;
+      pause.hidden = !busy || !bridge.pauseExport;
+      pause.disabled = pausing;
+      pause.textContent = pausing ? '当前文件完成后暂停' : '暂停';
+      retry.textContent=result?.paused?'继续剩余项':'重试未导出项';
       retry.hidden = !result?.failedReferences?.length;
       retry.disabled = busy;
       recheck.hidden = !rechecking && plan?.unavailable === 0;
@@ -308,6 +337,7 @@
         }
         plan = info;
         const parts = [`${counts.format(info.available)} 份可导出`];
+        if(info.requiredBytes)parts.push('约 '+counts.format(Math.ceil(info.requiredBytes/1048576))+' MB');
         if (info.unavailable) parts.push(`${counts.format(info.unavailable)} 份原件暂不可用`);
         if (info.folderCount > 1) parts.push(`${counts.format(info.folderCount)} 个目录`);
         if (info.renamed) parts.push(info.renamed + ' 份同名文件自动编号');
@@ -348,8 +378,11 @@
 
     function showResult(value) {
       result = value;
+      resumeID = value.resume;
       const failed = Array.isArray(value.failed) ? value.failed : [];
       const rows = [element('h3', '', `已导出 ${counts.format(value.written || 0)} 份原件` )];
+      if(value.resume)rows.push(element('p','structured-export-secondary',
+        (value.paused?'已暂停。':'')+'未导出项已保存在后台任务。继续时另建目录，已完成项会跳过。'));
       if (value.directory) rows.push(element('p', 'structured-export-result-path', value.directory));
       if (previousDirectory) rows.push(element('p', 'structured-export-secondary', `上次导出位置 ${previousDirectory}`));
       if (value.manifest) rows.push(element('p', 'structured-export-secondary', `已写入 ${value.manifest}`));
@@ -390,7 +423,7 @@
       progressBar.removeAttribute('value');
       renderControls();
       try {
-        const completed = await bridge.startStructuredExport(references, settings(), destination.token);
+        const completed = await bridge.startStructuredExport(references, {...settings(),resume:resumeID}, destination.token);
         if (completed?.cancelled) return;
         if (!completed || completed.ok === false && !Array.isArray(completed.failed)) {
           throw new Error(completed?.message || '无法完成导出。');
@@ -399,6 +432,7 @@
       } catch (error) { showError(error.message || '无法完成导出。'); }
       finally {
         busy = false;
+        pausing=false;
         renderControls();
         if (result && dialog.open) (retry.hidden ? dismiss : retry).focus();
       }
@@ -417,8 +451,62 @@
         ` · 已导出 ${counts.format(value.written)} · 未导出 ${counts.format(value.failed)}`;
     });
 
+    const tasks=document.getElementById('background-tasks-dialog');
+    const groups=tasks?.querySelector('.background-task-groups');
+    if (groups && bridge.pendingExports) {
+      const section=element('section','background-task-group delivery-tasks');
+      const list=element('div','delivery-list');
+      section.append(element('h3','','导出队列'),list);
+      section.hidden=true;
+      groups.prepend(section);
+      let generation=0;
+      async function refreshDeliveries(){
+        if(!tasks.open)return;
+        const current=++generation;
+        try{
+          const result=await bridge.pendingExports();
+          if(!tasks.open || current!==generation)return;
+          if(!Array.isArray(result?.jobs))throw Error(result?.message||'无法读取导出队列');
+          list.replaceChildren();
+          for(const job of result.jobs){
+            const row=element('div','background-task-row');
+            const text=element('span','delivery-name',(job.name || '原件')+' · '+counts.format(job.count)+' 份待导出');
+            text.title=text.textContent;
+            const resume=button('继续','outline-button',async()=>{
+              if(resume.disabled)return;
+              resume.disabled=remove.disabled=true;
+              try{
+                const pending=await bridge.resumeExport(job.id);
+                if(!pending?.refs?.length)throw Error(pending?.message||'请刷新导出队列');
+                if(!tasks.open || current!==generation)return;
+                tasks.close();
+                openReferences(pending.refs,!!pending.refs[0]?.board,pending);
+              }catch(e){text.textContent=e.message;}
+              finally{resume.disabled=remove.disabled=false;}
+            });
+            const remove=button('移除','outline-button',async()=>{
+              if(remove.dataset.confirm!=='yes'){
+                remove.dataset.confirm='yes';remove.textContent='确认移除';
+                return;
+              }
+              resume.disabled=remove.disabled=true;
+              try{
+                const answer=await bridge.discardExport(job.id);
+                if(!answer?.ok)throw Error(answer?.message || '移除失败');
+                await refreshDeliveries();
+              }catch(e){text.textContent=e.message;resume.disabled=remove.disabled=false;}
+            });
+            remove.title='仅清除任务记录，保留已导出的文件';
+            row.append(text,resume,remove);
+            list.append(row);
+          }
+          section.hidden=!result.jobs.length;
+        } catch(e){section.hidden=false; list.textContent=e.message;}
+      }
+      new MutationObserver(refreshDeliveries).observe(tasks,{attributes:true,attributeFilter:['open']});
+    }
     let projectDefaults;
-    function openReferences(items, board = false) {
+    function openReferences(items, board = false, pending) {
       if (busy || choosing || dialog.open) return;
       references = [...new Map(items.map(item => [`${item.registrationId}:${item.id}`, item])).values()];
       if (!references.length) { notify('请先选择要导出的素材。'); return; }
@@ -426,15 +514,18 @@
       metadataDescription.textContent = board ? '清单包含板内顺序、灵感板备注、素材资料和导出后的相对路径。'
         : '清单包含素材名称、标签、评分、备注、来源网址和导出后的相对路径。';
       presets.reset();
-      collections.input.checked = !board && projectDefaults?.layout === 'collections';
+      resumeID=pending?.id;
+      const defaults=pending || projectDefaults;
+      collections.input.checked = !board && defaults?.layout === 'collections';
       flat.input.checked = !collections.input.checked;
-      includeMetadata.checked = board || projectDefaults?.includeMetadata === true;
+      includeMetadata.checked = board || defaults?.includeMetadata === true;
       destination = null;
       result = null;
       plan = null;
       rechecking = false;
       previousDirectory = '';
-      retryContext.hidden = true;
+      retryContext.hidden = !pending;
+      if(pending)retryContext.textContent='继续 '+counts.format(items.length)+' 份待导出原件，请确认保存位置。';
       complete.replaceChildren();
       showError();
       renderControls();

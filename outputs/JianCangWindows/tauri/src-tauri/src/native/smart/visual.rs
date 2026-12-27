@@ -526,32 +526,70 @@ fn start(ctx: &Context, refs: &V, ocr: bool, retry: bool) -> Res {
     });
     Ok(result)
 }
-fn video_frames(ctx: &Context, path: &Path, duration: Option<f64>, detailed: bool) -> Res {
-    let (shots, mut partial) = super::super::media::scenes::sample(ctx, path, duration, detailed)?;
-    let mut frames = Vec::new();
-    let mut lines = Vec::new();
+// A finished index may still be sampled ("partial"). Keep incomplete work
+// separate so an earlier client cannot mistake a paused batch for a result.
+const SCENE_PROGRESS: &str = "video-shot-progress-v1";
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SceneProgress {
+    shots: Vec<super::super::media::scenes::Shot>,
+    next: usize,
+    frames: Vec<V>,
+    partial: bool,
+}
+
+fn scene_progress(ctx: &Context, key: &str) -> Option<SceneProgress> {
+    let state: SceneProgress = serde_json::from_value(saved(ctx, SCENE_PROGRESS, key)?).ok()?;
+    (state.shots.len() <= 24
+        && state.next > 0
+        && state.next < state.shots.len()
+        && state.frames.len() <= state.next
+        && state.shots.iter().all(|s| 0. <= s.start && s.start <= s.seconds && s.seconds <= s.end))
+        .then_some(state)
+}
+
+fn video_frames(
+    ctx: &Context,
+    path: &Path,
+    duration: Option<f64>,
+    detailed: bool,
+    checkpoint: Option<&str>,
+) -> Res {
+    let prior = checkpoint.and_then(|k| scene_progress(ctx, k));
+    let mut progress = if let Some(saved) = prior {
+        saved
+    } else {
+        let (shots, partial) = super::super::media::scenes::sample(ctx, path, duration, detailed)?;
+        SceneProgress { shots, partial, next: 0, frames: vec![] }
+    };
+    let resumed = progress.next;
     let began = Instant::now();
-    for shot in shots {
+    while progress.next < progress.shots.len() {
         if ctx.stopped() {
             return Err("任务已取消。".into());
         }
-        if began.elapsed() > Duration::from_secs(if detailed { 90 } else { 45 }) {
-            partial = true;
+        // Return to the UI between pairs so pause, cancel and window close
+        // can stop work inside one long movie as well as between movies.
+        if let Some(k) = checkpoint {
+            if progress.next - resumed >= 2 {
+                save(ctx, SCENE_PROGRESS, k, &json!(&progress))?;
+                return Ok(json!({"pending":true,"cursor":progress.next,"total":progress.shots.len(),"resumed":resumed}));
+            }
+        } else if began.elapsed() > Duration::from_secs(if detailed { 90 } else { 45 }) {
+            progress.partial = true;
             break;
         }
+        let shot = &progress.shots[progress.next];
+        progress.next += 1;
         let Ok(bytes) = run(ctx, path, 1080, Some(shot.seconds)) else {
-            partial = true;
+            progress.partial = true;
             continue;
         };
         let Ok(mut frame) = analyse(&bytes, 1080) else {
-            partial = true;
+            progress.partial = true;
             continue;
         };
-        // OCR is optional: Windows language packs may be unavailable.
         if let Ok(text) = ocr(&bytes) {
-            let bounded: String = text.chars().take(2048).collect();
-            lines.push(bounded.clone());
-            frame["text"] = json!(bounded);
+            frame["text"] = json!(text.chars().take(2048).collect::<String>());
             frame["ocrStatus"] = json!("done");
         } else {
             frame["ocrStatus"] = json!("failed");
@@ -559,12 +597,13 @@ fn video_frames(ctx: &Context, path: &Path, duration: Option<f64>, detailed: boo
         frame["seconds"] = json!(shot.seconds);
         frame["start"] = json!(shot.start);
         frame["end"] = json!(shot.end);
-        frames.push(frame);
+        progress.frames.push(frame);
     }
-    if frames.is_empty() {
+    if progress.frames.is_empty() {
         return Err("没有可解码的画面，请检查视频原件。".into());
     }
-    Ok(json!({"text":lines.join("\n"),"cached":false,"partial":partial,"frames":frames}))
+    let text = progress.frames.iter().filter_map(|f| f["text"].as_str()).collect::<Vec<_>>().join("\n");
+    Ok(json!({"text":text,"cached":false,"partial":progress.partial,"frames":progress.frames,"resumed":resumed}))
 }
 
 fn video(ctx: &Context, r: &V) -> Res {
@@ -594,12 +633,19 @@ fn video(ctx: &Context, r: &V) -> Res {
             .map_err(|_| "无法临时读取实况。")?;
         file.write_all(&motion).map_err(|_| "无法临时读取实况。")?;
         drop(motion);
-        video_frames(ctx, file.path(), None, detailed)?
+        video_frames(ctx, file.path(), None, detailed, None)?
     } else {
-        video_frames(ctx, &path, a["duration"].as_f64(), detailed)?
+        let checkpoint = (r["step"] == true).then_some(k.as_str());
+        video_frames(ctx, &path, a["duration"].as_f64(), detailed, checkpoint)?
     };
     current(ctx, r)?;
+    if result["pending"] == true {
+        return Ok(result);
+    }
     save(ctx, VIDEO, &k, &result)?;
+    if let Ok(file) = cache_path(ctx, SCENE_PROGRESS, &k) {
+        let _ = fs::remove_file(file);
+    }
     Ok(result)
 }
 fn similar(ctx: &Context, source: &V, refs: &V, exact_only: bool) -> Res {
@@ -746,6 +792,101 @@ impl Sample {
     }
 }
 
+// A renderer assigns an opaque key to each immutable, revision-checked
+// visual record. Never cache source paths, OCR data or asset metadata here.
+// A bounded ring keeps this acceleration disposable (including on reload).
+#[derive(Default)]
+pub(crate) struct RankCache {
+    slots: HashMap<u64, (u64, Sample)>,
+    generation: String,
+}
+impl RankCache {
+    fn ranked(&mut self, queries: &V, candidates: &V, options: &V) -> Res {
+        let rows = list(candidates);
+        let generation = s(&options["generation"]);
+        if !(1..=4).contains(&list(queries).len())
+            || rows.len() > 1024
+            || !(1..=64).contains(&generation.len())
+        {
+            return Err("请缩小参考图查询范围".into());
+        }
+        let seeds = list(queries)
+            .iter()
+            .map(Sample::read)
+            .collect::<Option<Vec<_>>>()
+            .ok_or("参考图特征无效")?;
+        if self.generation != generation {
+            self.slots.clear();
+            self.generation = generation.into();
+        }
+        let series = options["series"] == true;
+        let all = options["all"] == true;
+        let mut matches = Vec::new();
+        let mut missing = Vec::new();
+        for (index, entry) in rows.iter().enumerate() {
+            let key = entry[0].as_u64().ok_or("候选图片索引无效")?;
+            let slot = key % 16384;
+            if !entry[1].is_null() {
+                let Some(row) = Sample::read(&entry[1]) else {
+                    missing.push(index);
+                    continue;
+                };
+                self.slots.insert(slot, (key, row));
+            }
+            let Some((_, row)) = self.slots.get(&slot).filter(|(id, _)| *id == key) else {
+                missing.push(index);
+                continue;
+            };
+            let score = seeds
+                .iter()
+                .map(|q| q.score(row, series))
+                .reduce(if all { f64::min } else { f64::max })
+                .unwrap_or_default();
+            if score > 0. {
+                matches.push((index, score));
+            }
+        }
+        // Stable ties follow catalog order. Only positive hits cross the
+        // bridge. The renderer resolves the ordinals to IDs for this batch.
+        matches.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(json!({"ordered":matches,"missing":missing}))
+    }
+}
+
+#[test]
+fn compact_rank_keeps_ties_combination_and_session_boundaries() {
+    let red = json!(["0000000000000000", vec![122; 16], [[220, 12, 5, 1.]]]);
+    let blue = json!(["0000000000000000", vec![122; 16], [[2, 6, 240, 1.]]]);
+    let mut cache = RankCache::default();
+    let mut config = json!({"generation":"A"});
+    let refs = json!([red, blue]);
+    let items = json!([[1, blue], [2, red], [3, red]]);
+    let first = cache.ranked(&refs, &items, &config).unwrap();
+    assert_eq!(first["ordered"], json!([[0, 0.99], [1, 0.99], [2, 0.99]]));
+    let warmed = json!([[1], [2], [3]]);
+    assert_eq!(cache.ranked(&refs, &warmed, &config).unwrap(), first);
+    config["all"] = json!(true);
+    assert_eq!(
+        cache.ranked(&refs, &warmed, &config).unwrap()["ordered"],
+        json!([])
+    );
+    cache
+        .ranked(&refs, &json!([[16385, red]]), &config)
+        .unwrap();
+    assert_eq!(
+        cache.ranked(&refs, &warmed, &config).unwrap()["missing"],
+        json!([0])
+    );
+    config["generation"] = json!("B");
+    assert_eq!(
+        cache.ranked(&refs, &warmed, &config).unwrap()["missing"],
+        json!([0, 1, 2])
+    );
+    assert!(cache
+        .ranked(&refs, &json!(vec![vec![1]; 1025]), &config)
+        .is_err());
+}
+
 fn rank_samples(queries: &V, rows: &V, series: bool) -> Res {
     if !(1..=4).contains(&list(queries).len()) || list(rows).len() > 256 {
         return Err("参考图或候选图片数量超限".into());
@@ -811,6 +952,11 @@ pub(super) fn handle(ctx: &Context, name: &str, args: &[V]) -> Res {
         "visual:cancel" => Ok(cancel(ctx, STATUS, a)),
         "visual:status" => Ok(get(ctx, STATUS)),
         "visual:video-text" => video(ctx, a),
+        "visual:similar" if c["ordered"] == true => ctx
+            .visual_ranks
+            .try_lock()
+            .map_err(|_| "检索忙")?
+            .ranked(a, b, c),
         "visual:similar" if c["rank"] == true => rank_samples(a, b, c["series"] == true),
         "visual:similar" if c["describe"] == true => {
             let raw = s(&a["previewPNG"]);
@@ -881,7 +1027,16 @@ mod tests {
             .status()
             .unwrap();
         assert!(ok.success());
-        let v = video_frames(&ctx, &path, Some(6.), false).unwrap();
+        let first = video_frames(&ctx, &path, Some(6.), false, Some("clip:revA")).unwrap();
+        assert_eq!(first["cursor"], 2);
+        assert!(scene_progress(&ctx, "clip:revB").is_none());
+        assert!(scene_progress(&ctx, "detailed:clip:revA").is_none());
+        drop(ctx);
+        let ctx = Context::open(&root.join("app"), &root.join("profile"), false, None).unwrap();
+        let v = video_frames(&ctx, &path, Some(6.), false, Some("clip:revA")).unwrap();
+        assert_eq!(v["resumed"], 2);
+        let one_shot = video_frames(&ctx, &path, Some(6.), false, None).unwrap();
+        assert_eq!(v["frames"], one_shot["frames"]);
         let frames = list(&v["frames"]);
         assert_eq!(frames.len(), 3);
         assert_eq!(frames[1]["seconds"], 3.);

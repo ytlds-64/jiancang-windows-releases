@@ -6,6 +6,7 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   const strip = byId('workspace-tabs');
   const newButton = byId('desktop-new-tab');
   const previewButton = byId('desktop-open-preview');
+  const presentButton = byId('desktop-present');
   const tabs = [{ title:'全部素材' }];
   let active = tabs[0];
   const current = () => assetById.get(viewer?.assetId || selectedId);
@@ -117,17 +118,18 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   for (const type of ['click','auxclick']) librarySidebar.addEventListener(type,openCollection,true);
   newButton.onclick = () => { appMenu.hidePopover(); newTab(); };
   previewButton.onclick = () => { appMenu.hidePopover(); openPreview(current()); };
+  presentButton.onclick = () => { appMenu.hidePopover(); openPreview(current(),true); };
   appMenu.addEventListener('beforetoggle', () => {
     newButton.disabled = !browseCatalog;
-    previewButton.disabled = !current() || !canPreview(current());
+    presentButton.disabled = previewButton.disabled = !current() || !canPreview(current());
   });
 
   // Main window retains access to the library. The second window only sees
   // the currently selected file and asks this window for relative moves.
   let linked = false, lastId, pending = Promise.resolve();
   const invoke = window.__TAURI__?.core?.invoke;
-  if (!invoke) previewButton.hidden = true;
-  function showItem(asset, explicit) {
+  if (!invoke) presentButton.hidden = previewButton.hidden = true;
+  function showItem(asset, explicit, present = false) {
     if (!invoke || !asset || !canPreview(asset)) {
       if (explicit) showToast('请先选择一份可预览的素材。');
       return;
@@ -135,7 +137,9 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     if (!explicit && (!linked || lastId === asset.id)) return;
     lastId = asset.id;
     linked = true;
+    const index = previewIndices.get(asset.id);
     const data = { asset:asset.sourceAssetId, library:asset.sourceLibraryId, name:asset.name,
+      present, position:index == null ? 0 : index+1, total:previewableAssets.length,
       bytes:asset.byteCount, kind:!asset.available ? 'thumbnail' : asset.extension === 'livp' ? 'image' : asset.kind };
     pending = pending.then(async () => {
       if (!explicit && (!linked || lastId !== asset.id)) return;
@@ -143,9 +147,9 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
       if (!result?.open) linked = false;
     }).catch(error => { linked = false; if (explicit) showToast(String(error)); });
   }
-  function openPreview(asset) {
+  function openPreview(asset, present = false) {
     stopHover();
-    showItem(asset,true);
+    showItem(asset,true,present);
   }
   function follow(asset) { if (linked) showItem(asset,false); }
   window.addEventListener('preview-closed', () => { linked = false; lastId = null; });
@@ -404,6 +408,7 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     next:['下一个标签页','Ctrl+Tab',() => switchTo(tabs[(tabs.indexOf(active)+1)%tabs.length])],
     previous:['上一个标签页','Ctrl+Shift+Tab',() => switchTo(tabs[(tabs.indexOf(active)+tabs.length-1)%tabs.length])],
     preview:['独立预览','Ctrl+Enter',() => openPreview(current())],
+    presentation:['副屏审片','Ctrl+Shift+Enter',() => openPreview(current(),true)],
     prepare:['准备拖出副本','Ctrl+Shift+D',() => {
       const asset = current();
       if (asset?.available && !asset.trashed) void prepareAssetDrag(asset);
@@ -537,6 +542,7 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     for (const [id,button] of keys) button.textContent = shortcuts[id];
     newButton.querySelector('kbd').textContent = shortcuts.newTab;
     previewButton.querySelector('kbd').textContent = shortcuts.preview;
+    presentButton.querySelector('kbd').textContent = shortcuts.presentation;
   }
   for (const [id,[text]] of Object.entries(commands)) {
     const button = makeButton('',null,'outline-button',() => { status.textContent = '请按下「' + text + '」的新快捷键。'; });

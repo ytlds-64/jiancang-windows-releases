@@ -454,6 +454,7 @@ fn csv_row(data: &[String]) -> String {
         .join(",")
         + "\r\n"
 }
+static EXPORT_LOCK: Mutex<()> = Mutex::new(());
 fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
     let plain = op == "assets:export-batch";
     let plan = op == "structured-export:plan";
@@ -512,6 +513,13 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
             new_dir(&dest, "见藏导出")?
         })
     };
+    let mut checkpoint = if op == "structured-export:start" && !convert_images {
+        Some(delivery::Checkpoint::begin(ctx, refs, options)?)
+    } else {
+        None
+    };
+    let mut paused = false;
+    let mut required_bytes=0u64;
     let mut names: HashMap<String, HashSet<String>> = HashMap::new();
     let mut folders: BTreeMap<String, String> = BTreeMap::new();
     let mut failures = vec![];
@@ -523,6 +531,11 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
     let mut examples = vec![];
     let mut manifest="\u{feff}素材名称,素材库,所属集合,格式,大小（字节）,尺寸,创建时间,导入时间,标签,评分,收藏,备注,来源网址,相对文件路径,导出结果,灵感板顺序,灵感板备注\r\n".to_string();
     for (i, item) in refs.iter().enumerate() {
+        if checkpoint.is_some() && (ctx.stopped() || get(ctx, "export-pause") == true) {
+            paused = true;
+            failed_refs.extend(&refs[i..]);
+            break;
+        }
         if ctx.stopped() || (!plan && convert_images && get(ctx, "conversion-cancel") == true) {
             break;
         }
@@ -645,6 +658,7 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
                 renamed += 1;
             }
             available += 1;
+            required_bytes=required_bytes.saturating_add(u(&asset["byteCount"]));
             let proposed = if folder.is_empty() {
                 leaf
             } else {
@@ -673,6 +687,11 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
         })();
         if plan {
             continue;
+        }
+        if result.is_ok() {
+            if let Some(job) = checkpoint.as_mut() {
+                job.recorded(i)?;
+            }
         }
         if let Err(e) = &result {
             failures.push(json!({"name":name,"message":e}));
@@ -727,7 +746,7 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
     let total = seen.len();
     if plan {
         return Ok(
-            json!({"filenames":filenames,"renamed":renamed,"total":total,"available":available,"unavailable":total-available,"folderCount":folders_used.len(),"examples":examples}),
+            json!({"requiredBytes":required_bytes,"filenames":filenames,"renamed":renamed,"total":total,"available":available,"unavailable":total-available,"folderCount":folders_used.len(),"examples":examples}),
         );
     }
     let mut result = json!({"ok":written>0,"written":written,"failed":failures,"failedReferences":failed_refs,"total":refs.len(),"directory":directory,"manifest":null,"cancelled":convert_images&&get(ctx,"conversion-cancel")==true});
@@ -739,6 +758,13 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
             Ok(()) => result["manifest"] = json!("素材清单.csv"),
             Err(e) => result["manifestError"] = json!(e),
         }
+    }
+    if let Some(job) = checkpoint {
+        result["paused"] = json!(paused);
+        if !failed_refs.is_empty() {
+            result["resume"] = json!(job.id);
+        }
+        job.end(ctx, failed_refs.is_empty())?;
     }
     Ok(result)
 }
@@ -812,6 +838,21 @@ pub(super) fn handle(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
             }
             Ok(text)
         }
+        "structured-export:pause" => {
+            put(ctx, "export-pause", json!(true));
+            Ok(json!({"ok":true}))
+        }
+        "structured-export:pending" => delivery::pending(ctx),
+        "structured-export:recover" => delivery::read(ctx, id),
+        "structured-export:discard" | "structured-export:enqueue" => {
+            let _guard = EXPORT_LOCK.try_lock().map_err(|_| "请等待当前导出完成。")?;
+            if op == "structured-export:discard" {
+                return delivery::remove(ctx, id);
+            }
+            let refs = a(args, 0).as_array().ok_or(UNAVAILABLE)?;
+            let job = delivery::Checkpoint::begin(ctx, refs, a(args, 1))?;
+            Ok(json!({"ok":true,"id":job.id}))
+        }
         "structured-export:choose" => choose(ctx, a(args, 0)),
         "structured-export:status" => Ok(get(ctx, "structured-progress")),
         "image-conversion:status" => Ok(get(ctx, "conversion-progress")),
@@ -821,8 +862,10 @@ pub(super) fn handle(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
         }
         "structured-export:plan" => batch(ctx, op, args),
         "assets:export-batch" | "image-conversion:start" | "structured-export:start" => {
-            static LOCK: Mutex<()> = Mutex::new(());
-            let _guard = LOCK.try_lock().map_err(|_| "已有导出任务正在进行。")?;
+            let _guard = EXPORT_LOCK
+                .try_lock()
+                .map_err(|_| "已有导出任务正在进行。")?;
+            put(ctx, "export-pause", Value::Null);
             let result = batch(ctx, op, args);
             for key in [
                 "conversion-cancel",
@@ -895,6 +938,29 @@ fn export_metadata_drag_and_tool_conversions() {
     let id = &item["id"];
     let refs = json!([{"registrationId":r,"id":id}]);
     let opts = json!({"includeMetadata":true,"layout":"collections"});
+    let mut pending = refs.clone();
+    pending
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"registrationId":r,"id":"second"}));
+    let mut job = delivery::Checkpoint::begin(&ctx, pending.as_array().unwrap(), &opts).unwrap();
+    let task_id = job.id.clone();
+    job.recorded(0).unwrap();
+    job.end(&ctx, false).unwrap();
+    let remaining = delivery::read(&ctx, &task_id).unwrap();
+    assert_eq!(
+        remaining["refs"],
+        json!([{"registrationId":r,"id":"second"}])
+    );
+    assert!(delivery::Checkpoint::begin(
+        &ctx,
+        refs.as_array().unwrap(),
+        &json!({"resume":task_id})
+    )
+    .is_err());
+    assert!(delivery::read(&ctx, "../../bad").is_err());
+    delivery::remove(&ctx, &task_id).unwrap();
+    assert_eq!(delivery::pending(&ctx).unwrap()["jobs"], json!([]));
     let plan = handle(
         &ctx,
         "structured-export:plan",

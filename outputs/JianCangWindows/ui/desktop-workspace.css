@@ -55,3 +55,15 @@ body.desktop-preview {
 .workspace-records { overflow:auto; }
 .workspace-records summary { padding-block:10px; cursor:pointer; overflow-wrap:anywhere; }
 .workspace-records button { margin:4px; max-width:95%; white-space:normal; overflow-wrap:anywhere; }
+
+/* Presentation mode fills the independent monitor without shifting the main gallery. */
+.desktop-preview nav button { display:grid; place-items:center; min-width:32px; height:32px; padding:4px 7px; background:transparent; border:0; }
+.desktop-preview nav svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
+.desktop-preview #ordinal { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.desktop-preview.clean-review { grid-template-rows: minmax(0,1fr); background:#000; }
+.desktop-preview.clean-review nav { display:none; }
+.desktop-preview.clean-review:not(.active-pointer) #stage > img { cursor:none; }
+@media(prefers-reduced-motion:no-preference) {
+  .desktop-preview #stage > img { animation:review-arrive .15s ease-out; }
+  @keyframes review-arrive { from { opacity:.85; } to { opacity:1; } }
+}

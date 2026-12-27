@@ -6,7 +6,19 @@ const path = require('node:path');
 
 function gallery(entries) {
   const src = fs.readFileSync(path.join(__dirname, '../ui/renderer.js'), 'utf8');
-  const scope = { browseCatalog: { assets: entries }, assetFilters: { kind: 'all', matches: () => true },
+  // Mirror rebuildNavigation() on catalog replacement. The renderer resolves
+  // sorted IDs against this map to avoid reusing stale asset snapshots.
+  const assetById = new Map();
+  const browseCatalog = {
+    get assets() { return entries; },
+    set assets(rows) {
+      entries = rows;
+      assetById.clear();
+      for (const row of rows) assetById.set(row.id, row);
+    }
+  };
+  browseCatalog.assets = entries;
+  const scope = { browseCatalog, assetById, assetFilters: { kind: 'all', matches: () => true },
     assetSearch: { matcher: () => null, pdfTerms: () => null }, smart: { matcher: () => null },
     section: 'all', collectionId: null, directories: {}, insideView: () => true, visual: { matches: () => true },
     pdfTextIndex: { update() {} }, sortSelect: { value: 'name' }, recentlyViewed: new Map(), reverseSort: false,
@@ -38,4 +50,18 @@ test('ordering reuses only immutable catalog order, respects transient filters a
   scope.recentlyViewed.set(0,99);
   assert.deepEqual(ids(), [0,2,1,3]);
   assert.deepEqual(data.map(x => x.id),[0,1,2,3]);
+});
+
+test('metadata edits retain sorted order but ranked views use only current catalog rows', () => {
+  const rows = ['c', 'b', 'a'].map((name, id) => ({ id, name }));
+  const scope = gallery(rows);
+  assert.deepEqual(scope.query().map(row => row.id), [2, 1, 0]);
+  const edited = { ...rows[1], notes: 'updated' };
+  scope.browseCatalog.assets = [rows[0], edited, rows[2]];
+  assert.equal(scope.query()[1], edited);
+  scope.visual.comparison = { ranks: new Map([[1,0],[9,1],[2,2]]) };
+  assert.deepEqual(scope.query(), [edited, rows[2]]);
+  scope.browseCatalog.assets = [rows[0], rows[2]];
+  assert.deepEqual(scope.query(), [rows[2]]);
+  assert.deepEqual(scope.query({ withoutSearch:true }), [rows[2], rows[0]]);
 });

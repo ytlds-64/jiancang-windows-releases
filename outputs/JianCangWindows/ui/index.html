@@ -55,6 +55,7 @@
     <link rel="stylesheet" href="./sync-health.css">
     <script src="./smart-collections.js" defer></script>
     <script src="./smart-curation.js" defer></script>
+    <script src="./visual-ranking.js" defer></script>
     <script src="./visual-tools.js" defer></script>
     <script src="./duplicate-review.js" defer></script>
     <script src="./tag-memory.js" defer></script>
@@ -91,6 +92,8 @@
     <script src="./handoff.js" defer></script>
     <link rel="stylesheet" href="./desktop-workspace.css">
     <link rel="stylesheet" href="./asset-drag.css">
+    <link rel="stylesheet" href="./interaction-motion.css">
+    <script src="./interaction-motion.js" defer></script>
     <script src="./desktop-workspace.js" defer></script>
     <script src="./renderer.js" defer></script>
   </head>
@@ -651,6 +654,7 @@
       <div class="app-menu-group" role="group" aria-label="显示">
         <button type="button" id="desktop-new-tab" class="app-menu-command"><span data-icon="plus"></span><span>新建标签页</span><kbd></kbd></button>
         <button type="button" id="desktop-open-preview" class="app-menu-command"><span data-icon="display"></span><span>独立预览</span><kbd></kbd></button>
+        <button type="button" id="desktop-present" title="在副屏纯净全屏显示当前素材，跟随主窗口选片" class="app-menu-command"><span data-icon="display"></span><span>副屏审片</span><kbd></kbd></button>
         <button type="button" id="browse-handoff" class="app-menu-command" aria-haspopup="dialog"><span data-icon="history" aria-hidden="true"></span><span>跨端接续</span></button>
         <button type="button" class="app-menu-command" data-app-command="picking-shortlists-button"><span data-icon="multiselect"></span><span>选片清单</span></button>
         <button type="button" class="app-menu-command" data-app-command="curation-button" aria-haspopup="dialog" aria-controls="curation-dialog"><span data-icon="sparkle" aria-hidden="true"></span><span>智能整理</span></button>

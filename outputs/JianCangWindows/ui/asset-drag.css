@@ -14,10 +14,10 @@
 }
 .asset-drag-float:not(.is-waiting) { left: -150px; }
 @media (prefers-reduced-motion: no-preference) {
-  .asset-card.asset-card .asset-frame, .preview-stage {
+  .asset-card[draggable=true] .asset-frame, .preview-stage {
     transition: scale .15s cubic-bezier(.18,.7,.2,1), opacity .14s ease, translate .16s cubic-bezier(.18,.7,.2,1);
   }
-  .asset-card.asset-card.asset-drag-source .asset-frame,
+  .asset-card[draggable=true].asset-drag-source .asset-frame,
   .preview-stage.asset-drag-source {
     translate: 0 -2px;
     scale: .975;

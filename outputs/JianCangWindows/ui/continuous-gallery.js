@@ -25,10 +25,10 @@
       item.sourceAssetId === source.sourceAssetId && item.kind === source.kind;
   }
 
-  function layoutCatalog(assets, width, preferences, knownRatios) {
+  function layoutCatalog(assets, width, preferences, knownRatios, resume) {
     const gap = bound(preferences.gap ?? 7, 2, 20);
-    const tiles = new Map();
-    const lanes = [];
+    const tiles = resume?.layout.tiles ?? new Map();
+    const lanes = resume?.layout.lanes ?? [];
     const rows = [];
     const labelHeight = preferences.captions ? (preferences.compact ? 24 : captionHeight) : 0;
     let height = 0;
@@ -97,8 +97,26 @@
       const columns = Math.max(1, Math.floor((width + gap) / (preferences.tileSize + gap)));
       const tileWidth = (width - gap * (columns - 1)) / columns;
       const nextTops = Array(columns).fill(0);
-      for (let i = 0; i < columns; i += 1) lanes.push([]);
-      for (let index = 0; index < assets.length; index += 1) {
+      // A late ratio only affects the suffix starting at that tile. Preserve
+      // the earlier lane positions and tile identities, even on a deep scroll.
+      const start = resume?.from ?? 0;
+      for (let i = 0; i < columns; i++) {
+        if (!resume) { lanes.push([]); continue; }
+        const lane = lanes[i];
+        let lo = 0, hi = lane.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (lane[mid].index < start) lo = mid + 1;
+          else hi = mid;
+        }
+        lane.length = lo;
+        if (lo) {
+          const last = lane[lo - 1];
+          nextTops[i] = last.bottom + gap;
+          height = Math.max(height, last.bottom);
+        }
+      }
+      for (let index = start; index < assets.length; index += 1) {
         const asset = assets[index];
         let minimum = nextTops[0];
         for (let i = 1; i < columns; i++) if (nextTops[i] < minimum) minimum = nextTops[i];
@@ -135,14 +153,19 @@
     // Keep just one prior geometry for a tab or panel round trip. Exact
     // identity checks prevent stale labels, ordering and source revisions.
     let currentGeometry, previousGeometry, currentKey;
+    let firstRatioChange = Infinity;
     function resolveLayout() {
       const key = [width, options.layout, options.tileSize, options.gap, options.captions, options.compact].join('/');
       currentKey = key;
       const cached = previousGeometry;
-      previousGeometry = currentGeometry;
+      const resume = firstRatioChange < assets.length && currentGeometry?.items === assets &&
+        currentGeometry.key === key && options.layout === 'masonry'
+        ? { layout:currentGeometry.layout, from:firstRatioChange } : null;
+      previousGeometry = Number.isFinite(firstRatioChange) ? null : currentGeometry;
+      firstRatioChange = Infinity;
       const match = cached && key === cached.key && assets.length === cached.items.length &&
-        assets.every((item, index) => item === cached.items[index]);
-      const next = match ? cached.layout : layoutCatalog(assets, width, options, ratios);
+        (assets === cached.items || assets.every((item, index) => item === cached.items[index]));
+      const next = match ? cached.layout : layoutCatalog(assets, width, options, ratios, resume);
       currentGeometry = assets.length >= 512 && assets.length <= 100_000
         ? { key, items: assets, layout: next } : null;
       return next;
@@ -160,6 +183,12 @@
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     // The renderer preserves its own viewport anchor during size changes.
     scroller.style.overflowAnchor = 'none';
+    reducedMotion.addEventListener?.('change', () => {
+      if (!reducedMotion.matches) return;
+      for (const card of cards.values()) card.motion?.cancel();
+      for (const element of departing.keys()) removeCard(element);
+      departing.clear();
+    });
     scroller.style.setProperty('--asset-list-row-height', `${listRowHeight}px`);
 
     function viewport() {
@@ -197,7 +226,7 @@
       return { opacity: 0, transform: `translate(${dx}px, ${dy}px) scale(${scale})` };
     }
 
-    function exit(element, id, folded) {
+    function exit(element, id, folded, opacity = 1) {
       setCardVisible?.(element, false);
       element.inert = true;
       element.tabIndex = -1;
@@ -208,7 +237,7 @@
       element.style.pointerEvents = 'none';
       departing.set(element, id);
       const animation = element.animate([
-        { opacity: 1, transform: 'none' },
+        { opacity, transform: 'none' },
         folded || { opacity: 0, transform: 'scale(.94)' },
       ], { duration: folded ? motionDuration : 145, easing: folded ? 'cubic-bezier(.22,.78,.26,1)' : 'ease-in', fill: 'forwards' });
       const cleanup = () => {
@@ -241,11 +270,14 @@
       const keep = new Set(required.map(tile => tile.asset.id));
       const origin = previousBoxes && stackCovers?.size ? gallery.getBoundingClientRect() : null;
 
-      // Reverse an unfinished fold from the member's current position, without a duplicate.
-      if (origin) {
+      // Sample the in-flight card before removing it. Undo also works when
+      // switching back to a previous collection before its fade has finished.
+      if (previousBoxes && departing.size) {
         for (const [element, id] of departing) {
-          if (!keep.has(id) || !stackCovers.has(id)) continue;
-          previousBoxes.set(id, element.getBoundingClientRect());
+          if (!keep.has(id)) continue;
+          const rect = element.getBoundingClientRect();
+          previousBoxes.set(id, { left:rect.left, top:rect.top, width:rect.width,
+            height:rect.height, opacity:Number(getComputedStyle(element).opacity) });
           departing.delete(element);
           removeCard(element);
         }
@@ -265,7 +297,7 @@
             folded = stackFrame(box, { left: origin.left + cover.x, top: origin.top + cover.y,
               width: cover.width, height: cover.bottom - cover.y });
           }
-          exit(card.element, id, folded);
+          exit(card.element, id, folded, previousBoxes.get(id).opacity);
         } else removeCard(card.element);
       }
 
@@ -313,16 +345,24 @@
       const finalBoxes = visible.map(tile => ({
         id: tile.asset.id, box: cards.get(tile.asset.id).element.getBoundingClientRect(),
       }));
-      for (const { id, box } of finalBoxes) {
+      for (const [i, { id, box }] of finalBoxes.entries()) {
+        if (!box.width || !box.height) continue;
         const card = cards.get(id);
         const previous = previousBoxes.get(id);
         if (!previous || switchingMode) {
           if (replacing || switchingMode) {
             card.motion?.cancel();
             const cover = origin && previousBoxes.get(stackCovers.get(id));
-            card.motion = card.element.animate([cover ? stackFrame(box, cover) : { opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: 'none' }], {
-              duration: cover ? motionDuration : 155, easing: cover ? 'cubic-bezier(.22,.78,.26,1)' : 'ease-out',
-            });
+            const shift = switchingMode && previous
+              ? bound(previous.top - box.top, -22, 22) : 8;
+            // Keep the whole viewport moving as a group, with a short ripple
+            // only when entering a new result set, never while scrolling.
+            const enter = { opacity:previous ? .62 : .18,
+              transform:'translateY(' + shift + 'px) scale(.978)' };
+            const timing = cover ? {duration:motionDuration,easing:'cubic-bezier(.22,.78,.26,1)'}
+              : panelTiming || {duration:175,delay:Math.min(i,8)*5,easing:'cubic-bezier(.18,.66,.24,1)'};
+            card.motion = card.element.animate([cover ? stackFrame(box, cover) : enter,
+              { opacity:1, transform:'none' }], { ...timing, fill:'backwards' });
           }
           continue;
         }
@@ -330,19 +370,19 @@
         // allowing rapid slider input to continue smoothly from that frame.
         const dx = previous.left - box.left;
         const dy = previous.top - box.top;
-        if (Math.abs(dx) < 0.65 && Math.abs(dy) < 0.65 &&
+        if ((previous.opacity ?? 1) === 1 && Math.abs(dx) < 0.65 && Math.abs(dy) < 0.65 &&
             Math.abs(previous.width - box.width) < 0.65 && Math.abs(previous.height - box.height) < 0.65) continue;
         card.motion = card.element.animate([
           {
-            transformOrigin: 'top left',
+            transformOrigin: 'top left', opacity: previous.opacity ?? 1,
             transform: `translate(${dx}px, ${dy}px) scale(${previous.width / box.width}, ${previous.height / box.height})`,
           },
-          { transformOrigin: 'top left', transform: 'none' },
+          { transformOrigin: 'top left', opacity:1, transform: 'none' },
         ], panelTiming || { duration: motionDuration, easing: 'cubic-bezier(.22,.78,.26,1)' });
       }
     }
 
-    function recalculate({ animate = false, replacing = false, preserveViewport = false, resizePanels, stackCovers, panelTiming } = {}) {
+    function recalculate({ animate = false, replacing = false, preserveViewport = false, resizePanels, stackCovers, panelTiming, stackAnchor } = {}) {
       const previous = viewport();
       const useMotion = animate && !reducedMotion.matches && scroller.clientHeight > 0 &&
         getComputedStyle(scroller).visibility === 'visible';
@@ -351,7 +391,11 @@
         for (const [id, card] of cards) {
           if (card.tile.bottom >= previous.top && card.tile.y <= previous.bottom) {
             const box = card.element.getBoundingClientRect();
-            if (box.width > 0 && box.height > 0) boxes.set(id, box);
+            if (box.width > 0 && box.height > 0) {
+              const opacity = card.motion?.playState === 'running' ?
+                Number(getComputedStyle(card.element).opacity) : 1;
+              boxes.set(id, {left:box.left, top:box.top, width:box.width, height:box.height, opacity});
+            }
           }
         }
       }
@@ -367,7 +411,8 @@
       const anchors = canAnchor ? inRange(layout.lanes, previous.top, preserveViewport ? previous.bottom : previous.top + 4)
         .filter(tile => tile.bottom > previous.top) : [];
       if (preserveViewport) {
-        anchors.sort((a, b) => Number(b.asset.id === options.selectedId) - Number(a.asset.id === options.selectedId) || Math.max(a.y, previous.top) - Math.max(b.y, previous.top) || a.x - b.x);
+        const preferred = stackAnchor ?? options.selectedId;
+        anchors.sort((a, b) => Number(b.asset.id === preferred) - Number(a.asset.id === preferred) || Math.max(a.y, previous.top) - Math.max(b.y, previous.top) || a.x - b.x);
       }
       for (const card of cards.values()) card.motion?.cancel();
       if (!useMotion) {
@@ -387,7 +432,7 @@
       gallery.classList.toggle('hide-captions', !options.captions);
       gallery.style.height = `${layout.height}px`;
       for (const anchor of anchors) {
-        const target = layout.tiles.get(anchor.asset.id);
+        const target = layout.tiles.get(anchor.asset.id) || layout.tiles.get(stackCovers?.get(anchor.asset.id));
         if (!target) continue;
         const offset = previous.top - anchor.y;
         const lastPixel = target.bottom - target.y - 1;
@@ -526,7 +571,7 @@
     return {
       refreshVisibility,
       render(nextAssets, nextOptions = {}) {
-        const { animate = false, preserveViewport = false, stackCovers, ...rest } = nextOptions;
+        const { animate = false, preserveViewport = false, stackCovers, stackAnchor, ...rest } = nextOptions;
         const sameItems = assets === nextAssets;
         const sameLayout = !dirtyLayout && currentKey === [width, rest.layout ?? options.layout, rest.tileSize ?? options.tileSize, rest.gap ?? options.gap, rest.captions ?? options.captions, rest.compact ?? options.compact].join("/") && width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&
           (rest.layout ?? options.layout) === options.layout && (rest.tileSize ?? options.tileSize) === options.tileSize &&
@@ -547,7 +592,7 @@
           updateViewport();
           return;
         }
-        recalculate({ animate, replacing: true, preserveViewport, stackCovers });
+        recalculate({ animate, replacing: true, preserveViewport, stackCovers, stackAnchor });
       },
       setSelection(id) {
         if (options.selectedId === id) return;
@@ -685,13 +730,18 @@
             (source && !sameMedia(item, source))) return;
         const prior = ratios.get(id);
         if (prior?.ratio === ratio && sameMedia(item, prior)) return;
-        if (!prior && ratios.size >= 4096) ratios.delete(ratios.keys().next().value);
+        if (!prior && ratios.size >= 4096) {
+          const oldest = ratios.keys().next().value;
+          firstRatioChange = Math.min(firstRatioChange, layout.tiles.get(oldest)?.index ?? Infinity);
+          ratios.delete(oldest);
+        }
         const {mediaRevision, byteCount, sourceAssetId, kind} = item;
         ratios.set(id, {ratio, mediaRevision, byteCount, sourceAssetId, kind});
-        previousGeometry = currentGeometry = null;
+        previousGeometry = null;
+        firstRatioChange = Math.min(firstRatioChange, layout.tiles.get(id).index);
         // Keep card positions stable while scrolling and settle dimensions
         // together once the user pauses. Explicit layout switches still run immediately.
-        if (!layout.isList) scheduleMediaLayout();
+        if (!layout.isList && options.layout !== 'grid') scheduleMediaLayout();
       },
       resizePanels(apply, animate = true, panelTiming) {
         if (frame) cancelAnimationFrame(frame);

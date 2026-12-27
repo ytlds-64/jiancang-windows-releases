@@ -126,8 +126,29 @@
     return score + (Number.isFinite(similarity) ? 4 * Math.max(0, Math.min(1, similarity)) : 0);
   }
 
+  // Detailed work stays on this device. A cancelled generation must never
+  // start another chunk or write its results into a later search.
+  async function readSceneBatches(bridge, request, run, isCurrent, onProgress) {
+    let previous = 0, resumed = 0;
+    while (isCurrent()) {
+      if (run.paused) await new Promise(resolve => { run.resume = resolve; });
+      if (!isCurrent()) return null;
+      const data = checked(await bridge.videoText(request));
+      if (!isCurrent()) return null;
+      if (previous === 0 && !data?.cached) resumed = data?.resumed || 0;
+      if (!data?.pending) return { ...data, resumed };
+      if (!Number.isInteger(data.cursor) || !Number.isInteger(data.total) ||
+          data.cursor <= previous || data.cursor >= data.total || data.total > 24) {
+        throw new Error('镜头进度异常，请重新扫描。');
+      }
+      previous = data.cursor;
+      onProgress({ cursor:data.cursor, total:data.total, resumed });
+    }
+    return null;
+  }
+
   if (typeof window === 'undefined') {
-    if (typeof module !== 'undefined') module.exports = { searchBatches, combinedMatcher, explain, sceneKey, validScene, timecode, sceneMatches, relevance };
+    if (typeof module !== 'undefined') module.exports = { readSceneBatches, searchBatches, combinedMatcher, explain, sceneKey, validScene, timecode, sceneMatches, relevance };
     return;
   }
 
@@ -297,6 +318,16 @@
     let profile = null;
     let loading = false;
     let localRun = null;
+    let resumeHint = false;
+    function rememberProgress(unfinished) {
+      resumeHint = unfinished;
+      try {
+        // Store only an availability hint, never search text or media contents.
+        const key = storageKey + '.videoProgress';
+        if (unfinished) localStorage.setItem(key, dense.checked ? 'dense' : 'normal');
+        else localStorage.removeItem(key);
+      } catch { /* Rust can still resume without the UI hint. */ }
+    }
     let remoteRun = null;
     let starting = false;
     let stopping = false;
@@ -495,22 +526,25 @@
         presets.some(p => JSON.stringify(p) === JSON.stringify(criteria));
       remove.disabled = busy || saved.value === '';
       local.disabled = busy || invalid || !photos.length || (!isVideo && !criteria.query && !details.length && !visual.comparison);
-      local.textContent = localRun ? '本机匹配中…' : isVideo ? '查找镜头' : '本机匹配';
+      local.textContent = localRun ? '本机匹配中…' : isVideo ? (resumeHint ? '继续扫描镜头' : '查找镜头') : '本机匹配';
       apply.hidden = running || isVideo;
       apply.disabled = busy || loading;
       apply.textContent = !loading && !profile?.configured ? '设置 AI 找图' :
         job?.phase === 'failed' || job?.phase === 'cancelled' || job?.skipped ? '重新 AI 找图' : 'AI 找图';
-      if (isVideo) disclosure.textContent = '本机抽取视频和实况镜头。点时间码预览，☆ 收藏，剪刀选段。';
+      if (isVideo) disclosure.textContent = window.jiancangTauriPlatform
+        ? '镜头分析保存在本机。暂停或关闭后，可按同一取样方式继续。点时间码预览。'
+        : '本机抽取视频和实况镜头。点时间码预览，☆ 收藏，剪刀选段。';
       else if (loading) disclosure.textContent = '正在读取 AI 服务设置…';
       else if (!photos.length) disclosure.textContent = '此范围没有可搜索的图片。';
       else if (!profile?.configured) disclosure.textContent = '本机匹配无需联网。AI 找图需要先设置支持图片输入的服务。';
       else disclosure.textContent = '本机匹配不上传图片。AI 找图需确认后发送，' +
         (photos.length > maximumImages ? '每批最多 ' + maximumImages + ' 张，可随时停止。' : '可复用已分析的摘要。');
-      progress.hidden = !running;
+      progress.hidden = !running && !(isVideo && localRun && job?.video);
       progress.max = job?.total || 1;
       if (job?.groups) progress.max *= 2;
       progress.value = job?.groups ? job.processed + job.ranked + job.skipped :
         job?.phase === 'ranking' ? Math.min(progress.max, job.ranked + job.skipped) : job?.processed || 0;
+      if (job?.video) progress.value = job.scanned + (job.shot ? job.shot.cursor/job.shot.total : 0);
       const count = job?.results.length || 0;
       const cache = job?.cached ? `，复用 ${job.cached} 张摘要` : '';
       const skipped = job?.skipped ? `，跳过 ${job.skipped} 张` : '';
@@ -529,6 +563,8 @@
       if (job?.video) feedback.textContent = [
         job.phase === 'cancelled' && '已停止',
         localRun?.paused && '已暂停',
+        job.shot && ('镜头 ' + job.shot.cursor + '/' + job.shot.total),
+        (job.resumed || job.shot?.resumed) && '已续扫',
         '视频 ' + job.scanned + '/' + job.total, '命中 ' + job.count + ' 项',
         job.cached && '复用 ' + job.cached + ' 项',
         job.partial && job.partial + ' 项分段取样',
@@ -569,6 +605,14 @@
       const key = 'jiancang.combinedSearch.v1.' + contextKey;
       const sameScope = key === storageKey;
       storageKey = key;
+      if (!localRun) {
+        resumeHint = false;
+        try {
+          const mode = localStorage.getItem(key + '.videoProgress');
+          resumeHint = mode === 'normal' || mode === 'dense';
+          if (resumeHint) dense.checked = mode === 'dense';
+        } catch { /* optional */ }
+      }
       try {
         const stored = JSON.parse(localStorage.getItem(key) || '[]');
         presets = Array.isArray(stored) ? stored.filter(p => p && typeof p.query === 'string' && typeof p.video === 'boolean').slice(0, 30) : [];
@@ -625,23 +669,32 @@
       const accept = frame => (!combined || combined(frame)) && (!explicit || explicit(frame));
       const hits = [];
       let scanned = 0, reused = 0, missed = 0, partial = 0, ocrMissing = 0;
+      let shot = null, resumed = false;
       const revision = 'video-' + Date.now();
       const snapshot = complete => {
         if (localRun !== run) return;
         const items = complete ? hits.sort((a, b) => b.relevance - a.relevance) : hits.slice(0, 60);
         setJob({ id: revision, local: true, video: true, phase: complete ? 'completed' : 'scanning',
           query: criteria.query || reasons.join(' · '), results: items, total: photos.length, scanned,
-          count: hits.length, cached: reused, missed, partial, ocrMissing });
+          count: hits.length, cached: reused, missed, partial, ocrMissing, shot, resumed });
       };
       snapshot(false);
       for (const asset of photos) {
-        if (run.paused && localRun === run) await new Promise(resolve => { run.resume = resolve; });
-        if (localRun !== run) return;
         const reference = refFor(asset);
+        const request = { ...reference };
+        if (dense.checked) request.detailed = true;
+        if (window.jiancangTauriPlatform) request.step = true;
         let data;
-        try { data = checked(await bridge.videoText(dense.checked ? { ...reference, detailed: true } : reference)); }
-        catch { missed++; }
+        try {
+          data = await readSceneBatches(bridge, request, run, () => localRun === run, progress => {
+            if (!resumeHint) rememberProgress(true);
+            shot = progress;
+            snapshot(false);
+          });
+        } catch { missed++; }
         if (localRun !== run) return;
+        if (data?.resumed) resumed = true;
+        shot = null;
         if (data?.cached) reused++;
         if (data?.partial) partial++;
         if (data?.frames?.some(frame => frame.ocrStatus !== 'done')) ocrMissing++;
@@ -658,6 +711,7 @@
         }
         if (++scanned < photos.length && (scanned <= 5 || scanned % 10 === 0)) snapshot(false);
       }
+      if (window.jiancangTauriPlatform && !missed) rememberProgress(false);
       snapshot(true);
     }
     const evidence = asset => visual?.record(asset);
@@ -752,6 +806,11 @@
       setJob(null);
     }
     range.addEventListener('change', changed);
+    dense.addEventListener('change', () => {
+      try { resumeHint = localStorage.getItem(storageKey + '.videoProgress') === (dense.checked ? 'dense' : 'normal'); }
+      catch { resumeHint = false; }
+      changed();
+    });
     query.addEventListener('input', changed);
     pause.onclick = () => {
       if (!localRun) return;

@@ -203,18 +203,20 @@ impl DragPreview {
         {
             return None;
         }
-        let pixels = value.get("rgba")?.as_array()?;
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let encoded = value.get("rgbaBase64")?.as_str()?;
         let expected = (width * height * 4) as usize;
-        if pixels.len() != expected {
+        if encoded.len() != expected.div_ceil(3) * 4 {
+            return None;
+        }
+        let mut bgra = STANDARD.decode(encoded).ok()?;
+        if bgra.len() != expected {
             return None;
         }
         let mut has_alpha = false;
-        let mut bgra = Vec::with_capacity(expected);
-        for pixel in pixels.chunks_exact(4) {
-            let byte = |channel: usize| u8::try_from(pixel[channel].as_u64()?).ok();
-            let alpha = byte(3)?;
-            has_alpha |= alpha > 0;
-            bgra.extend_from_slice(&[byte(2)?, byte(1)?, byte(0)?, alpha]);
+        for pixel in bgra.chunks_exact_mut(4) {
+            has_alpha |= pixel[3] > 0;
+            pixel.swap(0, 2);
         }
         has_alpha.then_some(Self {
             width,
@@ -222,6 +224,20 @@ impl DragPreview {
             bgra,
         })
     }
+}
+
+#[cfg(test)]
+#[test]
+fn drag_preview_is_bounded_and_converts_rgba_to_bgra() {
+    let read = |width: i32, rgba: &str| {
+        DragPreview::from_value(&json!({"width":width,"height":1,"rgbaBase64":rgba}))
+    };
+    assert_eq!(read(1, "AQID/w==").unwrap().bgra, vec![3, 2, 1, 255]);
+    assert!(read(241, "AQID/w==").is_none());
+    assert!(read(1, "AQIDAA==").is_none());
+    assert!(read(1, "AQID").is_none());
+    assert!(read(1, "AQIDBAUG").is_none());
+    assert!(read(1, "////////!").is_none());
 }
 
 #[cfg(windows)]

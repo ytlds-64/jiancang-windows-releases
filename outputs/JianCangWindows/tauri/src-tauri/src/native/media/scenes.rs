@@ -7,7 +7,7 @@ const PIXELS: usize = 40 * 24 * 3;
 const WINDOW: f64 = 120.0;
 const MAX_SHOTS: usize = 12;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Shot {
     pub start: f64,
     pub seconds: f64,

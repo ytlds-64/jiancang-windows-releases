@@ -50,3 +50,7 @@
   .structured-export-path-row { flex-wrap: wrap; }
   .structured-export-path { flex-basis: 100%; }
 }
+.delivery-list { max-height:min(33vh,260px);overflow:auto; }
+.delivery-tasks .background-task-row {display:flex;align-items:center;gap:8px;padding-block:5px}
+.delivery-name {min-width:0;flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.structured-export-footer {flex-wrap:wrap}

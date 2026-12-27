@@ -86,3 +86,8 @@
   .sync-conflicts-detail { padding: 10px; }
   .sync-conflict-comparison { grid-template-columns: minmax(0, 1fr); }
 }
+.sync-conflicts-layout.review-undo { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.sync-conflicts-layout.review-undo .sync-conflicts-list { display: none; }
+.review-undo .sync-undo-name { margin: 18px 0 0; overflow-wrap: anywhere; }
+.review-undo .sync-conflict-comparison { margin-top: 8px; }
+.review-undo .sync-conflict-column { min-width: 0; }

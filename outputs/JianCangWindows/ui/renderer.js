@@ -160,7 +160,7 @@ function changeStack(id, type) {
   }
   if (photoStacks.action(id, type)) {
     const toggle = type === 'stack-toggle';
-    renderGallery({ animate: toggle, animateStacks: toggle, preserveViewport: true });
+    renderGallery({ animate: toggle, animateStacks: toggle, preserveViewport: true, stackAnchor:id });
   }
 }
 let visibleImports = [];
@@ -361,6 +361,14 @@ async function applyCuration(rows) {
   return { count: result.count, batchId: result.journalID || result.undoRevision };
 }
 
+let pendingIndexFrame = 0;
+function scheduleIndexRefresh() {
+  if (pendingIndexFrame) return;
+  pendingIndexFrame = requestAnimationFrame(() => {
+    pendingIndexFrame = 0;
+    renderGallery({ animate:false, preserveViewport:true });
+  });
+}
 let similarityOrigin=null;
 let searchOrigin = null;
 function resetSearchGallery() {
@@ -374,6 +382,7 @@ function resetSearchGallery() {
   if (restore) selectedId = restore.selectedId;
   resetGallery();
   if (restore) continuous.restoreBookmark(restore.bookmark);
+  window.jcInteractions.results(scrollingGallery);
 }
 const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets, getTagManager: () => tags,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
@@ -396,7 +405,7 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
     }
     return result;
   },
-  onChange({ refresh = false, startSimilarity = false, endSimilarity = false } = {}) {
+  onChange({ refresh = false, partial = false, startSimilarity = false, endSimilarity = false } = {}) {
     if(startSimilarity && similarityOrigin==null) similarityOrigin=scrollingGallery.scrollTop;
     const restoreTop=endSimilarity ? similarityOrigin : null;
     if(!visual.comparison)similarityOrigin=null;
@@ -406,6 +415,7 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
       resetSearchGallery();
       if(restoreTop!=null && (visual.active || searchInput.value.trim())) scrollingGallery.scrollTop=restoreTop;
     }
+    else if (partial) scheduleIndexRefresh();
     else if (visual.active || searchInput.value.trim()) renderGallery({ animate: false, preserveViewport: true });
     else renderInspector();
   },
@@ -454,7 +464,7 @@ const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: 
 const pdfTextIndex = window.createJianCangPdfTextIndex({
   revisionFor: assetContentRevision,
   urlFor: asset => assetURL('pdf-original', asset),
-  onChange: () => renderGallery({ animate: false, preserveViewport: true }),
+  onChange: scheduleIndexRefresh,
 });
 const assetSearch = window.createJianCangAssetSearch({ input: searchInput, shell: byId('search-shell'),
   onChange: resetSearchGallery, visualRecord: visual.record, recognizedText: asset => visual.record(asset)?.text, pdfMatch: asset => pdfTextIndex.match(asset) });
@@ -1373,11 +1383,18 @@ function openVideoTrim(asset) {
 function showToast(text) {
   if (!text) return;
   const toast = byId('toast');
+  const start = toast.hidden || toast.textContent !== text;
   toast.textContent = text;
   toast.hidden = false;
-  motion(toast, [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1 }], 140);
+  if (start || toast.dataset.closing) window.jcInteractions.toast(toast);
+  delete toast.dataset.closing;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.hidden = true; }, 4800);
+  const timer = toastTimer = setTimeout(() => {
+    toast.dataset.closing='true';
+    const finish=()=>{ if(toastTimer===timer) {toast.hidden=true;delete toast.dataset.closing;} };
+    const exit=window.jcInteractions.toast(toast,true);
+    if(exit)exit.finished.then(finish,finish);else finish();
+  }, 4800);
 }
 
 function setBusy(active) {
@@ -1590,7 +1607,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
       browseCatalog = buildBrowseCatalog(entries);
       assetSearch.setAssets(browseCatalog.assets);
       assetFilters.updateAssets(browseCatalog.assets);
-      void visual.refresh(browseCatalog.assets);
+      void visual.refresh(browseCatalog.assets, { reuse: !scopeChanged && !!lastCatalogKey });
       rebuildNavigation();
       const previousCollection = collectionId;
       const bookmark = restoreWorkspace(entries, registered);
@@ -2129,7 +2146,7 @@ function setCollectionDropRow(row) {
 }
 
 function clearCollectionDrag() {
-  collectionDrag?.restore();
+  collectionDrag?.restore?.();
   collectionDrag = null;
   setCollectionDropRow(null);
 }
@@ -2185,7 +2202,7 @@ function bindCollectionDrop(row, item, registrationId) {
 
 // A single rounded surface for HTML collection drags and Explorer's native
 // bitmap. Keep the latter inside the 240px transport limit, including shadows.
-function dragSurface(image, assets, native = false) {
+function dragSurface(image, assets) {
   const canvas = node('canvas');
   const scale = clamp(window.devicePixelRatio || 1, 1, 2.4);
   canvas.width = canvas.height = Math.round(100 * scale);
@@ -2251,18 +2268,28 @@ function canDragInspectorPreview(asset) {
   return asset.kind === 'image' || asset.extension === 'livp';
 }
 
-function nativeDragThumbnail(element, asset) {
-  if (!window.jiancangTauriPlatform) return null;
-  const image = element.querySelector('.asset-picture img, .live-photo > img:not([hidden])') ??
+function dragSourceImage(element, asset) {
+  return element.querySelector('.asset-picture img, .live-photo > img:not([hidden])') ??
     displayedPhoto(element) ?? cardImage(asset.id);
-  const size = window.previewTransitions.imageSize(image);
-  if (!size || image.dataset.previewPhotoId && image.dataset.previewPhotoId !== asset.id) return null;
+}
+
+function nativeDragThumbnail(element, asset, canvas = null, image = dragSourceImage(element, asset)) {
+  if (!window.jiancangTauriPlatform || !window.previewTransitions.imageSize(image) ||
+      (image.dataset.previewPhotoId && image.dataset.previewPhotoId !== asset.id)) return null;
+  // Reuse the exact preview displayed during preparation. A bounded string
+  // avoids serializing and cloning up to 230,400 individual JSON numbers.
   try {
-    const canvas = dragSurface(image, [asset], true);
-    if (!canvas) return null;
-    const {width, height} = canvas;
-    const context = canvas.getContext('2d');
-    return { width, height, rgba: Array.from(context.getImageData(0, 0, width, height).data) };
+    canvas ??= dragSurface(image, [asset]);
+    const { width, height } = canvas;
+    const bytes = new Uint8Array(canvas.getContext('2d').getImageData(0, 0, width, height).data.buffer);
+    let rgbaBase64;
+    if (bytes.toBase64) rgbaBase64 = bytes.toBase64();
+    else {
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i+8192));
+      rgbaBase64 = btoa(binary);
+    }
+    return { width, height, rgbaBase64 };
   } catch { return null; }
 }
 
@@ -2309,16 +2336,16 @@ function dropInLibrary(target, asset, event) {
 
 function startPreparedAssetDrag(element, asset, pointerId, start) {
   waitingDrag?.cancel();
-  if (nativeDrag || pointerId === null) return;
+  if (nativeDrag) { showToast('请稍候，上一次拖动正在结束。'); return; }
+  if (pointerId === null) return;
   const gesture = new AbortController();
   const { signal } = gesture;
   const session = { id:asset.id, library:asset.sourceLibraryId, revision:asset.sourceRevision,
     restore:liftDragSources(element, [asset]), cancel:() => finish() };
   waitingDrag = session;
-  let prepared, target, timer, preparing;
-  const image = element.querySelector('.asset-picture img, .live-photo > img:not([hidden])') ??
-    displayedPhoto(element) ?? cardImage(asset.id);
-  const ghost = dragSurface(image, [asset], true);
+  let prepared, target, timer, preparing, hint;
+  const image = dragSourceImage(element, asset);
+  const ghost = dragSurface(image, [asset]);
   if (ghost) {
     ghost.className = 'asset-drag-float is-waiting';
     document.body.append(ghost);
@@ -2327,6 +2354,7 @@ function startPreparedAssetDrag(element, asset, pointerId, start) {
     if (signal.aborted) return;
     gesture.abort();
     clearTimeout(timer);
+    clearTimeout(hint);
     ghost?.remove();
     if (waitingDrag !== session) return;
     waitingDrag = null;
@@ -2343,7 +2371,7 @@ function startPreparedAssetDrag(element, asset, pointerId, start) {
       finish();
       return;
     }
-    const thumbnail = nativeDragThumbnail(element, asset);
+    const thumbnail = nativeDragThumbnail(element, asset, ghost, image);
     // Rust consumes tickets with take(). Keep the session ID (for an in-app
     // drop), never the spent ticket, even after a cancelled or failed transfer.
     if (preparedDragCopies.get(asset.id) === prepared) preparedDragCopies.delete(asset.id);
@@ -2356,7 +2384,9 @@ function startPreparedAssetDrag(element, asset, pointerId, start) {
     if (event.pointerId != null && event.pointerId !== pointerId) return;
     if (!(event.buttons & 1) && event.type === 'pointermove') { finish(); return; }
     const { clientX:x, clientY:y } = event;
-    if (ghost) ghost.style.transform = 'translate3d(' + (x-50) + 'px,' + (y-50) + 'px,0)';
+    // Translate before the lift scale so a card near the right edge never
+    // starts hundreds of pixels away from the pointer.
+    if (ghost) ghost.style.translate = (x-50) + 'px ' + (y-50) + 'px';
     target = dragTarget(document.elementFromPoint(x, y), asset);
     showDragTarget(target);
     if (!target) {
@@ -2369,6 +2399,9 @@ function startPreparedAssetDrag(element, asset, pointerId, start) {
     if (target || signal.aborted) return;
     // Only cross the file boundary once the user has actually started dragging.
     preparing = true;
+    hint = setTimeout(() => {
+      if (!target && !signal.aborted) showToast('正在准备副本，请保持按住鼠标。Esc 可取消拖动。');
+    }, 550);
     const result = await prepareAssetDrag(asset, { announceReady:false });
     if (signal.aborted) return;
     if (!result) { finish(); return; }
@@ -2385,7 +2418,14 @@ function startPreparedAssetDrag(element, asset, pointerId, start) {
     const dest = dragTarget(document.elementFromPoint(event.clientX, event.clientY), current);
     finish();
     if (dest) dropInLibrary(dest, current, event);
-    else if (current && dragPreparations.has(asset.id)) showToast('正在准备拖出副本，准备好后可再次拖动。');
+    else if (current && dragPreparations.has(asset.id)) {
+      showToast('正在准备拖出副本，准备好后可再次拖动。');
+      dragPreparations.get(asset.id).promise.then(copy => {
+        if (copy && preparedDragCopies.get(asset.id) === copy && !waitingDrag && !nativeDrag && dragSource(session)) {
+          showToast(dragReadyMessage(asset));
+        }
+      });
+    }
   });
   for (const name of ['pointercancel','lostpointercapture']) {
     listen(document, name, event => { if (event.pointerId === pointerId) finish(); });
@@ -2424,6 +2464,10 @@ function bindAssetDrag(element, asset, { toCollection = false, collectionGrip = 
       event.dataTransfer.setData(collectionDragType, current.sourceLibraryId);
       event.dataTransfer.effectAllowed = 'copy';
       setCompactDragImage(event, element, assets);
+      // If another handler vetoed the operation, the browser omits dragend.
+      queueMicrotask(() => {
+        if (event.defaultPrevented && collectionDrag?.source === element) clearCollectionDrag();
+      });
       return;
     }
     event.preventDefault();
@@ -3056,10 +3100,28 @@ function browseAssets({ withoutSearch = false } = {}) {
   const assets = browseCatalog.assets;
   // Only the recent-view section uses live timestamps for this sort.
   const reusable = !comparison && !(sort === 'recent' && section === 'recent');
+  if (browseOrder && browseOrder.source !== assets) {
+    // Notes, tags and favourites can change membership, but never the order.
+    // Transfer only the unfiltered order, and only if tie order and every
+    // sort input are unchanged. Resolve every row against the fresh catalog.
+    const prior = browseOrder;
+    const stable = reusable && prior.sort === sort && prior.reverse === reverseSort &&
+      assets.length === prior.source.length && assets.every((a,i) => {
+        const b = prior.source[i];
+        return a.id === b.id && a.name === b.name && a.importedAt === b.importedAt &&
+          a.kind === b.kind && a.extension === b.extension && a.rating === b.rating &&
+          a.width === b.width && a.height === b.height && a.byteCount === b.byteCount;
+      });
+    browseOrder = stable ? { ...prior, source:assets, ordered:prior.ordered.map(a=>assetById.get(a.id)) } : null;
+  }
   const cached = reusable && browseOrder?.source === assets && browseOrder.sort === sort &&
     browseOrder.reverse === reverseSort;
-  if (browseOrder && browseOrder.source !== assets) browseOrder = null;
-  const candidates = (cached ? browseOrder.ordered : assets).filter(asset => {
+  // Ordered rank maps already use stable IDs, including a refined result.
+  // Resolve only those IDs against the current catalog, never old snapshots.
+  const source = comparison ? Array.from(comparison.ranks.keys(), id => assetById.get(id))
+    : cached ? browseOrder.ordered : assets;
+  const candidates = source.filter(asset => {
+    if (!asset) return false;
     if (!insideView(asset, section, collectionId, directories) || (!withoutSearch && !visual.matches(asset))) return false;
     if (matchesSmart && !matchesSmart(asset)) return false;
     const kind = asset.extension === 'livp' ? 'image' : asset.kind;
@@ -3069,8 +3131,7 @@ function browseAssets({ withoutSearch = false } = {}) {
   });
   if (!withoutSearch) pdfTextIndex.update(candidates, assetSearch.pdfTerms());
   const matching = !matchesSearch ? candidates : candidates.filter(matchesSearch);
-  if (comparison) return matching.sort((a, b) => comparison.ranks.get(a.id) - comparison.ranks.get(b.id));
-  if (cached) return matching;
+  if (comparison || cached) return matching;
   const compare = browseComparator(sort);
   if (reusable && assets.length && matching.length * 2 >= assets.length) {
     // A broad view often omits trash. Cache the complete order, then project
@@ -3342,6 +3403,8 @@ function updateCard(button, asset) {
     });
     picture.append(favorite);
   }
+  const wasMarked = favorite.hasAttribute('aria-label') && !favorite.classList.contains('unmarked');
+  if (favorite.hasAttribute('aria-label') && wasMarked !== active) window.jcInteractions.acknowledge(favorite,active);
   favorite.classList.toggle('unmarked',!active);
   favorite.title=active?'取消收藏':'收藏';
   favorite.setAttribute('aria-label',favorite.title);
@@ -3520,7 +3583,15 @@ function galleryTitle() {
   desktopWorkspace?.rename(title.textContent);
 }
 
-function renderGallery({ animate = true, preserveViewport = false, animateStacks = false } = {}) {
+function updatePositions(positions, rows) {
+  if (positions.size === rows.length && rows.every((row, i) => positions.get(row.id) === i)) return;
+  positions.clear();
+  rows.forEach((row, index) => positions.set(row.id, index));
+}
+
+function renderGallery({ animate = true, preserveViewport = false, animateStacks = false, stackAnchor } = {}) {
+  if (pendingIndexFrame) cancelAnimationFrame(pendingIndexFrame);
+  pendingIndexFrame = 0;
   scheduleSessionSave();
   if (!browseCatalog) return;
   cancelMarquee();
@@ -3530,16 +3601,14 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   let stackCovers = animateStacks && !photoStacks.enabled ? photoStacks.memberCovers() : null;
   visibleAssets = photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
   if (animateStacks && photoStacks.enabled) stackCovers = photoStacks.memberCovers();
-  visiblePositions.clear();
-  visibleAssets.forEach((asset, index) => visiblePositions.set(asset.id, index));
+  updatePositions(visiblePositions, visibleAssets);
   if (batchMode) {
     const remaining = new Set([...batchIds].filter(id => visiblePositions.has(id)));
     storeAssetSelection(remaining, remaining.has(selectedId) ? selectedId : remaining.values().next().value);
     if (!visiblePositions.has(batchAnchor)) batchAnchor = selectedId;
   }
   previewableAssets = visibleAssets.filter(canPreview);
-  previewIndices.clear();
-  previewableAssets.forEach((asset, index) => previewIndices.set(asset.id, index));
+  updatePositions(previewIndices, previewableAssets);
   if (viewer && !previewIndices.has(viewer.assetId)) {
     if (viewerRemoval?.id === viewer.assetId) {
       const replacementIndex = Math.min(viewerRemoval.index, previewableAssets.length - 1);
@@ -3555,7 +3624,7 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
     } else closeViewer({ restore: false });
   }
   if (selectedId && !visiblePositions.has(selectedId)) selectedId = null;
-  renderGalleryGrid({ animate, preserveViewport, stackCovers });
+  renderGalleryGrid({ animate, preserveViewport, stackCovers, stackAnchor });
   updateAssetListControls();
   updateBatchActions();
   const inStash = section === 'stash';
@@ -3576,7 +3645,7 @@ function scheduleImportPreviews() {
   });
 }
 
-function renderGalleryGrid({ animate = false, preserveViewport = false, importsOnly = false, stackCovers } = {}) {
+function renderGalleryGrid({ animate = false, preserveViewport = false, importsOnly = false, stackCovers, stackAnchor } = {}) {
   if (importPreviewFrame) {
     cancelAnimationFrame(importPreviewFrame);
     importPreviewFrame = 0;
@@ -3589,7 +3658,7 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
   const presented = importing.length ? [...importing, ...visibleAssets] : visibleAssets;
   const layout = galleryLayout();
   syncGalleryLayout(layout);
-  continuous.render(presented, { ...layout, captions: layout.captions || Boolean(searchInput.value.trim()), selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport, stackCovers });
+  continuous.render(presented, { ...layout, captions: layout.captions || Boolean(searchInput.value.trim()), selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport, stackCovers, stackAnchor });
   const inStash = section === 'stash';
   const unavailable = inStash ? [...selectionStash].filter(id => {
     const asset = assetById.get(id);
@@ -3874,6 +3943,8 @@ function updateFavoriteButton(button, asset) {
   button.hidden = !writableAsset(asset) || asset.trashed;
   const favorite = favoriteValue(asset);
   const write = favoriteWrites.get(asset.id);
+  if (button.hasAttribute('aria-pressed') && button.getAttribute('aria-pressed') !== String(favorite))
+    window.jcInteractions.acknowledge(button,favorite);
   button.setAttribute('aria-pressed', String(favorite));
   button.setAttribute('aria-busy', String(Boolean(write)));
   button.title = write?.queued ? (write.desired === write.sent ? '已加入 iCloud 同步队列' : '等待 iCloud 同步后保存')
@@ -4581,9 +4652,12 @@ function animateViewerPage() {
   current.pageDirection=0;
   clearTimeout(current.pageDeadline);
   const now=performance.now();
-  const timing={duration:now-(current.lastSlide||-1000)<390?170:265,easing:'cubic-bezier(.32,.02,.24,1)',fill:'both'};
+  const timing={duration:now-(current.lastSlide||-1000)<390?155:255,easing:'cubic-bezier(.23,.65,.21,1)',fill:'both'};
   current.lastSlide=now;
-  const move=(el,x,y)=>el.animate([{transform:'translate3d('+x+'px,0,0)'},{transform:'translate3d('+y+'px,0,0)'}],timing);
+  const move=(el,x,y)=>el.animate([
+    {transform:'translate3d('+x+'px,0,0)',opacity:x ? .86 : 1},
+    {transform:'translate3d('+y+'px,0,0)',opacity:y ? .78 : 1}
+  ],timing);
   const enter=move(viewerMedia,offset,0);
   const leave=out&&move(out,0,-offset);
   const pair={accelerate(){enter.playbackRate=1.75;if(leave)leave.playbackRate=1.75;},cancel(){enter.cancel();leave?.cancel();out?.remove();}};
@@ -5928,6 +6002,7 @@ function inspectorTagField(asset, editor, gate, saving, onChange) {
   }
 
   function renderChips() {
+    const before=window.jcInteractions.tagsBefore(chips);
     const tags = visibleTags().map(tag => {
       const chip = chipFor(tag);
       const remove = makeButton('', 'close', 'inspector-tag-remove', () => {
@@ -5944,6 +6019,7 @@ function inspectorTagField(asset, editor, gate, saving, onChange) {
       return chip;
     });
     chips.replaceChildren(...tags, add);
+    window.jcInteractions.tagsAfter(chips,before);
   }
 
   function commit(restoreFocus = false, focusInvalid = true) {
@@ -6745,7 +6821,11 @@ function renderInspector() {
     const fav=editing.querySelector('#inspector-quick-favorite');
     if(fav)updateFavoriteButton(fav,asset);
     const rating=editing.querySelector('.inspector-rating');
-    if(rating && Number(rating.dataset.value)!==Number(asset.rating||0))rating.replaceWith(inspectorRating(asset));
+    if(rating && Number(rating.dataset.value)!==Number(asset.rating||0)){
+      const nextRating=inspectorRating(asset);
+      rating.replaceWith(nextRating);
+      window.jcInteractions.rating(nextRating,Number(rating.dataset.value),Number(asset.rating||0));
+    }
     selectionKey=key;
     updateInspectorVideoMetadata();
     return;
@@ -8127,11 +8207,18 @@ function concludeNativeDrag(token, status) {
   endSearchDrag();
   setCollectionDropRow(null);
   if (status === 'failed') showToast('拖出副本不可用，请重试。');
-  if (status === 'released') showToast('松手时副本尚未就绪，可先用 Ctrl+Shift+D 准备副本。');
+  if (status === 'released') showToast('松手时拖动尚未开始，可在右键菜单先选「准备拖出副本」。');
 }
 bridge.onDragUnavailable?.(token => concludeNativeDrag(token, 'failed'));
 bridge.onDragConcluded?.(concludeNativeDrag);
 window.addEventListener('blur', clearCollectionDrag);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    waitingDrag?.cancel();
+    clearCollectionDrag();
+    endSearchDrag();
+  }
+});
 for (const name of ['dragenter', 'dragover', 'drop']) {
   document.addEventListener(name, event => {
     if (!nativeDrag || !event.dataTransfer?.types.includes('Files')) return;

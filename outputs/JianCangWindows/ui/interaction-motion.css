@@ -1,0 +1,89 @@
+/* Keep all gesture hit areas fixed. Only the glyph or the surface moves. */
+:root {
+  --jc-glide: cubic-bezier(.2,.74,.23,1);
+  --jc-reach: cubic-bezier(.18,.78,.22,1);
+  --jc-press: 90ms;
+  --jc-answer: 165ms;
+  --jc-surface: 205ms;
+}
+@media (prefers-reduced-motion:no-preference) {
+  :is(.icon-button,.viewer-direct button,.asset-favorite,.inspector-tag-add,.inspector-tag-remove,
+      .search-options button,.summary-covers button,.background-task-actions button,.status-bar button) svg {
+    transform-origin: center;
+    transition: scale var(--jc-answer) var(--jc-glide), translate var(--jc-answer) var(--jc-glide),
+                color 135ms, fill 135ms, rotate 165ms var(--jc-glide);
+  }
+  @media (hover:hover) and (pointer:fine) {
+    :is(.icon-button:not(:disabled),.asset-favorite,.inspector-tag-add,.viewer-direct button:enabled):hover svg {
+      translate: 0 -.65px; scale: 1.055;
+    }
+    .inspector-rating:has(.inspector-star:enabled:hover) .inspector-star:is(:hover,:has(~ .inspector-star:hover)) {
+      color:var(--accent);
+    }
+    .inspector-rating .inspector-star:has(~ .inspector-star:hover) svg { scale:1.04; }
+    .inspector-rating button.inspector-star:enabled:hover svg { scale:1.14; translate:0 -1px; }
+    .inspector-tag:hover .inspector-tag-remove svg { rotate: 7deg; }
+  }
+  :is(.icon-button:enabled,.viewer-direct button:enabled,.asset-favorite,.inspector-tag-remove,
+      .inspector-tag-add,.search-options button:enabled,.status-bar button:enabled):active svg {
+    scale:.89; translate:0 0; transition-duration:var(--jc-press);
+  }
+  .inspector-tag { transition:background-color 145ms, color 145ms; }
+  .inspector-tag:focus-within,.inspector-tag:hover {
+    background:color-mix(in srgb, var(--accent) 11%, var(--glyph-bed));
+  }
+  :is(.primary-button,.outline-button,.dialog-actions button,.viewer-tools button,.inspector-tag-add,
+      [role=tab],.inspector-star,.quick-favorite,.app-menu button,.collection-menu button) {
+    transition: background-color 140ms, color 130ms, border-color 140ms, box-shadow 140ms,
+                scale 160ms var(--jc-glide);
+  }
+  :is(.primary-button,.outline-button,.dialog-actions button,[role=tab]):enabled:active {
+    scale:.977; transition-duration:var(--jc-press);
+  }
+  .app-bar #search-shell {
+    transition:background-color .16s, border-color .16s, box-shadow .18s, scale .18s var(--jc-glide);
+  }
+  #search-shell:focus-within:not(.search-drop) {
+    box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 9%,transparent);
+  }
+  #search-shell.search-drop {box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 14%,transparent);}
+  #search-options-button .search-chevron {transition:rotate .18s var(--jc-glide);}
+  #search-options-button[aria-expanded=true] .search-chevron {rotate:180deg;}
+  #clear-search:not([hidden]), .inspector-tag-options:not([hidden]) { animation:jc-appear 150ms var(--jc-glide); }
+  @keyframes jc-appear {from { opacity:0; translate:0 -2px; }}
+  #search-shell.search-scanning::after { animation-duration:1.1s; }
+  body:has(#search-shell.search-scanning) #browser:not(.is-viewing)::after {
+    background:linear-gradient(113deg, transparent 34%,#82aec40a 46%,#fff2df1c 52%,transparent 64%) 120% 0/255% 100%;
+    animation-duration:.82s;
+  }
+  /* Avoid transforming a large gallery or repainting a backdrop on every frame. */
+  .viewer-viewport > .icon-button {transition:opacity .18s var(--jc-glide),background-color .14s;}
+  .viewer-toolbar button:not(:disabled),.viewer-tools button:not(:disabled) {transition:color .14s,background-color .15s;}
+  #background-tasks-button[data-working=true]::before {
+    content:'';display:inline-block;width:5px;height:5px;border-radius:50%;
+    margin-inline-end:6px;background:var(--accent);vertical-align:middle;
+    animation:jc-working 1.65s ease-in-out infinite alternate;
+  }
+  @keyframes jc-working {from{opacity:.48}to{opacity:1}}
+  @supports (transition-behavior:allow-discrete) {
+    /* Let native top-layer controls dismiss immediately, even during their exit. */
+    :is(dialog,[popover]):not([open]):not(:popover-open) {
+      opacity:0; translate:0 3px; pointer-events:none;
+      transition:opacity .1s ease-out,translate .12s var(--jc-glide),display .12s allow-discrete,overlay .12s allow-discrete;
+    }
+    dialog[open],.jc-studio[open], [popover]:popover-open, #search-options:popover-open,
+    #a2-display:popover-open, .app-menu:popover-open {
+      opacity:1;translate:0 0;animation:none;
+      transition:opacity .14s ease-out,translate var(--jc-surface) var(--jc-reach);
+    }
+    dialog::backdrop {opacity:0;transition:opacity .13s ease-out,display .13s allow-discrete,overlay .13s allow-discrete;}
+    dialog[open]::backdrop {opacity:1;}
+    @starting-style {
+      dialog[open],.jc-studio[open] { opacity:0;translate:0 7px; }
+      [popover]:popover-open, #search-options:popover-open,#a2-display:popover-open,.app-menu:popover-open {
+        opacity:0; translate:0 -4px;
+      }
+      dialog[open]::backdrop {opacity:0;}
+    }
+  }
+}

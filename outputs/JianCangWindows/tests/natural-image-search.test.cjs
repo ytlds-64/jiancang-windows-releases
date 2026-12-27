@@ -110,3 +110,35 @@ test('combined local search requires every word in its designated field, with in
   assert.equal(explain(asset, '夏日', ['标签 海报'], { ocrStatus: 'done', text: '夏日清单' }), '备注 · 图中文字 · 标签 海报');
   assert.equal(explain(asset, '海报', [], { ocrStatus: 'error', text: '海报' }), '标签');
 });
+
+test('video sampling pauses between chunks and keeps only the original resume point', async () => {
+  const { readSceneBatches } = require('../ui/natural-image-search.js');
+  const run = {};
+  const request = { ...reference('movie'), step:true, detailed:true };
+  const replies = [{ pending:true, cursor:4, total:6, resumed:2 }, { frames:[{},{}], resumed:4 }];
+  const task = readSceneBatches({ videoText: async ref => {
+    assert.deepEqual(ref, request);
+    return replies.shift();
+  } }, request, run, () => true, output => {
+    assert.deepEqual(output,{ cursor:4, total:6, resumed:2 });
+    run.paused = true;
+  });
+  await pause(0);
+  assert.equal(replies.length,1);
+  run.paused = false;
+  run.resume();
+  const result = await task;
+  assert.equal(result.resumed, 2);
+  assert.equal(result.frames.length, 2);
+});
+
+test('cancelled video search stops after the current chunk and rejects non-advancing progress', async () => {
+  const { readSceneBatches } = require('../ui/natural-image-search.js');
+  let calls = 0, active = true;
+  const bridge = {videoText:async () => { ++calls; return {pending:true,cursor:2,total:6}; }};
+  const request = { ...reference('movie'), step:true };
+  assert.equal(await readSceneBatches(bridge,request,{},()=>active,()=>{active=false;}),null);
+  assert.equal(calls,1);
+  await assert.rejects(readSceneBatches(bridge,request,{},()=>true,()=>{}), /进度异常/);
+  assert.equal(calls,3);
+});

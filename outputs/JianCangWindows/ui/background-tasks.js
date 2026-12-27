@@ -114,6 +114,7 @@ window.createJianCangBackgroundTasks = ({ bridge, getLibraries, openImport, open
       described(needsReview, '待查看')].filter(Boolean);
     const caption = ['后台任务', ...summary].join(' · ');
     status(entry, caption, failed > 0);
+    window.jcInteractions?.task(entry,running || waiting,failed);
   }
 
   function setImportSummary(record, detail) {

@@ -75,6 +75,23 @@
     let composing = false;
     let timer;
     const normalizedAssets = new WeakMap();
+    const visualMatches = new WeakMap();
+    function visualHit(asset, text, term, test) {
+      if (!test) return false;
+      const record = visualRecord?.(asset);
+      let cached = visualMatches.get(asset);
+      // Visual records are replaced when their local analysis changes.
+      // Text includes aliases, OCR, notes and tags that can change in place.
+      if (!cached || cached.record !== record || cached.text !== text || cached.kind !== asset.kind) {
+        cached = { record, text, kind:asset.kind, hits:new Map() };
+        visualMatches.set(asset, cached);
+      }
+      if (!cached.hits.has(term)) {
+        if (cached.hits.size >= 8) cached.hits.clear();
+        cached.hits.set(term, test(asset, record));
+      }
+      return cached.hits.get(term);
+    }
     const native = window.createJianCangSearchIndex?.(window.jiancangTauriPlatform?.searchIndex,
       asset => normalizedText(asset, 'all'));
     // Only build excerpts for mounted cards. Search and match offsets use
@@ -242,7 +259,7 @@
       update();
       clearTimeout(timer);
       prefetch();
-      timer = setTimeout(onChange, 90);
+      timer = setTimeout(onChange, 65);
     }
 
     input.addEventListener('compositionstart', () => { composing = true; clearTimeout(timer); });
@@ -292,17 +309,21 @@
         if (!terms.length) return null;
         const scope = field;
         const criteria = terms.map(term => scope === 'all' && !term.literal && window.jianCangCuration?.directMatcher?.(term.text));
-        const indexed = scope === 'all' && !criteria.some(Boolean) && native?.prepare(terms);
+        const indexed = scope === 'all' && native?.prepare(terms);
+        const mayInclude = criteria.some((test, i) => test && !terms[i].excluded);
+        const mayExclude = criteria.some((test, i) => test && terms[i].excluded);
         return asset => {
           const pdf = scope === 'pdf' || scope === 'all' ? pdfMatch?.(asset) : undefined;
           if (scope === 'pdf' && !pdf?.hasText) return false;
           const text = normalizedText(asset, scope);
           if (indexed && !pdf?.hits?.size) {
             const hit = indexed(asset, text);
-            if (hit !== undefined) return hit;
+            // A visual hit can rescue a positive text miss or veto a negative
+            // one. Only short-circuit where no extra evidence can change it.
+            if (hit === true && !mayExclude || hit === false && !mayInclude) return hit;
           }
           return terms.every((term, i) => (text.includes(term.text) || pdf?.hits.has(term.text) === true ||
-            Boolean(criteria[i] && criteria[i](asset, visualRecord?.(asset)))) !== term.excluded);
+            visualHit(asset, text, term.text, criteria[i])) !== term.excluded);
         };
       },
     };

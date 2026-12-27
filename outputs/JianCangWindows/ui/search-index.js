@@ -48,14 +48,17 @@
               // Keep normalization and the synchronous part of invoke bounded,
               // including documents with large OCR or notes.
               const slice = performance.now(), entries = [];
-              let chars = 0;
+              let chars = 0, visited = 0;
               while (s.cursor < s.size || s.dirty.size) {
                 const i = s.cursor < s.size ? s.cursor++ : s.dirty.values().next().value;
                 s.dirty.delete(i);
                 const asset = s.assets[i];
                 const text = textFor(asset);
                 s.ordinals.set(asset, i);
-                if (text.length > 128000 || malformed.test(text)) {
+                if (s.texts[i] === text) {
+                  // Same ordinal and normalized value in a new catalog snapshot.
+                  // Only the object identity needed rebinding.
+                } else if (text.length > 128000 || malformed.test(text)) {
                   s.texts[i] = undefined; // Always use JS for this asset.
                   entries.push([i, '']);
                 } else {
@@ -63,10 +66,12 @@
                   entries.push([i, text]);
                   chars += text.length;
                 }
-                if (entries.length >= 500 || chars >= 80000 || performance.now() - slice >= 4) break;
+                if (++visited >= 500 || chars >= 80000 || performance.now() - slice >= 4) break;
               }
-              s.answer = null;
-              await send(s, 'patch', { revision: ++s.revision, entries });
+              if (entries.length) {
+                s.answer = null;
+                await send(s, 'patch', { revision: ++s.revision, entries });
+              }
               if (active === s && (s.cursor < s.size || s.dirty.size)) await yieldFrame();
               continue;
             }
@@ -89,6 +94,18 @@
 
     function setAssets(assets) {
       if (assets === catalog) return;
+      // A metadata-only edit replaces the projected JS objects. Retain the
+      // Rust session only if every stable ID still owns exactly the same bit.
+      // Unvisited rows use synchronous JS until the incremental pass binds them.
+      if (active?.started && !active.failed && assets?.length === active.size &&
+          assets.every((row,i) => row?.id && row.id === catalog[i].id)) {
+        catalog = active.assets = assets;
+        active.ordinals = new WeakMap();
+        active.cursor = 0;
+        active.dirty.clear();
+        void pump();
+        return;
+      }
       if (active?.started && !active.failed) retired = active;
       active = null;
       catalog = assets;

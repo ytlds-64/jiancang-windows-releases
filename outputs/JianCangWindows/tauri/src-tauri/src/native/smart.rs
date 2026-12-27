@@ -18,6 +18,7 @@ mod duplicate;
 mod edits;
 mod suggestions;
 mod tags;
+pub(super) use visual::RankCache;
 mod visual;
 
 type Res<T = V> = Result<T, String>;

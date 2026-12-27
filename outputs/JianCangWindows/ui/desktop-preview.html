@@ -18,8 +18,14 @@
   <nav aria-label="切换素材">
     <button id="prev" title="上一份（←）" aria-label="上一份">←</button>
     <button id="next" title="下一份（→）" aria-label="下一份">→</button>
+    <span id="ordinal"></span>
     <span id="name" aria-live="polite"></span>
-    <button id="screen" title="移至下一台显示器（M）">切换屏幕</button>
+    <button id="screen" title="移至下一台显示器（M）" aria-label="切换屏幕">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h15v5M3 5v11h7m-3 3h3m-2-3v3M13 13h9v7h-9z"/></svg>
+    </button>
+    <button id="present" title="纯净全屏审片（F），Esc 退出" aria-label="全屏审片" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+    </button>
   </nav>
   <output id="message" role="status" hidden></output>
 </body>

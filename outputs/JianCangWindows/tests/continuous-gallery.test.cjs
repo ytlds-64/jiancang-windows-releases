@@ -198,3 +198,29 @@ test('replacing media under the same id discards its old dimensions and ignores 
   h.settle(); h.frame();
   assert.notEqual(h.gallery.style.height, initial);
 });
+
+test('reflowing a measured masonry suffix gives the same endpoint as a fresh layout', () => {
+  const items = Array.from({length:2400}, (_,i) => ({id:String(i)}));
+  const {view, gallery, frame, settle} = fixture(items);
+  const full = fixture(items.map((item,i) => i === 1811 ? asset(item.id, 200) : item));
+  view.setRatio('1811', .5);
+  settle();
+  frame();
+  assert.equal(gallery.style.height,full.gallery.style.height);
+  for(const i of [0,1810,1811,1812,2395]) for (const key of ['ArrowRight','ArrowUp','ArrowDown']) {
+    assert.equal(view.neighbor(String(i),key),full.view.neighbor(String(i),key));
+  }
+});
+
+test('collapsed stack falls back to the actual cover when a member occupied the viewport', () => {
+  const list = Array.from({length:800}, (_,i) => asset(String(i)));
+  const {view, scroller} = fixture(list);
+  scroller.scrollTop = 20 * 107 + 14;
+  const before = view.bookmark();
+  assert.equal(before.id,'60');
+  view.render(list.filter((_,i) => i < 55 || i >= 75),
+    {layout:'masonry', tileSize:100, captions:false, preserveViewport:true, stackAnchor:'60',
+     stackCovers:new Map([['60','54']])});
+  assert.equal(view.bookmark().id,'54');
+  assert.equal(view.bookmark().offset,before.offset);
+});

@@ -47,9 +47,9 @@ async function until(fn) {
   }
 }
 
-function harness(invoke) {
+function harness(invoke, jianCangCuration) {
   let hits = 0;
-  const window = scripts({ jiancangTauriPlatform: { searchIndex: invoke },
+  const window = scripts({ jianCangCuration, jiancangTauriPlatform: { searchIndex: invoke },
     tagMemory: { searchText: asset => asset.alias }, addEventListener() {} });
   const make = window.createJianCangSearchIndex;
   window.createJianCangSearchIndex = (...args) => {
@@ -67,7 +67,7 @@ function harness(invoke) {
   const el = { dataset: {}, querySelector() { return el; }, querySelectorAll: () => [],
     addEventListener() {}, setAttribute() {}, matches: () => false, replaceChildren() {} };
   const input = { ...el, value: '' }, search = window.createJianCangAssetSearch({
-    shell: el, input, recognizedText: a => a.ocr, pdfMatch: a => a.pdf, onChange() {},
+    shell: el, input, visualRecord: a => a.record, recognizedText: a => a.ocr, pdfMatch: a => a.pdf, onChange() {},
   });
   return { search, hits: () => hits };
 }
@@ -177,4 +177,65 @@ test('search reasons respect scopes, normalization, exclusions and PDF pages', (
   assert.equal(search.excerpt(a).label, 'PDF 第 7 页');
   search.restore('-test');
   assert.equal(search.excerpt(a), null);
+});
+
+test('hot native result still unions visual evidence, OCR and PDF per term and respects exclusions', async () => {
+  const {run,calls} = reference();
+  const {search,hits} = harness(run,require('../ui/smart-curation.js'));
+  const assets = database();
+  assets[3].record = {primaryColor:'#ffffff'};
+  assets[3].tags.push('俯视');
+  assets[4].ocr='白色 俯拍';
+  assets[5].name='白色';
+  assets[5].record = {title:'俯视'};
+  assets[6].pdf = {hasText:true,hits:new Set(['白色','俯拍'])};
+  assets[7].name='白色';
+  assets[8].tags.push('俯拍');
+  assets[8].record = {primaryColor:'#ffffff'};
+  search.setAssets(assets);
+  const rows=()=>{
+    const match=search.matcher();
+    return assets.flatMap((asset,i)=>match(asset)?[i]:[]);
+  };
+  for (const [word,expected] of [['白色 俯拍',[3,4,5,6,8]],['白色 -俯拍',[7]],['"白色"',[4,5,6,7]]]) {
+    const before=calls.filter(r=>r.op==='query').length;
+    search.restore(word);
+    assert.deepEqual(rows(),expected);
+    await until(()=>calls.filter(r=>r.op==='query').length>before);
+    await wait(0);
+    const n=hits();
+    assert.deepEqual(rows(),expected);
+    assert(hits()>n);
+  }
+  search.restore('白色');
+  assert(rows().includes(3));
+  assets[3].record={primaryColor:'#000000'};
+  assert(!rows().includes(3));
+  assets[3].ocr='白色';
+  assert(rows().includes(3));
+  search.setAssets(null);
+});
+
+test('stable catalog replacement patches only the changed text, moving one ID rebuilds ordinal positions', async () => {
+  const {run,calls} = reference();
+  const engine = scripts({}).createJianCangSearchIndex(run,a=>a.name);
+  const original = database().map((a,i)=>({...a,id:'local:'+i}));
+  const terms = [{text:'new',excluded:false}];
+  engine.setAssets(original);
+  const old = await until(()=>engine.prepare(terms));
+  const revised = original.map(a=>({...a}));
+  revised[17].name='new';
+  const start = calls.length;
+  engine.setAssets(revised);
+  assert.equal(old(original[17],original[17].name),undefined);
+  const read = await until(()=>engine.prepare(terms));
+  assert.equal(read(revised[17],'new'),true);
+  assert.deepEqual(calls.slice(start).filter(x=>x.op==='patch').flatMap(x=>x.entries),[[17,'new']]);
+  assert.equal(calls.filter(x=>x.op==='reset').length,1);
+  const moved = revised.slice().reverse();
+  engine.setAssets(moved);
+  const lookup = await until(()=>engine.prepare(terms));
+  assert.equal(lookup(moved.at(-18),'new'),true);
+  assert.equal(calls.filter(x=>x.op==='reset').length,2);
+  engine.setAssets(null);
 });

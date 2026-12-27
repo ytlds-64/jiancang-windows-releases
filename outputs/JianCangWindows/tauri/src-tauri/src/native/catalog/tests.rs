@@ -507,3 +507,81 @@ fn local_retention_respects_boundary_undated_and_replaced_files() {
     c.refresh(&reg).unwrap();
     assert!(c.assets(&reg).is_empty());
 }
+
+#[test]
+fn merged_notes_undo_validates_batch_and_current_note_before_appending() {
+    for mode in ["undo", "stale", "concurrent"] {
+        let (_dir, mut c, source) = setup();
+        let (root, k) = sync_catalog(&mut c, &source);
+        let asset = c.import(&k, None, &source).unwrap();
+        let key = s(&asset["id"]);
+        let latest = |c: &mut Catalog| {
+            PathBuf::from(s(&c
+                .handle("sync:latest-record-path", &[json!(k)])
+                .unwrap()))
+        };
+        let birth = read_json(&latest(&mut c)).unwrap();
+        c.mutate(&k, &json!({"action":"edit","ids":[key],"note":"原值A"}))
+            .unwrap();
+        let peer_edit = |note: &str| {
+            let peer = id();
+            let opid = id();
+            let folder = folder(&root.join("changes"), &peer).unwrap();
+            let edit = json!({
+                "version":1,"libraryID":birth["libraryID"],"deviceID":peer,
+                "clock":{(s(&birth["deviceID"])):1,(&peer):1},"entityKind":"asset",
+                "entityID":key,"id":opid,"counter":1,"asset":birth["asset"],
+                "changes":{"note":{"string":{"_0":note}}}
+            });
+            save(&folder, &format!("1-{opid}.json"), &edit, false).unwrap();
+        };
+        peer_edit("原值B");
+        let list = |c: &mut Catalog| c.handle("sync-conflicts:list", &[json!(k)]).unwrap();
+        let mut conflict = list(&mut c)["conflicts"][0].clone();
+        let prior = conflict["candidates"][0]["value"].clone();
+        conflict["choiceId"] = json!("merge-notes");
+        c.handle(
+            "sync-conflicts:resolve-batch",
+            &[json!(k), json!([conflict])],
+        )
+        .unwrap();
+        let path = latest(&mut c);
+        let immutable = fs::read(&path).unwrap();
+        let undo = list(&mut c)["mergedNotesUndo"].clone();
+        assert_eq!(undo["items"][0]["current"], conflict["mergedNote"]);
+        assert_eq!(undo["items"][0]["before"], prior);
+        let mut request =
+            json!({"action":"undoMergedNotes","batchId":"invalid","before":"untrusted"});
+        let apply = |c: &mut Catalog, cmd: &Value| {
+            c.handle("sync-conflicts:resolve", &[json!(k), cmd.clone()])
+        };
+        assert!(apply(&mut c, &request).is_err());
+        request["batchId"] = undo["id"].clone();
+        match mode {
+            "stale" => {
+                c.mutate(&k, &json!({"action":"edit","ids":[key],"note":"最新备注"}))
+                    .unwrap();
+                assert!(apply(&mut c, &request).is_err());
+                assert_eq!(c.asset(&k, key).unwrap()["note"], "最新备注");
+            }
+            "concurrent" => {
+                peer_edit("来自另一端");
+                assert!(apply(&mut c, &request).is_err());
+                assert_eq!(list(&mut c)["total"], 1);
+            }
+            _ => {
+                c.mutate(&k, &json!({"action":"edit","ids":[key],"rating":4}))
+                    .unwrap();
+                c = Catalog::open(c.profile()).unwrap();
+                assert_eq!(list(&mut c)["mergedNotesUndo"], undo);
+                assert_eq!(apply(&mut c, &request).unwrap()["count"], 1);
+                assert_eq!(c.asset(&k, key).unwrap()["note"], prior);
+                assert_eq!(c.asset(&k, key).unwrap()["rating"], 4);
+                assert!(apply(&mut c, &request).is_err());
+                assert_ne!(latest(&mut c), path);
+            }
+        }
+        assert!(list(&mut c)["mergedNotesUndo"].is_null());
+        assert_eq!(fs::read(path).unwrap(), immutable);
+    }
+}

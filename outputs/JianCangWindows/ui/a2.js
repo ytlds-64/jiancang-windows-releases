@@ -31,10 +31,13 @@ function createA2Workspace() {
     const home = start && shown() ? panel.getBoundingClientRect() : null;
     // Shorten a reversal to the distance left. Use the same clock for the
     // rail, the toolbar and the gallery's visible-card transforms.
-    const fraction = start?.width ? (workspace.getBoundingClientRect().right - start.left) / start.width : 0;
-    const timing = right ? {
-      duration: Math.min(290, Math.max(105, 290 * (home ? fraction : 1 - fraction))),
-      easing: 'cubic-bezier(.28,.12,.22,1)'
+    const bounds = start?.width ? workspace.getBoundingClientRect() : null;
+    const exposed = !bounds ? 0 : Math.min(1, Math.max(0, (right ?
+      bounds.right - start.left : start.right - bounds.left) / start.width));
+    const duration = right ? 280 : 245;
+    const timing = side && !reduceMotion.matches ? {
+      duration: Math.max(95, duration * (home ? exposed : 1 - exposed)),
+      easing: 'cubic-bezier(.24,.65,.24,1)'
     } : undefined;
     if (right) workspace.classList.add('inspector-moving');
     // Dragging a divider bypasses this path. A click commits its final geometry
@@ -56,7 +59,7 @@ function createA2Workspace() {
             { transform: 'translate(' + x + 'px,' + y + 'px) scale(' + before.width / after.width + ')' },
             { transform: 'none' },
           ];
-          mediaMotion = right ? viewerMedia.animate(frames, timing) : motion(viewerMedia, frames, 215);
+          mediaMotion = timing ? viewerMedia.animate(frames, timing) : motion(viewerMedia, frames, 215);
         }
       }
     }
@@ -80,10 +83,7 @@ function createA2Workspace() {
     panel.classList.add('panel-sliding');
     const from = start?.width ? start.left - box.left : side * box.width;
     const to = entering ? 0 : side * box.width;
-    const options = { fill: 'both', ...(timing || {
-      duration: Math.min(245, Math.max(90, 245 * Math.abs(to - from) / box.width)),
-      easing: 'cubic-bezier(.22,.78,.26,1)'
-    }) };
+    const options = { fill: 'both', ...timing };
     const slide = (element, a, b) => element.animate([a, b].map(x => ({
       transform: 'translate3d(' + x + 'px,0,0)'
     })), options);

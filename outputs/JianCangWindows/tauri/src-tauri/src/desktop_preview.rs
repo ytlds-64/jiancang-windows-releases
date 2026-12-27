@@ -23,6 +23,9 @@ pub struct Preview {
 struct Item {
     path: String,
     bytes: u64,
+    position: u64,
+    total: u64,
+    present: bool,
     name: String,
     kind: &'static str,
     role: &'static str,
@@ -54,6 +57,9 @@ impl Item {
         Ok(Self {
             path,
             bytes: data["bytes"].as_u64().unwrap_or_default(),
+            position: data["position"].as_u64().unwrap_or_default(),
+            total: data["total"].as_u64().unwrap_or_default(),
+            present: data["present"] == true,
             name,
             kind,
             role,
@@ -208,10 +214,37 @@ pub async fn preview_command(window: WebviewWindow, action: String) -> Result<Va
                 .ok_or("素材不可用。")?;
             let _ = window.set_title(&format!("{} · 见藏", item.name));
             return Ok(
-                json!({"path":item.path,"kind":item.kind,"role":item.role,"name":item.name,"bytes":item.bytes}),
+                json!({"path":item.path,"kind":item.kind,"role":item.role,"name":item.name,"bytes":item.bytes,
+                    "position":item.position,"total":item.total,"present":item.present}),
             );
         }
-        "screen" => move_display(&window)?,
+        "present" => {
+            let main = window.get_webview_window("main").ok_or("主窗口已关闭。")?;
+            let main_display = main.current_monitor().ok().flatten();
+            let here = window.current_monitor().ok().flatten();
+            let same = main_display.as_ref().zip(here.as_ref())
+                .is_some_and(|(a, b)| a.position() == b.position());
+            let multiple = window.available_monitors().is_ok_and(|list| list.len() > 1);
+            if same && multiple {
+                move_display(&window)?;
+            }
+            window.set_fullscreen(true).map_err(|_| "无法全屏审片。")?;
+            if multiple && main_display.is_some() && here.is_some() {
+                let _ = main.set_focus();
+            }
+        }
+        "restore" => window.set_fullscreen(false).map_err(|_| "无法退出全屏。")?,
+        "screen" => {
+            let full = window.is_fullscreen().unwrap_or(false);
+            if full {
+                window.set_fullscreen(false).map_err(|_| "无法退出全屏。")?;
+            }
+            let moved = move_display(&window);
+            if full {
+                window.set_fullscreen(true).map_err(|_| "无法恢复全屏。")?;
+            }
+            moved?;
+        }
         "close" => window.destroy().map_err(|_| "无法关闭窗口。")?,
         "prev" | "next" => {
             let main = window.get_webview_window("main").ok_or("主窗口已关闭。")?;
