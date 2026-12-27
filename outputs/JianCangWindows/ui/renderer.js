@@ -188,8 +188,9 @@ const pdfPreviews = new WeakMap();
 const pdfPages = new Map();
 const retryKeys = new Map();
 const preparedDragCopies = new Map();
-let preparingCopy;
-let nativeDragToken;
+const dragPreparations = new Map();
+const collectionDropTargets = new WeakMap();
+let waitingDrag, nativeDrag;
 let syncPanelId = null;
 let syncAffectedLimit = 40;
 let syncBackfillTimer;
@@ -2128,6 +2129,7 @@ function setCollectionDropRow(row) {
 }
 
 function clearCollectionDrag() {
+  collectionDrag?.restore();
   collectionDrag = null;
   setCollectionDropRow(null);
 }
@@ -2156,6 +2158,7 @@ async function addAssetsToCollection(registrationId, item, ids) {
 }
 
 function bindCollectionDrop(row, item, registrationId) {
+  collectionDropTargets.set(row, { item, registrationId });
   const canDrop = event => collectionDrag?.registrationId === registrationId &&
     event.dataTransfer?.types.includes(collectionDragType);
   const highlight = event => {
@@ -2184,11 +2187,12 @@ function bindCollectionDrop(row, item, registrationId) {
 // bitmap. Keep the latter inside the 240px transport limit, including shadows.
 function dragSurface(image, assets, native = false) {
   const canvas = node('canvas');
-  const scale = native ? clamp(window.devicePixelRatio || 1, 1, 2.4) : 1;
+  const scale = clamp(window.devicePixelRatio || 1, 1, 2.4);
   canvas.width = canvas.height = Math.round(100 * scale);
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   ctx.scale(scale, scale);
+  ctx.imageSmoothingQuality = 'high';
   const count = assets.length;
   const size = window.previewTransitions.imageSize(image);
   const ratio = size ? clamp(size.width / size.height, .62, 1.6) : .8;
@@ -2235,7 +2239,12 @@ function dragSurface(image, assets, native = false) {
 
 function setCompactDragImage(event, element, assets) {
   const canvas = dragSurface(element.querySelector('.asset-picture img'), assets);
-  if (canvas) event.dataTransfer.setDragImage(canvas, canvas.width / 2, canvas.height / 2);
+  if (!canvas) return;
+  // Keep the CSS size stable across displays while painting at device resolution.
+  canvas.className = 'asset-drag-float';
+  document.body.append(canvas);
+  event.dataTransfer.setDragImage(canvas, 50, 50);
+  requestAnimationFrame(() => canvas.remove());
 }
 
 function canDragInspectorPreview(asset) {
@@ -2257,52 +2266,133 @@ function nativeDragThumbnail(element, asset) {
   } catch { return null; }
 }
 
-function dispatchNativeDrag(token, thumbnail) {
-  if (nativeDragToken) return;
-  nativeDragToken = token;
-  bridge.startDrag(token, thumbnail);
+// Mark only the cards which were actually lifted. Returning the cleanup
+// closure also handles cards removed from the virtual gallery while dragging.
+function liftDragSources(element, assets) {
+  const sources = new Set([element]);
+  for (const asset of assets) {
+    const card = continuous.renderedCard(asset.id);
+    if (card && element.classList.contains('asset-card')) sources.add(card);
+  }
+  for (const source of sources) source.classList.add('asset-drag-source');
+  return () => { for (const source of sources) source.classList.remove('asset-drag-source'); };
 }
 
-async function startPreparedAssetDrag(element, asset, pointerId) {
-  const ready = preparedDragCopies.get(asset.id);
-  const thumbnail = nativeDragThumbnail(element, asset);
-  if (ready?.revision === asset.sourceRevision && (ready.expiresAt == null || ready.expiresAt > Date.now())) {
-    dispatchNativeDrag(ready.token, thumbnail);
-    return;
+function dragTarget(target, asset) {
+  if (!target || !asset) return null;
+  if ((searchShell.contains(target) || imageOptions.contains(target)) && !target.closest('#search-options')) {
+    return { search: true };
   }
+  if (asset.trashed || !writableAsset(asset)) return null;
+  for (let row = target; row; row = row.parentElement) {
+    const dest = collectionDropTargets.get(row);
+    if (dest?.registrationId === asset.sourceLibraryId) return { ...dest, row };
+  }
+  return null;
+}
 
-  // If the pointer remains down, continue the same gesture as soon as the
-  // verified file becomes available. A released gesture may only prepare it.
+function dragSource(session) {
+  const asset = assetById.get(session.id);
+  return asset && asset.sourceRevision === session.revision && asset.sourceLibraryId === session.library ? asset : null;
+}
+
+function showDragTarget(target) {
+  searchShell.classList.add('search-receptive');
+  searchShell.classList.toggle('search-drop', !!target?.search);
+  setCollectionDropRow(target?.row || null);
+}
+
+function dropInLibrary(target, asset, event) {
+  if (target.search) beginVisualDrop([], asset, { x:event.clientX, y:event.clientY });
+  else void addAssetsToCollection(target.registrationId, target.item, [asset.sourceAssetId]);
+}
+
+function startPreparedAssetDrag(element, asset, pointerId, start) {
+  waitingDrag?.cancel();
+  if (nativeDrag || pointerId === null) return;
   const gesture = new AbortController();
   const { signal } = gesture;
-  const finish = () => {
-    gesture.abort();
-    if (pointerId !== null && element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
-  };
-  if (pointerId !== null) {
-    try { element.setPointerCapture(pointerId); } catch { /* The pointer may already be gone. */ }
-    const end = event => { if (event.pointerId === pointerId) finish(); };
-    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-      document.addEventListener(name, end, { capture: true, signal });
-    }
-    document.addEventListener('pointermove', event => {
-      if ((event.buttons & 1) === 0) end(event);
-    }, { capture: true, signal });
-    document.addEventListener('keydown', event => {
-      if (event.key === 'Escape') finish();
-    }, { capture: true, signal });
-    window.addEventListener('blur', finish, { signal });
+  const session = { id:asset.id, library:asset.sourceLibraryId, revision:asset.sourceRevision,
+    restore:liftDragSources(element, [asset]), cancel:() => finish() };
+  waitingDrag = session;
+  let prepared, target, timer, preparing;
+  const image = element.querySelector('.asset-picture img, .live-photo > img:not([hidden])') ??
+    displayedPhoto(element) ?? cardImage(asset.id);
+  const ghost = dragSurface(image, [asset], true);
+  if (ghost) {
+    ghost.className = 'asset-drag-float is-waiting';
+    document.body.append(ghost);
   }
-
-  const prepared = await prepareAssetDrag(asset, { announceReady: false });
-  const stillDragging = pointerId !== null && !signal.aborted && element.isConnected && element.hasPointerCapture(pointerId);
-  finish();
-  if (!prepared || assetById.get(asset.id)?.sourceRevision !== asset.sourceRevision) return;
-  if (stillDragging) {
-    const toast = byId('toast');
-    if (toast.textContent === '正在准备拖出副本…') toast.hidden = true;
-    dispatchNativeDrag(prepared.token, thumbnail);
-  } else showToast(dragReadyMessage(asset));
+  function finish(handoff = false) {
+    if (signal.aborted) return;
+    gesture.abort();
+    clearTimeout(timer);
+    ghost?.remove();
+    if (waitingDrag !== session) return;
+    waitingDrag = null;
+    if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
+    if (!handoff) {
+      session.restore();
+      endSearchDrag();
+      setCollectionDropRow(null);
+    }
+  }
+  function dispatch() {
+    if (!prepared || target || waitingDrag !== session) return;
+    if (!element.isConnected || !element.hasPointerCapture(pointerId) || !dragSource(session)) {
+      finish();
+      return;
+    }
+    const thumbnail = nativeDragThumbnail(element, asset);
+    // Rust consumes tickets with take(). Keep the session ID (for an in-app
+    // drop), never the spent ticket, even after a cancelled or failed transfer.
+    if (preparedDragCopies.get(asset.id) === prepared) preparedDragCopies.delete(asset.id);
+    nativeDrag = { ...session, token:prepared.token };
+    finish(true);
+    try { bridge.startDrag(prepared.token, thumbnail); }
+    catch { concludeNativeDrag(prepared.token, 'failed'); }
+  }
+  function move(event) {
+    if (event.pointerId != null && event.pointerId !== pointerId) return;
+    if (!(event.buttons & 1) && event.type === 'pointermove') { finish(); return; }
+    const { clientX:x, clientY:y } = event;
+    if (ghost) ghost.style.transform = 'translate3d(' + (x-50) + 'px,' + (y-50) + 'px,0)';
+    target = dragTarget(document.elementFromPoint(x, y), asset);
+    showDragTarget(target);
+    if (!target) {
+      if (prepared) dispatch();
+      else if (!timer && !preparing) timer = setTimeout(prepare, 12);
+    }
+  }
+  async function prepare() {
+    timer = null;
+    if (target || signal.aborted) return;
+    // Only cross the file boundary once the user has actually started dragging.
+    preparing = true;
+    const result = await prepareAssetDrag(asset, { announceReady:false });
+    if (signal.aborted) return;
+    if (!result) { finish(); return; }
+    prepared = result;
+    dispatch();
+  }
+  try { element.setPointerCapture(pointerId); }
+  catch { finish(); showToast('拖动已中断，请重试。'); return; }
+  const listen = (node, name, fn) => node.addEventListener(name, fn, { capture:true, signal });
+  listen(document, 'pointermove', move);
+  listen(document, 'pointerup', event => {
+    if (event.pointerId !== pointerId || event.button !== 0) return;
+    const current = dragSource(session);
+    const dest = dragTarget(document.elementFromPoint(event.clientX, event.clientY), current);
+    finish();
+    if (dest) dropInLibrary(dest, current, event);
+    else if (current && dragPreparations.has(asset.id)) showToast('正在准备拖出副本，准备好后可再次拖动。');
+  });
+  for (const name of ['pointercancel','lostpointercapture']) {
+    listen(document, name, event => { if (event.pointerId === pointerId) finish(); });
+  }
+  listen(document, 'keydown', event => { if (event.key === 'Escape') finish(); });
+  window.addEventListener('blur', session.cancel, { signal });
+  move(start);
 }
 
 function bindAssetDrag(element, asset, { toCollection = false, collectionGrip = null, getAsset = () => assetById.get(asset.id) } = {}) {
@@ -2315,7 +2405,9 @@ function bindAssetDrag(element, asset, { toCollection = false, collectionGrip = 
     element.draggable = !!current && (current.available || canOrganize(current));
     pointerId = event.isTrusted && event.pointerType === 'mouse' && event.button === 0 ? event.pointerId : null;
   });
-  element.addEventListener('dragend', clearCollectionDrag);
+  element.addEventListener('dragend', () => {
+    if (collectionDrag?.source === element) clearCollectionDrag();
+  });
   element.addEventListener('dragstart', event => {
     const current = getAsset();
     if (!current) { event.preventDefault(); return; }
@@ -2327,7 +2419,8 @@ function bindAssetDrag(element, asset, { toCollection = false, collectionGrip = 
         showToast('请选中同一个素材库里的素材，再拖到该库的集合。');
         return;
       }
-      collectionDrag = { registrationId: current.sourceLibraryId, ids: assets.map(item => item.sourceAssetId), references: assets.map(item => item.id) };
+      clearCollectionDrag();
+      collectionDrag = { source:element, restore:liftDragSources(element,assets), registrationId: current.sourceLibraryId, ids: assets.map(item => item.sourceAssetId), references: assets.map(item => item.id) };
       event.dataTransfer.setData(collectionDragType, current.sourceLibraryId);
       event.dataTransfer.effectAllowed = 'copy';
       setCompactDragImage(event, element, assets);
@@ -2335,7 +2428,7 @@ function bindAssetDrag(element, asset, { toCollection = false, collectionGrip = 
     }
     event.preventDefault();
     if (!current.available || (batchMode && !event.altKey)) return;
-    void startPreparedAssetDrag(element, current, event.isTrusted ? pointerId : null);
+    startPreparedAssetDrag(element, current, event.isTrusted ? pointerId : null, event);
   });
 }
 
@@ -2350,22 +2443,32 @@ async function prepareAssetDrag(asset, { announceReady = true } = {}) {
     if (announceReady) showToast(dragReadyMessage(asset));
     return ready;
   }
-  if (preparingCopy) return null;
-  preparingCopy = asset.id;
-  showToast('正在准备拖出副本…');
-  try {
-    const result = await bridge.prepareDrag(asset.sourceAssetId, asset.sourceLibraryId);
-    if (!result.ok) {
-      showToast(result.message);
+  let pending = dragPreparations.get(asset.id);
+  if (!pending || pending.revision !== asset.sourceRevision) {
+    if (dragPreparations.size >= 2) {
+      showToast('已有两份拖出副本正在准备，稍后再试。');
       return null;
     }
-    const prepared = { revision: asset.sourceRevision, token: result.token, expiresAt: result.expiresAt };
-    if (preparedDragCopies.size >= 64) preparedDragCopies.delete(preparedDragCopies.keys().next().value);
-    preparedDragCopies.set(asset.id, prepared);
-    if (announceReady) showToast(dragReadyMessage(asset));
-    return prepared;
-  } catch { showToast('无法准备拖出副本，请刷新后重试。'); }
-  finally { preparingCopy = null; }
+    const task = { revision:asset.sourceRevision };
+    dragPreparations.set(asset.id, task);
+    task.promise = (async () => {
+      try {
+        const result = await bridge.prepareDrag(asset.sourceAssetId, asset.sourceLibraryId);
+        if (dragPreparations.get(asset.id) !== task || assetById.get(asset.id)?.sourceRevision !== asset.sourceRevision) return null;
+        if (!result.ok) { showToast(result.message); return null; }
+        const copy = { revision:asset.sourceRevision, token:result.token, expiresAt:result.expiresAt };
+        if (preparedDragCopies.size >= 64) preparedDragCopies.delete(preparedDragCopies.keys().next().value);
+        preparedDragCopies.set(asset.id, copy);
+        return copy;
+      } catch { showToast('无法准备拖出副本，请刷新后重试。'); return null; }
+      finally { if (dragPreparations.get(asset.id) === task) dragPreparations.delete(asset.id); }
+    })();
+    pending = task;
+  }
+  if (announceReady) showToast('正在准备拖出副本…');
+  const copy = await pending.promise;
+  if (copy && announceReady && !waitingDrag && !nativeDrag) showToast(dragReadyMessage(asset));
+  return copy;
 }
 
 async function retryAssetPreview(asset) {
@@ -7975,7 +8078,7 @@ function endSearchDrag() { searchShell.classList.remove('search-drop','search-re
 for (const name of ['dragenter','dragover','drop']) {
   window.addEventListener(name,event => {
     const dt = event.dataTransfer;
-    if (!dt || (!dt.types.includes('Files') && !collectionDrag && !nativeDragToken)) return;
+    if (!dt || (!dt.types.includes('Files') && !collectionDrag && !nativeDrag)) return;
     if (name === 'drop') endSearchDrag();
     else searchShell.classList.add('search-receptive');
     const target = event.target;
@@ -7985,9 +8088,10 @@ for (const name of ['dragenter','dragover','drop']) {
     window.dispatchEvent(new Event('jc-search-clear-import'));
     dt.dropEffect = 'copy';
     if (name !== 'drop') { searchShell.classList.add('search-drop'); return; }
-    const ready = nativeDragToken && [...preparedDragCopies].find(([,p])=>p.token===nativeDragToken);
+    const active = nativeDrag && dragSource(nativeDrag);
+    if (nativeDrag && !active) return;
     const refs = collectionDrag?.references.map(id => assetById.get(id)).filter(Boolean);
-    const source = ready ? assetById.get(ready[0]) : refs?.[0];
+    const source = active || refs?.[0];
     beginVisualDrop([...dt.files], source, { x:event.clientX, y:event.clientY }, refs);
   },true);
 }
@@ -8016,19 +8120,30 @@ function refreshDirectActions(a){
   save.hidden=!a.available;
 }
 
-bridge.onDragUnavailable?.(token => {
-  for (const [id, ready] of preparedDragCopies) if (ready.token === token) preparedDragCopies.delete(id);
-  showToast('拖出副本已变化，请重新准备。');
-});
-bridge.onDragConcluded?.(token => {
-  if (nativeDragToken === token) { nativeDragToken = undefined; endSearchDrag(); }
-});
+function concludeNativeDrag(token, status) {
+  if (nativeDrag?.token !== token) return;
+  nativeDrag.restore();
+  nativeDrag = null;
+  endSearchDrag();
+  setCollectionDropRow(null);
+  if (status === 'failed') showToast('拖出副本不可用，请重试。');
+  if (status === 'released') showToast('松手时副本尚未就绪，可先用 Ctrl+Shift+D 准备副本。');
+}
+bridge.onDragUnavailable?.(token => concludeNativeDrag(token, 'failed'));
+bridge.onDragConcluded?.(concludeNativeDrag);
+window.addEventListener('blur', clearCollectionDrag);
 for (const name of ['dragenter', 'dragover', 'drop']) {
   document.addEventListener(name, event => {
-    if (!nativeDragToken || !event.dataTransfer?.types.includes('Files')) return;
+    if (!nativeDrag || !event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    event.dataTransfer.dropEffect = 'none';
+    const asset = dragSource(nativeDrag);
+    const dest = dragTarget(event.target, asset);
+    event.dataTransfer.dropEffect = dest ? 'copy' : 'none';
+    if (name === 'drop') {
+      setCollectionDropRow(null);
+      if (dest) dropInLibrary(dest, asset, event);
+    } else showDragTarget(dest);
   }, true);
 }
 bridge.onStateChange?.(next => {

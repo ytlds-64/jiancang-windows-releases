@@ -1,0 +1,27 @@
+/* Move the picture, not the virtualized card's layout or focus ring. */
+.asset-card.asset-drag-source .asset-frame,
+.preview-stage.asset-drag-source {
+  opacity: .46;
+  cursor: grabbing;
+}
+.asset-drag-float {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 100px;
+  height: 100px;
+  pointer-events: none;
+  z-index: 2147483647;
+}
+.asset-drag-float:not(.is-waiting) { left: -150px; }
+@media (prefers-reduced-motion: no-preference) {
+  .asset-card.asset-card .asset-frame, .preview-stage {
+    transition: scale .15s cubic-bezier(.18,.7,.2,1), opacity .14s ease, translate .16s cubic-bezier(.18,.7,.2,1);
+  }
+  .asset-card.asset-card.asset-drag-source .asset-frame,
+  .preview-stage.asset-drag-source {
+    translate: 0 -2px;
+    scale: .975;
+  }
+  .asset-drag-float.is-waiting { animation: asset-lift .13s cubic-bezier(.19,.78,.17,1) both; }
+  @keyframes asset-lift { from { scale: .88; opacity: .72; } to { scale: 1; opacity: 1; } }
+}

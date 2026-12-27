@@ -59,7 +59,7 @@ contextBridge.exposeInMainWorld('jiancang', {
     return () => ipcRenderer.removeListener('asset:drag-unavailable', forward);
   },
   onDragConcluded: listener => {
-    const forward = (_event, token) => listener(token);
+    const forward = (_event, token, status) => listener(token, status);
     ipcRenderer.on('asset:drag-concluded', forward);
     return () => ipcRenderer.removeListener('asset:drag-concluded', forward);
   },

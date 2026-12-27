@@ -360,7 +360,7 @@ fn shell_transfer(
     file: &Path,
     drag: bool,
     preview: Option<&DragPreview>,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     use windows::core::HSTRING;
     use windows::Win32::System::Com::{IBindCtx, IDataObject};
     use windows::Win32::System::Ole::{
@@ -381,7 +381,7 @@ fn shell_transfer(
             GetAsyncKeyState(i32::from(button.0)) < 0
         };
         if drag && !primary_is_down() {
-            return Ok(());
+            return Ok("released");
         }
         OleInitialize(None).map_err(|_| "Windows 暂时无法使用文件拖放或剪贴板。")?;
         let _apartment = OleApartment;
@@ -395,17 +395,18 @@ fn shell_transfer(
             let hwnd = window.hwnd().map_err(|_| "无法取得见藏窗口。")?;
             attach_drag_preview(&item, &data, preview, window.scale_factor().unwrap_or(1.0));
             if !primary_is_down() {
-                return Ok(());
+                return Ok("released");
             }
-            SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY)
+            let effect = SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY)
                 .map_err(|_| "Windows 无法开始拖出。")?;
+            return Ok(if effect.0 == 0 { "cancelled" } else { "dropped" });
         } else {
             OleSetClipboard(&data)
                 .and_then(|()| OleFlushClipboard())
                 .map_err(|_| "剪贴板正忙，请重试复制。")?;
         }
     }
-    Ok(())
+    Ok("copied")
 }
 
 pub async fn transfer_file(
@@ -440,9 +441,9 @@ pub async fn transfer_file(
             .await
             .map_err(|_| "文件传输已结束。")?
             .map_err(|_| "文件传输已结束。")?;
-        shell_result?;
+        let status = shell_result?;
         return Ok(if drag {
-            json!({"ok": true})
+            json!({"ok": true, "status": status})
         } else {
             json!({"ok": true, "message": "文件已复制，可在资源管理器或支持文件粘贴的应用中粘贴。"})
         });

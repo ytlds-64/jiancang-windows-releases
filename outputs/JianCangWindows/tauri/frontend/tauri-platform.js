@@ -525,9 +525,12 @@
     send(name, token, thumbnail) {
       if (name !== 'asset:start-drag' || transferringFile) return;
       transferringFile = true;
-      void call(name, [token, thumbnail ?? null]).catch(() => publish('asset:drag-unavailable', token)).finally(() => {
+      let status;
+      void call(name, [token, thumbnail ?? null]).then(result => {
+        status = result?.status;
+      }).catch(() => publish('asset:drag-unavailable', token)).finally(() => {
         transferringFile = false;
-        publish('asset:drag-concluded', token);
+        publish('asset:drag-concluded', token, status);
       });
     },
   };
