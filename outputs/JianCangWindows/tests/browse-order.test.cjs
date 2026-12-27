@@ -65,3 +65,18 @@ test('metadata edits retain sorted order but ranked views use only current catal
   assert.deepEqual(scope.query(), [rows[2]]);
   assert.deepEqual(scope.query({ withoutSearch:true }), [rows[2], rows[0]]);
 });
+
+test('metadata-only refresh uses one dirty search row without rebuilding media or navigation',()=>{
+  const src=fs.readFileSync(path.join(__dirname,'../ui/renderer.js'),'utf8');
+  const delta=Function(src.slice(src.indexOf('function metadataDelta('),src.indexOf('function updateProjectedAssets('))+';return metadataDelta')();
+  const old=Array.from({length:20},(_,id)=>({id,tags:[],collectionIds:['a'],name:String(id)}));
+  const next=old.slice();
+  next[8]={...old[8],note:'new',favorite:true};
+  assert.deepEqual(delta(old,next),{changed:[8],favorite:1,untagged:0,tags:false});
+  next[9]={...old[9],tags:['tag']};
+  assert.equal(delta(old,next).untagged,-1);
+  for(const edit of [{trashed:true},{collectionIds:[]},{mediaRevision:'changed'},{id:'moved'}]){
+    next[9]={...old[9],...edit};
+    assert.equal(delta(old,next),null);
+  }
+});

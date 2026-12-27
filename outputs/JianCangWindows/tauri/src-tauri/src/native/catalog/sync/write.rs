@@ -400,6 +400,7 @@ pub(in super::super) fn mutate(
         return Ok(result);
     }
     if !history {
+        remember_fields(&store, &mut j, &edits, false);
         j["redo"] = json!([]);
         if !matches!(
             action,
@@ -699,6 +700,147 @@ pub(super) fn conflicts(store: &Store, writable: bool) -> Vec<Value> {
 // in the private write journal, never copies of notes supplied by the client.
 // A concurrent edit (even an identical value), deletion or incomplete replica
 // disables the entire batch. Undo publishes new causal records, never deletes.
+// Keep operation IDs only. Before/after values come from the immutable sync
+// log on every preview and again on apply, never from a renderer payload.
+fn remember_fields(store: &Store, j: &mut Value, edits: &[Value], merged: bool) {
+    let mut rows = Vec::new();
+    for edit in edits {
+        if edit["entityKind"] != "asset" {
+            continue;
+        }
+        let key = s(&edit["entityID"]);
+        let Some(entity) = store.assets.get(key) else {
+            continue;
+        };
+        let Some(changes) = edit["changes"].as_object() else {
+            return;
+        };
+        if changes.contains_key("life") || changes.contains_key("deletedAt") {
+            continue;
+        }
+        for field in changes
+            .keys()
+            .filter(|v| *v == "note" || v.starts_with("tag:") || v.starts_with("member:"))
+        {
+            if rows.len() >= 500 {
+                return;
+            }
+            let collection = field
+                .strip_prefix("member:")
+                .and_then(|k| store.collections.get(k));
+            rows.push(json!({"key":key,"field":field,"to":edit["id"],"from":entity.winner(&store.ops,field).map(|v|&v.id),
+                "life":entity.winner(&store.ops,"life").map(|v|&v.id),"trash":entity.winner(&store.ops,"deletedAt").map(|v|&v.id),
+                "collection":collection.and_then(|c|c.winner(&store.ops,"life")).map(|v|&v.id)}));
+        }
+    }
+    if rows.is_empty() || serde_json::to_vec(&rows).map_or(true, |v| v.len() > 256 * 1024) {
+        return;
+    }
+    if !j["fieldHistory"].is_array() {
+        j["fieldHistory"] = json!([])
+    }
+    if let Some(list) = j["fieldHistory"].as_array_mut() {
+        list.push(json!({"id":id(),"time":millis(),"merged":merged,"items":rows}));
+        if list.len() > 20 {
+            list.remove(0);
+        }
+    }
+}
+fn field_history(store: &Store, j: &Value, batch: Option<&str>) -> Vec<Value> {
+    if ids(&j["fieldHistory"]).is_empty() || !ids(&j["pending"]).is_empty() {
+        return vec![];
+    }
+    let ops: HashMap<_, _> = store
+        .ops
+        .iter()
+        .map(|op| (op.id.as_str(), op.as_ref()))
+        .collect();
+    let mut output = vec![];
+    let mut bytes = 0usize;
+    for saved in ids(&j["fieldHistory"])
+        .iter()
+        .rev()
+        .filter(|b| batch.is_none_or(|id| b["id"] == id))
+    {
+        let mut verified = true;
+        let mut items = vec![];
+        for row in ids(&saved["items"]) {
+            let key = s(&row["key"]);
+            let field = s(&row["field"]);
+            let Some(entity) = store.assets.get(key) else {
+                verified = false;
+                continue;
+            };
+            let Some(change) = ops.get(s(&row["to"])) else {
+                verified = false;
+                continue;
+            };
+            let old = ops.get(s(&row["from"]));
+            let before = if let Some(previous) = old {
+                if previous.kind != "asset"
+                    || previous.key != key
+                    || !dominates(&change.clock, &previous.clock)
+                {
+                    verified = false;
+                }
+                previous.changes.get(field).cloned().unwrap_or_default()
+            } else {
+                if !row["from"].is_null() || field == "note" {
+                    verified = false;
+                }
+                json!(false)
+            };
+            let current = change.changes.get(field).cloned().unwrap_or_default();
+            let single = |name: &str, id: &Value| {
+                entity.fields.get(name).is_some_and(|rows| rows.len() == 1)
+                    && entity
+                        .winner(&store.ops, name)
+                        .is_some_and(|op| op.id == *id)
+            };
+            verified &= change.kind == "asset"
+                && change.key == key
+                && change.device == j["device"]
+                && single(field, &row["to"])
+                && single("life", &row["life"])
+                && single("deletedAt", &row["trash"])
+                && entity.get(&store.ops, "life") == true
+                && entity.get(&store.ops, "deletedAt").is_null();
+            let label = if let Some(c) = field.strip_prefix("member:") {
+                verified &= store.collections.get(c).is_some_and(|e| {
+                    e.fields.get("life").is_some_and(|rows| rows.len() == 1)
+                        && e.winner(&store.ops, "life")
+                            .is_some_and(|op| op.id == row["collection"])
+                        && e.get(&store.ops, "life") == true
+                });
+                format!("集合 · {}", s(&store.data["collections"][c]["name"]))
+            } else if let Some(tag) = field.strip_prefix("tag:") {
+                format!("标签 · {tag}")
+            } else if field == "note" {
+                "备注".to_owned()
+            } else {
+                verified = false;
+                continue;
+            };
+            verified &= if field == "note" {
+                before.is_string() && current.is_string()
+            } else {
+                before.is_boolean() && current.is_boolean()
+            };
+            items.push(json!({"name":entity.get(&store.ops,"name"),"key":key,"field":field,"label":label,"before":before,"current":current}));
+        }
+        if items.is_empty() {
+            continue;
+        }
+        let item = json!({"id":saved["id"],"time":saved["time"],"device":j["device"],"merged":saved["merged"],"available":verified,"items":items});
+        bytes += item.to_string().len();
+        if bytes > 4 * 1024 * 1024 {
+            break;
+        }
+        output.push(item);
+    }
+    output
+}
+
 fn merged_note_preview(store: &Store, journal: &Value) -> Option<Value> {
     let saved = &journal["mergedNotesUndo"];
     let entries = ids(&saved["items"]);
@@ -775,6 +917,38 @@ pub(in super::super) fn command(
         publish_queue(root, e, profile, &mut j, &store)?;
         return Ok(json!({"ok":true,"pending":0}));
     }
+    if name == "sync-conflicts:resolve" && b["action"] == "undoFieldBatch" {
+        store.check(e)?;
+        let batch = s(&b["batchId"]);
+        let preview = field_history(&store, &j, Some(batch))
+            .pop()
+            .filter(|x| x["available"] == true)
+            .ok_or("版本已变化，无法安全撤回这一批。请刷新查看，当前内容已保留。")?;
+        let mut rows: BTreeMap<&str, Value> = BTreeMap::new();
+        for item in ids(&preview["items"]) {
+            let key = s(&item["key"]);
+            let field = s(&item["field"]);
+            rows.entry(key).or_insert_with(|| json!({}))[field] = wrap(field, &item["before"]);
+        }
+        let count = rows.len();
+        let mut edits = Vec::new();
+        for (key, changes) in rows {
+            edits.push(record(
+                "asset",
+                key,
+                changes,
+                original_descriptor(&store, key)?,
+            ));
+        }
+        assemble(&store, e, &mut j, edits)?;
+        if let Some(rows) = j["fieldHistory"].as_array_mut() {
+            rows.retain(|row| row["id"] != batch);
+        }
+        // A selective reversal branches from the current state.
+        j["redo"] = json!([]);
+        transact(root, e, profile, &mut j, &store)?;
+        return Ok(json!({"ok":true,"count":count}));
+    }
     if name == "sync-conflicts:resolve" && b["action"] == "undoMergedNotes" {
         store.check(e)?;
         let preview = merged_note_preview(&store, &j)
@@ -808,7 +982,7 @@ pub(in super::super) fn command(
             None
         };
         return Ok(
-            json!({"mergedNotesUndo":undo,"format":store.header["version"],"total":total,"truncated":total>issues.len(),"conflicts":issues,"logIncomplete":store.waiting>0}),
+            json!({"fieldHistory":if writable {field_history(&store,&j,None)}else{vec![]},"mergedNotesUndo":undo,"format":store.header["version"],"total":total,"truncated":total>issues.len(),"conflicts":issues,"logIncomplete":store.waiting>0}),
         );
     }
     let commands = match name {
@@ -887,6 +1061,7 @@ pub(in super::super) fn command(
         }
         results.push(json!({"signature":row["signature"],"status":"resolved","acknowledged":ack}))
     }
+    remember_fields(&store, &mut j, &edits, !merged_notes.is_empty());
     assemble(&store, e, &mut j, edits)?;
     if !merged_notes.is_empty() {
         j["mergedNotesUndo"] = json!({"id":id(),"items":merged_notes});

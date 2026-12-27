@@ -518,7 +518,10 @@
         detail.append(select);
       }
       showReason();
-      detail.append(reason);
+      const explanation = element('details', { class: 'curation-why' });
+      const heading = element('summary', {}, '建议依据');
+      explanation.append(heading, reason);
+      detail.append(explanation);
       const choices = element('div', { class: 'curation-tags', role: 'group', 'aria-label': asset.name + ' 的建议标签' });
       for (const { name, count, source } of suggestions) {
         const label = element('label', { title: count ? '集合内 ' + samples + ' 份已标注素材中，有 ' + count +
@@ -1476,10 +1479,14 @@
       }
       const mode = matchMode.select.value || 'similar', combine = combineMode.select.value || 'any';
       const excluded = new Set(references.map(asset => asset.id).filter(Boolean));
-      const posts = references.map(asset => window.jianCangPostKey?.(asset.sourceURL));
+      const groupOf = options.groupKey ?? (asset => window.jianCangPostKey?.(asset.sourceURL));
+      const posts = references.map(groupOf);
+      const useGroups = mode !== 'strict' && posts.some(Boolean);
       const result={current, references, mode, combine, name:references.length > 1 ? references.length + ' 张参考图' : current.name,id:current.id,ranks:new Map(),scores:new Map(),pending:true};
       // Opening the inline filter editor must not cancel pending reference batches.
       const alive=()=>similar===result;
+      result.reasons = new Map();
+      result.unanalyzed = 0;
       result.sample=current.thumbnail;
       if(!result.sample && current.id && options.thumbnailURL){
         result.sample=element('img',{alt:'参考图',src:options.thumbnailURL(current)});
@@ -1512,11 +1519,13 @@
         }
         if(!alive())return;
         const assets=usableAssets(), missing=[];
+        result.scopeCount=assets.length;
         const order = window.jianCangRanking.orderedResults();
-        let last=0, dirty=false;
+        let last=0, dirty=false, assessed=0;
         function show(done=false) {
           if(!alive() || (!done && (!dirty || performance.now()-last<220 && result.ranks.size)))return;
           result.pending=!done;
+          result.awaiting=done ? 0 : missing.length-assessed;
           if (dirty) result.ranks = order.publish();
           last=performance.now(); dirty=false;
           renderChips();onChange({refresh:true, partial:!done});
@@ -1528,11 +1537,19 @@
           for (const [index,asset] of batch.entries()) {
             if (excluded.has(asset.id)) continue;
             const row = cachedRecord(asset);
+            const post = useGroups && groupOf(asset);
+            const linked = post && (combine==='all' ? posts.every(key=>key===post) : posts.includes(post));
             if (!row) {
               if (collectMissing && canAnalyze(asset) && failedRecords.get(asset.id)!==refFor(asset).revision) missing.push(asset);
+              else {
+                result.unanalyzed++;
+                if (linked) {
+                  result.reasons.set(asset.id,'同组 · 待分析');
+                  ordered.push([index,.55]);
+                }
+              }
               continue;
             }
-            const post = mode === 'series' && window.jianCangPostKey?.(asset.sourceURL);
             const entry = { index, row, post };
             // Preserve strict, exact, same-post and legacy descriptor semantics.
             // Those exceptions take the original JS path, including multi-ref AND.
@@ -1555,14 +1572,21 @@
             }
           }
           for (const { index,row,post } of fallback) {
-            let score = combine === 'all' ? 1 : 0;
+            let score = combine === 'all' ? 1 : 0, grouped=false;
             for (const [i,q] of queries.entries()) {
-              const value = post && post === posts[i] ? .99 : affinity(q,row,!!current.previewPNG,mode);
+              const linked = post && post === posts[i];
+              grouped ||= !!linked;
+              const evidence = affinity(q,row,!!current.previewPNG,mode);
+              // A known group can rescue a miss but is not a pixel score.
+              const value = linked ? Math.max(mode==='series' ? .99 : .61,evidence) : evidence;
               score = combine === 'all' ? Math.min(score, value) : Math.max(score, value);
             }
-            if(score>0) ordered.push([index,score]);
+            if(score>0) {
+              if(grouped && score<1)result.reasons.set(batch[index].id,'同组');
+              ordered.push([index,score]);
+            }
           }
-          if (fallback.length) ordered.sort((a,b)=>b[1]-a[1] || a[0]-b[0]);
+          if (fallback.length || ordered.length>0 && useGroups) ordered.sort((a,b)=>b[1]-a[1] || a[0]-b[0]);
           if (ordered.length) {
             order.append(ordered.map(([index,score]) => {
               const id = batch[index].id;
@@ -1593,7 +1617,7 @@
           const todo=missingRecords(batch);
           if(todo.length) await indexBatch(todo,alive);
           if(!alive())return;
-          await rankBatch(batch,false);show();
+          await rankBatch(batch,false);assessed+=batch.length;show();
         }
         if (!alive()) return;
         show(true);

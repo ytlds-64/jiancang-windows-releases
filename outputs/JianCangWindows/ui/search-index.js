@@ -92,13 +92,22 @@
       } finally { running = false; }
     }
 
-    function setAssets(assets) {
+    function setAssets(assets, changes) {
       if (assets === catalog) return;
       // A metadata-only edit replaces the projected JS objects. Retain the
       // Rust session only if every stable ID still owns exactly the same bit.
       // Unvisited rows use synchronous JS until the incremental pass binds them.
       if (active?.started && !active.failed && assets?.length === active.size &&
           assets.every((row,i) => row?.id && row.id === catalog[i].id)) {
+        if(Array.isArray(changes) && active.cursor===active.size) {
+          // The caller verified media, shape and IDs. A copied JS row still
+          // needs its bit position; only modified text must be normalized.
+          for(let i=0;i<assets.length;i++)if(assets[i]!==catalog[i])active.ordinals.set(assets[i],i);
+          for(const i of changes)active.dirty.add(i);
+          catalog=active.assets=assets;
+          void pump();
+          return;
+        }
         catalog = active.assets = assets;
         active.ordinals = new WeakMap();
         active.cursor = 0;
@@ -134,7 +143,7 @@
       return (asset, text) => {
         if (active !== s || s.answer !== answer) return undefined;
         const i = s.ordinals.get(asset);
-        if (i === undefined || s.texts[i] === undefined) return undefined;
+        if (i === undefined || s.assets[i] !== asset || s.texts[i] === undefined) return undefined;
         // OCR and tag aliases may change in place. Match this row locally now
         // and coalesce updates into one patch after this render.
         if (s.texts[i] !== text) {

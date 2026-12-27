@@ -77,6 +77,13 @@
     const zoomTools = node('div', 'comparison-zoom-tools');
     zoomTools.append(zoomOut, zoomValue, zoomIn);
     toolbar.append(toggle, zoomTools, reset);
+    if (window.jianCangArtworkReview && items.every(item => item.asset)) {
+      const review = button('版本与审片');
+      review.onclick = () => window.jianCangArtworkReview.open(items.map(item => item.asset),{
+        selected:items.map(item => item.asset.sourceAssetId)
+      });
+      toolbar.append(review);
+    }
     const strip = node('div', 'comparison-strip');
     strip.classList.toggle('is-grid', items.length > 2);
     element.append(toolbar, strip);

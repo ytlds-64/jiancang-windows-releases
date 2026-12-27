@@ -52,24 +52,31 @@
       try { storage.setItem(pref, JSON.stringify({enabled, manual: [...manual], excluded: [...excluded], covers: [...covers]})); }
       catch { warn('分组设置仅在本次打开期间有效'); }
     }
+    function matchKey(asset) {
+      const { id, sourceURL, kind, sourceLibraryId } = asset;
+      if (!id || asset.trashed || asset.importing || excluded.has(id)) return;
+      let key = manual.get(id);
+      if (!key && sourceURL && (kind === 'image' || kind === 'video' || asset.extension === 'livp')) {
+        let entry = sources.get(id);
+        if (entry?.sourceURL !== sourceURL) {
+          entry = { sourceURL, key: postKey(sourceURL) };
+          sources.set(id, entry);
+        }
+        key = entry.key;
+      }
+      return key ? JSON.stringify([sourceLibraryId, key]) : undefined;
+    }
+    function expandHits() {
+      for (const [key, rows] of groups) if (rows.length > 1) expanded.add(key);
+    }
     function project(rows, flat = false) {
       groups.clear(); badges.clear(); keys.clear();
       if (!enabled || flat) return rows;
       if (sources.size > Math.max(1024, rows.length * 3)) sources.clear();
       for (const asset of rows) {
-        const { id, sourceURL, kind, sourceLibraryId } = asset;
-        if (asset.trashed || asset.importing || excluded.has(id)) continue;
-        let key = manual.get(id);
-        if (!key && sourceURL && (kind === 'image' || kind === 'video' || asset.extension === 'livp')) {
-          let entry = sources.get(id);
-          if (entry?.sourceURL !== sourceURL) {
-            entry = { sourceURL, key: postKey(sourceURL) };
-            sources.set(id, entry);
-          }
-          key = entry.key;
-        }
+        const { id } = asset;
+        const key = matchKey(asset);
         if (!key) continue;
-        key = JSON.stringify([sourceLibraryId, key]);
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(asset);
         keys.set(id, key);
@@ -180,7 +187,7 @@
       save();
       return true;
     }
-    return { project, selectGroup, collapsedMembers, badges, memberCovers, status, menuStatus, action, group, get enabled() { return enabled; },
+    return { matchKey, expandHits, project, selectGroup, collapsedMembers, badges, memberCovers, status, menuStatus, action, group, get enabled() { return enabled; },
       expandedKeys() { return [...expanded].slice(-256); },
       restoreExpanded(keys) {
         expanded.clear();

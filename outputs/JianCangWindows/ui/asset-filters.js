@@ -379,9 +379,10 @@
       return Array.from(selectedTags.keys()).every(key => keys.has(key));
     }
 
-    function updateAssets(assets) {
+    function updateAssets(assets, {sameChoices=false}={}) {
       if (assets === lastAssets) return;
       lastAssets = assets;
+      if (sameChoices) return;
       const nextFormats = new Set();
       const nextTags = new Map();
       for (const asset of assets || []) {

@@ -111,7 +111,13 @@
       render();
       if (reviewing) detail.querySelector('h3')?.focus({preventScroll:true});
     });
-    tools.append(selectAllLabel, clear, undo, refresh);
+    const history = button('批次历史', 'outline-button', () => {
+      if (working) return;
+      historyItem = historyItem ? null : view?.fieldHistory?.[0];
+      render();
+      if (historyItem) detail.querySelector('select')?.focus({preventScroll:true});
+    });
+    tools.append(selectAllLabel, clear, history, undo, refresh);
     overview.append(summary, tools);
     const layout = element('div', 'sync-conflicts-layout');
     const list = element('nav', 'sync-conflicts-list');
@@ -122,7 +128,7 @@
     const message = element('p', 'sync-conflicts-message');
     message.setAttribute('role', 'status');
     const apply = button('处理所选冲突', 'primary-button', () => {
-      if (reviewing) void restoreMergedNotes();
+      if (reviewing || historyItem) void restoreMergedNotes();
       else void resolve();
     });
     footer.append(message, apply);
@@ -137,7 +143,7 @@
     const rows = new Map();
     let guidance = '';
     let working = false;
-    let reviewing = false;
+    let reviewing = false, historyItem = null;
     let request = 0;
 
     function setWorking(value) {
@@ -164,9 +170,21 @@
       const defaults = conflicts.filter(conflict => currentChoice(conflict));
       const selectedDefaults = defaults.filter(conflict => choices.has(conflict.signature)).length;
       const hasActions = conflicts.some(canEdit);
-      undo.hidden = !entry?.writable || !view?.mergedNotesUndo?.items?.length || !bridge.resolveSyncConflict;
+      history.hidden = reviewing || !entry?.writable || !view?.fieldHistory?.length || !bridge.resolveSyncConflict;
+      history.disabled = working;
+      history.textContent = historyItem ? '返回冲突列表' : '批次历史';
+      undo.hidden = !!historyItem || !entry?.writable || !view?.mergedNotesUndo?.items?.length || !bridge.resolveSyncConflict;
       undo.disabled = working;
       undo.textContent = reviewing ? '返回冲突列表' : '撤回上次合并…';
+      if (historyItem) {
+        selectAllLabel.hidden = clear.hidden = true;
+        apply.hidden = false;
+        apply.disabled = working || !historyItem.available;
+        apply.textContent = '确认撤回这批变更';
+        const picker = detail.querySelector('select');
+        if (picker) picker.disabled = working;
+        return;
+      }
       if (reviewing) {
         selectAllLabel.hidden = clear.hidden = true;
         apply.hidden = false;
@@ -216,7 +234,43 @@
     });
 
     function render() {
-      layout.classList.toggle('review-undo', reviewing);
+      layout.classList.toggle('review-undo', reviewing || !!historyItem);
+      if (historyItem) {
+        const batch = historyItem;
+        summary.textContent = (entry.name || '见藏同步库') + ' · 本机 ' + (batch.device || '').slice(0,8);
+        const picker = element('select','sync-history-picker');
+        picker.setAttribute('aria-label','选择本机变更批次');
+        for (const row of view.fieldHistory) {
+          const fields = [...new Set(row.items.map(item=>item.label.split(' · ')[0]))];
+          const option = element('option','',new Date(row.time).toLocaleString() + ' · ' +
+            (row.merged ? '合并备注' : fields.join('、')) + ' · ' + row.items.length + ' 项' + (row.available ? '' : ' · 有冲突'));
+          option.value = row.id;
+          picker.append(option);
+        }
+        picker.value = batch.id;
+        picker.addEventListener('change', () => {
+          if (working) return;
+          historyItem = view.fieldHistory.find(item=>item.id === picker.value);
+          render();
+          detail.querySelector('select')?.focus({preventScroll:true});
+        });
+        detail.replaceChildren(picker, element('p','sync-conflicts-note', batch.available ?
+          '仅撤回列出的标签、集合归属或备注。将新增同步记录，保留其他修改。' :
+          '此批次已有后续编辑、冲突或失效的集合。以下为当时的变更记录，整批保留不动。'));
+        for (const item of batch.items) {
+          const compare = element('div','sync-conflict-comparison');
+          const text = value => value === true ? '有' : value === false ? '无' : value || '（空）';
+          for (const [label,value] of [['变更后',item.current], [batch.available ? '撤回后' : '变更前',item.before]]) {
+            const column = element('div','sync-conflict-column');
+            column.append(element('h4','',label), element('div','sync-candidate-value',text(value)));
+            compare.append(column);
+          }
+          detail.append(element('h4','sync-undo-name',item.name+' · '+item.label),compare);
+        }
+        detail.scrollTop = 0;
+        updateControls();
+        return;
+      }
       if (reviewing) {
         const items = view.mergedNotesUndo.items;
         summary.textContent = (entry.name || '见藏同步库') + ' · ' + counts.format(items.length) + ' 份备注';
@@ -335,7 +389,7 @@
             conflict.candidates.push({ choiceId: 'merge-notes', value: conflict.mergedNote, selectable: true });
           }
         }
-        reviewing = false;
+        reviewing = false; historyItem = null;
         view = result;
         active = view.conflicts.find(conflict => conflict.signature === previous?.signature) ?? view.conflicts[0];
         const available = new Map(view.conflicts.map(conflict => [conflict.signature, conflict]));
@@ -364,20 +418,20 @@
     }
 
     async function restoreMergedNotes() {
-      const batchId = view?.mergedNotesUndo?.id;
-      if (working || !reviewing || !batchId || !entry.writable) return;
+      const batchId = historyItem?.id ?? view?.mergedNotesUndo?.id;
+      if (working || (!reviewing && !historyItem?.available) || !batchId || !entry.writable) return;
       close.disabled = true;
       setWorking(true);
       try {
-        const result = await bridge.resolveSyncConflict(entry.id, {action:'undoMergedNotes',batchId});
+        const result = await bridge.resolveSyncConflict(entry.id, {action:historyItem ? 'undoFieldBatch' : 'undoMergedNotes',batchId});
         if (!result?.ok) throw new Error(result?.message || '撤回失败，请刷新后重试。');
-        message.textContent = '已恢复 ' + counts.format(result.count) + ' 份备注，等待其他设备同步。';
+        message.textContent = historyItem ? '已撤回 ' + counts.format(result.count) + ' 份素材的变更，等待其他设备同步。' : '已恢复 ' + counts.format(result.count) + ' 份备注，等待其他设备同步。';
         notify?.(message.textContent);
       } catch (error) {
         message.textContent = error.message || '无法撤回合并，请刷新后重试。';
       } finally {
         // A retried or failed command must never reuse its old preview.
-        reviewing = false;
+        reviewing = false; historyItem = null;
         view.mergedNotesUndo = null;
         render();
         await load({afterWrite:true});
@@ -437,7 +491,7 @@
       open(nextEntry) {
         if (!nextEntry?.id || close.disabled) return;
         entry = nextEntry;
-        reviewing = false;
+        reviewing = false; historyItem = null;
         view = active = undefined;
         choices.clear();
         outcomes.clear();

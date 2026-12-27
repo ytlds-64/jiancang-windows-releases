@@ -784,7 +784,11 @@ impl Sample {
         let value = (0.64 * palette + 0.20 * layout + 0.16 * (1. - f64::from(d) / 64.)).min(0.99);
         if d <= 6 && layout >= 0.88 && palette > 0.33 {
             value.max(0.86)
-        } else if value >= if series { 0.77 } else { 0.69 } {
+        } else if value >= (if series { 0.77 } else { 0.69 })
+            || (palette >= 0.54 && layout >= 0.84 && d <= 34
+                && value >= (if series { 0.59 } else { 0.62 })
+                && self.regions.iter().zip(other.regions).filter(|(a, b)| a.abs_diff(*b) <= 15).take(8).count() == 8
+                && [self,other].iter().all(|sample|sample.palette.iter().filter(|(_,w)|*w>=0.08).take(3).count()==3)) {
             value
         } else {
             0.
@@ -920,6 +924,13 @@ fn ranking_allows_changed_pose_but_rejects_unrelated_colours() {
     assert_eq!(scored[1][0], 0.);
     assert!(scored[2].is_null());
     assert!(rank_samples(&q, &json!(vec![0; 257]), false).is_err());
+    let reference=json!([["0000000000000000",layout,[[225,210,200,0.32],[10,20,10,0.29],[30,160,180,0.39]]]]);
+    let sibling=json!(["ffffffff00000000",layout,[[225,210,200,0.32],[10,20,10,0.29],[190,25,100,0.39]]]);
+    let unrelated=json!(["ffffffff00000000",vec![2;16],sibling[2]]);
+    let result=rank_samples(&reference,&json!([sibling,unrelated]),false).unwrap();
+    let rescued=result[0][0].as_f64().unwrap();
+    assert!(rescued>0.62&&rescued<0.69);
+    assert_eq!(result[1][0],0.);
 }
 
 pub(super) fn handle(ctx: &Context, name: &str, args: &[V]) -> Res {

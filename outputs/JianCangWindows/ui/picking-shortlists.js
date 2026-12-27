@@ -68,8 +68,16 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
     createButton.disabled = !writable || loading;
     name.disabled = !writable || loading;
     list.replaceChildren();
+    const target = source && records.find(row => row.id === selectedID);
+    function reviewWorks(assets, selected) {
+      if (!window.jianCangArtworkReview || !assets.some(a => a && ['image','video'].includes(a.kind))) return;
+      list.append(button('版本与审片', () => window.jianCangArtworkReview.open(assets,{
+        selected, onExport: approved => { dialog.close(); onExport(approved); }
+      })));
+    }
+    if (!target) reviewWorks(pending.length ? pending : (typeof visibleAssets === 'undefined' ? [] : visibleAssets),
+      pending.map(a => a.sourceAssetId));
     if (!source) return;
-    const target = records.find(row => row.id === selectedID);
     const incoming = pendingEntries();
     if (target) {
       list.append(button('返回清单', () => { selectedID = null; render(); }));
@@ -84,6 +92,7 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       const review = handoff?.enabled(source) && window.jianCangBatchReview?.(target.document);
       const preselected = new Set(review?.selectedIDs || []);
       const chosen = new Set();
+      reviewWorks(loaded.map(([,asset]) => asset),chosen);
       if (review) {
         list.append(node('p', review.label + ' · 入选 ' + preselected.size + ' · 待复选 ' + review.revisitIDs.length +
           ' · 已看 ' + review.seenIDs.length + ' · ' + review.platform, 'muted'));

@@ -1136,7 +1136,14 @@
       remove.disabled = exporting;
       const canvas = button('自由排版', 'outline-button board-layout', () => openCanvas(board));
       canvas.disabled = png.disabled;
-      actions.append(remove, copy, select, canvas, png, pdf, project);
+      actions.append(remove, copy, select, canvas);
+      if (window.jianCangArtworkReview) {
+        const review = button('版本与审片','outline-button', () =>
+          window.jianCangArtworkReview.open(board.entries.map(entry => assetForEntry(entry)).filter(Boolean)));
+        review.disabled = png.disabled;
+        actions.append(review);
+      }
+      actions.append(png, pdf, project);
       if (exportOriginals) actions.append(originals);
       if (!board.shared && syncLibraries().length) {
         const share = button('同步到资料库…', 'outline-button', () => chooseSyncLibrary(board));

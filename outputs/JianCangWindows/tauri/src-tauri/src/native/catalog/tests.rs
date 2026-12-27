@@ -585,3 +585,46 @@ fn merged_notes_undo_validates_batch_and_current_note_before_appending() {
         assert_eq!(fs::read(path).unwrap(), immutable);
     }
 }
+
+#[test]
+fn sync_field_history_reverts_only_verified_rows_and_preserves_newer_fields() {
+    let (_dir, mut c, source) = setup();
+    let (_base, k) = sync_catalog(&mut c, &source);
+    let group = c
+        .mutate(&k, &json!({"action":"createCollection","name":"样本集"}))
+        .unwrap()["id"]
+        .clone();
+    let asset = c.import(&k, None, &source).unwrap();
+    let key = s(&asset["id"]);
+    let history = |c: &mut Catalog| {
+        c.handle("sync-conflicts:list", &[json!(k)]).unwrap()["fieldHistory"].clone()
+    };
+    c.mutate(
+        &k,
+        &json!({"action":"edit","ids":[key],"addTags":["测试"],"addCollectionIds":[group]}),
+    )
+    .unwrap();
+    c.mutate(&k, &json!({"action":"edit","ids":[key],"note":"第一项"}))
+        .unwrap();
+    c = Catalog::open(c.profile()).unwrap();
+    let batches = history(&mut c);
+    assert_eq!(ids(&batches).len(), 2);
+    assert_eq!(batches[1]["available"], true);
+    let undo = |c: &mut Catalog, i: usize| {
+        c.handle("sync-conflicts:resolve",&[json!(k),json!({"action":"undoFieldBatch","batchId":batches[i]["id"],"before":"不采纳传入的内容"})])
+    };
+    c.mutate(
+        &k,
+        &json!({"action":"edit","ids":[key],"note":"后来编辑","rating":4}),
+    )
+    .unwrap();
+    assert_eq!(history(&mut c)[1]["available"], false);
+    assert!(undo(&mut c, 0).is_err());
+    assert_eq!(undo(&mut c, 1).unwrap()["count"], 1);
+    let current = c.asset(&k, key).unwrap();
+    assert_eq!(current["note"], "后来编辑");
+    assert_eq!(current["rating"], 4);
+    assert_eq!(current["tags"], json!([]));
+    assert_eq!(current["collectionIds"], json!([]));
+    assert!(undo(&mut c, 1).is_err());
+}

@@ -33,3 +33,13 @@ test('cross-device project resolves by hash, ignores local settings and rejects 
   }
   assert.throws(()=>readWorkspace({...doc,pickHashes:[]}));
 });
+
+test('pose changes admit a borderline palette only with independent layout evidence',()=>{
+  const a={regions:Array(16).fill(122),colors:[[225,210,200],[10,20,10],[30,160,180]],paletteWeights:[.32,.29,.39]};
+  const b={...a,colors:[[225,210,200],[10,20,10],[190,25,100]]};
+  const score=visualSimilarity(a,b,32,'similar');
+  assert(score>.62 && score<.69);
+  assert.equal(visualSimilarity(a,{...b,regions:Array(16).fill(2)},32,'similar'),0);
+  assert.equal(visualSimilarity(a,b,40,'similar'),0);
+  assert.equal(visualSimilarity(a,{...b,regions:Array(16).fill(100)},32,'similar'),0);
+});

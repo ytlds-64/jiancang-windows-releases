@@ -239,3 +239,40 @@ test('stable catalog replacement patches only the changed text, moving one ID re
   assert.equal(calls.filter(x=>x.op==='reset').length,2);
   engine.setAssets(null);
 });
+
+test('picture and text scopes separate colour from OCR and restore mixed reasons',()=>{
+  const {search}=harness(null,require('../ui/smart-curation.js'));
+  const rows=[
+    {kind:'image',name:'a',tags:[],record:{primaryColor:'#ffffff'}},
+    {kind:'image',name:'b',tags:[],ocr:'白色',record:{text:'白色',primaryColor:'#222222'}},
+    {kind:'image',name:'c',tags:['白色'],record:{primaryColor:'#ffffff'}},
+    {kind:'image',name:'d',tags:[],record:{title:'白色'}},
+  ];
+  for(const [field,expected] of [['all','abcd'],['picture','acd'],['text','bc'],['all','abcd']]){
+    search.restore('白色',field);
+    assert.equal(rows.filter(search.matcher()).map(a=>a.name).join(''),expected);
+  }
+  assert.equal(search.excerpt(rows[2]).label,'画面 + 标签');
+  search.restore('白色','picture');
+  assert.equal(search.excerpt(rows[1]),null);
+  assert.equal(search.excerpt(rows[2]).label,'画面');
+});
+
+test('known one-row edit normalizes only one ordinal and invalidates the old object', async()=>{
+  const {run,calls}=reference();
+  let normalized=0;
+  const engine=scripts({}).createJianCangSearchIndex(run,row=>{normalized++;return row.name;});
+  const entries=database().map((row,i)=>({...row,id:'a:'+i}));
+  const terms=[{text:'edited',excluded:false}];
+  engine.setAssets(entries);
+  await until(()=>engine.prepare(terms));
+  const next=entries.slice();
+  next[413]={...entries[413],name:'edited'};
+  normalized=0;
+  engine.setAssets(next,[413]);
+  const read=await until(()=>engine.prepare(terms));
+  assert.equal(read(next[413],'edited'),true);
+  assert.equal(read(entries[413],entries[413].name),undefined);
+  assert.equal(normalized,1);
+  assert.equal(calls.filter(r=>r.op==='reset').length,1);
+});

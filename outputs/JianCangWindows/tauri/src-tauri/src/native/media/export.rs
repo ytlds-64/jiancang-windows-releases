@@ -497,6 +497,13 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
     if !plan && convert_images {
         put(ctx, "conversion-cancel", Value::Null);
     }
+    let plan_available = if plan && !convert_images && options["destinationToken"].is_string() {
+        let parent = chosen(ctx, &options["destinationToken"])?;
+        delivery::destination(ctx, &parent, options)?;
+        delivery::space(&parent)
+    } else {
+        None
+    };
     let directory = if plan {
         if convert_images && !options["destinationToken"].is_null() {
             Some(chosen(ctx, &options["destinationToken"])?)
@@ -510,16 +517,22 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
         Some(if convert_images {
             dest
         } else {
-            new_dir(&dest, "见藏导出")?
+            match delivery::destination(ctx, &dest, options)? {
+                Some(directory) => directory,
+                None => new_dir(&dest, "见藏导出")?,
+            }
         })
     };
     let mut checkpoint = if op == "structured-export:start" && !convert_images {
-        Some(delivery::Checkpoint::begin(ctx, refs, options)?)
+        let mut job = delivery::Checkpoint::begin(ctx, refs, options)?;
+        job.bind(ctx, directory.as_deref().ok_or(INVALID)?)?;
+        Some(job)
     } else {
         None
     };
     let mut paused = false;
-    let mut required_bytes=0u64;
+    let mut reused = 0usize;
+    let mut required_bytes = 0u64;
     let mut names: HashMap<String, HashSet<String>> = HashMap::new();
     let mut folders: BTreeMap<String, String> = BTreeMap::new();
     let mut failures = vec![];
@@ -529,7 +542,7 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
     let (mut available, mut renamed, mut written) = (0usize, 0, 0);
     let mut filenames = vec![];
     let mut examples = vec![];
-    let mut manifest="\u{feff}素材名称,素材库,所属集合,格式,大小（字节）,尺寸,创建时间,导入时间,标签,评分,收藏,备注,来源网址,相对文件路径,导出结果,灵感板顺序,灵感板备注\r\n".to_string();
+    let mut manifest="\u{feff}素材名称,素材库,所属集合,格式,大小（字节）,尺寸,创建时间,导入时间,标签,评分,收藏,备注,来源网址,相对文件路径,导出结果,灵感板顺序,灵感板备注,原件版本,SHA-256\r\n".to_string();
     for (i, item) in refs.iter().enumerate() {
         if checkpoint.is_some() && (ctx.stopped() || get(ctx, "export-pause") == true) {
             paused = true;
@@ -658,8 +671,10 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
                 renamed += 1;
             }
             available += 1;
-            required_bytes=required_bytes.saturating_add(u(&asset["byteCount"]));
-            let proposed = if folder.is_empty() {
+            required_bytes = required_bytes.saturating_add(u(&asset["byteCount"]));
+            let proposed = if let Some(prior) = checkpoint.as_ref().and_then(|j| j.prior(i)) {
+                prior.to_owned()
+            } else if folder.is_empty() {
                 leaf
             } else {
                 format!("{folder}/{leaf}")
@@ -678,6 +693,10 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
             let source = ctx.library()?.original(r, id)?;
             if convert_images {
                 convert(ctx, &source, &target, conversion)?
+            } else if let Some(job) = checkpoint.as_mut() {
+                if job.transfer(i, &asset, &proposed, &source, &target)? {
+                    reused += 1;
+                }
             } else {
                 copy(&source, &target)?
             }
@@ -687,11 +706,6 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
         })();
         if plan {
             continue;
-        }
-        if result.is_ok() {
-            if let Some(job) = checkpoint.as_mut() {
-                job.recorded(i)?;
-            }
         }
         if let Err(e) = &result {
             failures.push(json!({"name":name,"message":e}));
@@ -735,6 +749,11 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
                 result.err().unwrap_or_else(|| "已导出".into()),
                 display(&item["board"]["order"]),
                 display(&item["board"]["note"]),
+                display(&asset["mediaRevision"]),
+                checkpoint
+                    .as_ref()
+                    .map_or("", |job| job.digest(i))
+                    .to_owned(),
             ]);
         }
         put(
@@ -746,25 +765,38 @@ fn batch(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
     let total = seen.len();
     if plan {
         return Ok(
-            json!({"requiredBytes":required_bytes,"filenames":filenames,"renamed":renamed,"total":total,"available":available,"unavailable":total-available,"folderCount":folders_used.len(),"examples":examples}),
+            json!({"availableBytes":plan_available,"requiredBytes":required_bytes,"filenames":filenames,"renamed":renamed,"total":total,"available":available,"unavailable":total-available,"folderCount":folders_used.len(),"examples":examples}),
         );
     }
     let mut result = json!({"ok":written>0,"written":written,"failed":failures,"failedReferences":failed_refs,"total":refs.len(),"directory":directory,"manifest":null,"cancelled":convert_images&&get(ctx,"conversion-cancel")==true});
-    if meta {
-        match save(
-            &directory.ok_or(INVALID)?.join("素材清单.csv"),
-            manifest.as_bytes(),
-        ) {
+    if meta && failed_refs.is_empty() {
+        let path = directory.as_ref().ok_or(INVALID)?.join("素材清单.csv");
+        let saved = if path.exists()
+            && bounded(&path, manifest.len() as u64).is_ok_and(|v| v == manifest.as_bytes())
+        {
+            Ok(())
+        } else {
+            save(&path, manifest.as_bytes())
+        };
+        match saved {
             Ok(()) => result["manifest"] = json!("素材清单.csv"),
             Err(e) => result["manifestError"] = json!(e),
         }
     }
     if let Some(job) = checkpoint {
         result["paused"] = json!(paused);
-        if !failed_refs.is_empty() {
+        result["reused"] = json!(reused);
+        let mut finished = failed_refs.is_empty() && result["manifestError"].is_null();
+        if finished {
+            if let Err(e) = job.receipt(ctx, refs.len()) {
+                finished = false;
+                result["manifestError"] = json!(e);
+            }
+        }
+        if !finished {
             result["resume"] = json!(job.id);
         }
-        job.end(ctx, failed_refs.is_empty())?;
+        job.end(ctx, finished)?;
     }
     Ok(result)
 }
@@ -843,7 +875,7 @@ pub(super) fn handle(ctx: &Context, op: &str, args: &[Value]) -> Res<Value> {
             Ok(json!({"ok":true}))
         }
         "structured-export:pending" => delivery::pending(ctx),
-        "structured-export:recover" => delivery::read(ctx, id),
+        "structured-export:recover" => delivery::recover(ctx, id),
         "structured-export:discard" | "structured-export:enqueue" => {
             let _guard = EXPORT_LOCK.try_lock().map_err(|_| "请等待当前导出完成。")?;
             if op == "structured-export:discard" {
@@ -979,6 +1011,55 @@ fn export_metadata_drag_and_tool_conversions() {
     assert!(Path::new(s(&export["directory"]))
         .join("素材清单.csv")
         .is_file());
+    let receipt = delivery::pending(&ctx).unwrap()["recent"][0].clone();
+    let saved = delivery::recover(&ctx, s(&receipt["id"])).unwrap();
+    assert_eq!(
+        saved["items"][0]["sha256"],
+        sha256(&fs::read(&file).unwrap())
+    );
+    let flat = json!({"layout":"flat","includeMetadata":false});
+    for mode in ["interrupted", "missing", "changed"] {
+        let mut job = delivery::Checkpoint::begin(&ctx, refs.as_array().unwrap(), &flat).unwrap();
+        let dir = new_dir(&base, "见藏导出").unwrap();
+        job.bind(&ctx, &dir).unwrap();
+        let task = job.id.clone();
+        let mut resume = flat.clone();
+        resume["resume"] = json!(task);
+        assert!(delivery::destination(&ctx, &base.join("wrong"), &resume).is_err());
+        let target = dir.join("海报.png");
+        let asset = ctx.library().unwrap().asset(r, s(id)).unwrap();
+        let mut changed = asset.clone();
+        changed["mediaRevision"] = json!("changed");
+        assert!(job
+            .transfer(0, &changed, "海报.png", &file, &target)
+            .is_err());
+        assert!(!target.exists());
+        assert!(!job.transfer(0, &asset, "海报.png", &file, &target).unwrap());
+        drop(job); // crash after publication, before acknowledgement
+        if mode == "missing" {
+            fs::remove_file(&target).unwrap()
+        }
+        if mode == "changed" {
+            fs::write(&target, b"changed").unwrap()
+        }
+        let retry = handle(
+            &ctx,
+            "structured-export:start",
+            &[refs.clone(), resume, destination["token"].clone()],
+        )
+        .unwrap();
+        if mode == "changed" {
+            assert_eq!(retry["written"], 0);
+            assert_eq!(retry["resume"], task);
+            assert_eq!(fs::read(&target).unwrap(), b"changed");
+            delivery::remove(&ctx, &task).unwrap();
+        } else {
+            assert_eq!(retry["written"], 1, "{retry}");
+            assert_eq!(retry["reused"], if mode == "missing" { 0 } else { 1 });
+            assert_eq!(fs::read(&target).unwrap(), fs::read(&file).unwrap());
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
     let drag = handle(&ctx, "asset:prepare-drag", &[id.clone(), json!(r)]).unwrap();
     let paths = [drag["token"].clone()];
     let target = handle(&ctx, "file-transfer:drag-path", &paths).unwrap();

@@ -3,7 +3,7 @@
 (() => {
   const fields = new Map([
     ['all', '全部字段'], ['name', '名称'], ['tags', '标签'], ['note', '备注'], ['source', '来源网址'],
-    ['site', '来源网站'], ['ocr', '图片文字'], ['pdf', 'PDF 正文'],
+    ['site', '来源网站'], ['ocr', '图片文字'], ['pdf', 'PDF 正文'], ['picture', '只看画面'], ['text', '只看文字'],
   ]);
   const storageKey = 'jiancang.asset-search.v1';
   const maxRecent = 12;
@@ -61,6 +61,18 @@
     const trigger = shell.querySelector('#search-options-button');
     const triggerLabel = shell.querySelector('#search-field-label');
     const panel = shell.querySelector('#search-options');
+    const fieldList = panel.querySelector('.search-fields');
+    if (fieldList?.append) {
+      for (const key of ['picture','text']) {
+        if (fieldList.querySelector('[data-search-field="'+key+'"]')) continue;
+        const option=document.createElement('button');
+        option.type='button';
+        option.dataset.searchField=key;
+        option.textContent=fields.get(key);
+        option.title=key==='picture' ? '按本机颜色和画面分析记录查找' : '只按文字、标签、已识别文字和 PDF 正文查找';
+        fieldList.append(option);
+      }
+    }
     const scopes = Array.from(panel.querySelectorAll('[data-search-field]'));
     const recentList = panel.querySelector('#recent-searches');
     const recentEmpty = panel.querySelector('#recent-searches-empty');
@@ -76,9 +88,20 @@
     let timer;
     const normalizedAssets = new WeakMap();
     const visualMatches = new WeakMap();
+    function pictureMatcher(term) {
+      const direct = !term.literal && window.jianCangCuration?.directMatcher?.(term.text, true);
+      return (asset, record) => {
+        if (!record || !['image','video'].includes(asset.kind) && asset.extension !== 'livp') return false;
+        if (direct?.(asset, record)) return true;
+        if (!record.title && !record.topic && !record.reason && !record.tags?.length) return false;
+        const values=[record.title,record.topic,record.reason,...(record.tags || [])];
+        return values.some(value=>typeof value==='string' && normalize(value).includes(term.text));
+      };
+    }
     function visualHit(asset, text, term, test) {
       if (!test) return false;
       const record = visualRecord?.(asset);
+      if(test.captionOnly && !record?.title && !record?.topic && !record?.reason && !record?.tags?.length) return false;
       let cached = visualMatches.get(asset);
       // Visual records are replaced when their local analysis changes.
       // Text includes aliases, OCR, notes and tags that can change in place.
@@ -100,26 +123,27 @@
       const token = searchTerms(input.value).find(t => !t.excluded);
       const term = token?.text;
       if (!term) return null;
+      const picture = (field==='all' || field==='picture') && pictureMatcher(token)(asset,visualRecord?.(asset));
       const rows = [['name', asset.name], ['tags', ...(asset.tags ?? []), window.tagMemory?.searchText(asset, asset.sourceLibraryId)],
         ['note', asset.note], ['source', asset.sourceURL], ['site', sourceSite(asset.sourceURL)],
         ['extension', asset.extension], ['library', asset.sourceName], ['ocr', recognizedText(asset)]];
       for (const [key, ...values] of rows) {
-        if (field !== 'all' && key !== field) continue;
+        if (field !== 'all' && field !== 'text' && key !== field) continue;
         for (const value of values) {
           const text = normalize(value);
           const i = text.indexOf(term);
           if (i < 0) continue;
           const prefix = Array.from(text.slice(Math.max(0, i - 12), i)).slice(-5).join('');
-          return { label: fields.get(key) || (key === 'library' ? '素材库' : '类型'),
+          return { label: (picture ? '画面 + ' : '') + (fields.get(key) || (key === 'library' ? '素材库' : '类型')),
             before: (i > prefix.length ? '…' : '') + prefix, hit: term,
             after: Array.from(text.slice(i + term.length, i + term.length + 80)).slice(0, 34).join('') };
         }
       }
-      if (field === 'all' && !token.literal && window.jianCangCuration?.directMatcher?.(term)?.(asset, visualRecord?.(asset))) {
+      if (picture || field === 'all' && !token.literal && window.jianCangCuration?.directMatcher?.(term)?.(asset, visualRecord?.(asset))) {
         return { label: '画面', before: '', hit: term, after: '' };
       }
       const pdf = pdfMatch?.(asset);
-      return (field === 'pdf' || field === 'all') && pdf?.hits?.has(term)
+      return (field === 'pdf' || field === 'all' || field === 'text') && pdf?.hits?.has(term)
         ? { label: pdf.page ? 'PDF 第 ' + pdf.page + ' 页' : 'PDF 正文', before: '', hit: term, after: '' } : null;
     }
 
@@ -288,8 +312,8 @@
     update();
 
     return {
-      setAssets(assets) {
-        native?.setAssets(assets);
+      setAssets(assets, changes) {
+        native?.setAssets(assets,changes);
         if (assets && input.value) prefetch();
       },
       excerpt,
@@ -298,7 +322,7 @@
       fieldLabel: value => fields.get(validField(value)),
       restore,
       close,
-      pdfTerms() { return field === 'all' || field === 'pdf' ? searchTerms(input.value) : null; },
+      pdfTerms() { return field === 'all' || field === 'text' || field === 'pdf' ? searchTerms(input.value) : null; },
       matcher() {
         if (field === 'site') {
           if (!cleanQuery(input.value)) return null;
@@ -307,8 +331,21 @@
         }
         const terms = searchTerms(input.value);
         if (!terms.length) return null;
-        const scope = field;
-        const criteria = terms.map(term => scope === 'all' && !term.literal && window.jianCangCuration?.directMatcher?.(term.text));
+        if(field === 'picture'){
+          const tests = terms.map(pictureMatcher);
+          return asset => {
+            const record = visualRecord?.(asset);
+            return !!record && terms.every((term,i)=>tests[i](asset,record)!==term.excluded);
+          };
+        }
+        const scope = field==='text' ? 'all' : field;
+        const criteria = terms.map(term => {
+          if(field!=='all' || term.literal)return false;
+          const direct=window.jianCangCuration?.directMatcher?.(term.text);
+          const picture=pictureMatcher(term);
+          if(!direct){picture.captionOnly=true;return picture;}
+          return (asset, record) => direct(asset,record) || picture(asset,record);
+        });
         const indexed = scope === 'all' && native?.prepare(terms);
         const mayInclude = criteria.some((test, i) => test && !terms[i].excluded);
         const mayExclude = criteria.some((test, i) => test && terms[i].excluded);

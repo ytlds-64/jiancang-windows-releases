@@ -137,6 +137,7 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     if (!explicit && (!linked || lastId === asset.id)) return;
     lastId = asset.id;
     linked = true;
+    window.jianCangArtworkReview?.linkPlayback?.(asset);
     const index = previewIndices.get(asset.id);
     const data = { asset:asset.sourceAssetId, library:asset.sourceLibraryId, name:asset.name,
       present, position:index == null ? 0 : index+1, total:previewableAssets.length,
@@ -144,15 +145,25 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     pending = pending.then(async () => {
       if (!explicit && (!linked || lastId !== asset.id)) return;
       const result = await invoke('library_command', { name:explicit ? 'desktop-preview:open' : 'desktop-preview:update', args:[data] });
-      if (!result?.open) linked = false;
-    }).catch(error => { linked = false; if (explicit) showToast(String(error)); });
+      if (!result?.open && lastId === asset.id) {
+        linked = false;
+        window.jianCangArtworkReview?.linkPlayback?.(null);
+      }
+    }).catch(error => {
+      if (lastId === asset.id) { linked = false; window.jianCangArtworkReview?.linkPlayback?.(null); }
+      if (explicit) showToast(String(error));
+    });
   }
   function openPreview(asset, present = false) {
     stopHover();
     showItem(asset,true,present);
   }
   function follow(asset) { if (linked) showItem(asset,false); }
-  window.addEventListener('preview-closed', () => { linked = false; lastId = null; });
+  window.addEventListener('preview-closed', () => {
+    linked = false;
+    lastId = null;
+    window.jianCangArtworkReview?.linkPlayback?.(null);
+  });
   window.addEventListener('preview-step', event => {
     if (!linked || !previewableAssets.length || document.querySelector('dialog[open]')) return;
     const direction = event.detail === -1 ? -1 : 1;

@@ -20,7 +20,44 @@
     node.onclick = click;
     return node;
   }
+  let clock = null;
+  function followPlayback(media, path) {
+    if (!window.BroadcastChannel) return;
+    const channel = clock = new BroadcastChannel('jiancang.playback.v1' + path);
+    media.addEventListener('loadedmetadata', () => {
+      if (clock === channel) channel.postMessage('ready');
+    });
+    let blocked = false;
+    channel.onmessage = ({data}) => {
+      if (clock !== channel || !host.contains(media) || !media.readyState) return;
+      if (data?.action === 'release') {
+        media.pause();
+        media.controls = true;
+        return;
+      }
+      if (data?.action !== 'clock' || !Number.isFinite(data.time) || data.time < 0 ||
+          !Number.isFinite(data.rate) || data.rate < 0.0625 || data.rate > 16) return;
+      media.muted = true;
+      media.controls = blocked;
+      media.playbackRate = data.rate;
+      if (data.paused) media.pause();
+      if (Math.abs(media.currentTime - data.time) > (data.paused || data.seek ? 0.015 : 0.32)) {
+        media.currentTime = data.time;
+      }
+      if (!data.paused && media.paused && !blocked) {
+        media.play().catch(error => {
+          if (error.name === 'NotAllowedError' && clock === channel) {
+            blocked = true;
+            media.controls = true;
+            notify('请在副屏点击播放，以继续同步。');
+          }
+        });
+      }
+    };
+  }
   function dispose() {
+    clock?.close();
+    clock = null;
     pdf?.dispose();
     pdf = null;
     window.disposeJianCangTextPreview(host);
@@ -92,7 +129,10 @@
     } else {
       media.controls = true;
       media.preload = 'metadata';
-      if (item.kind === 'video') media.poster = origin + '/thumbnail' + item.path;
+      if (item.kind === 'video') {
+        media.poster = origin + '/thumbnail' + item.path;
+        followPlayback(media,item.path);
+      }
     }
     media.addEventListener('error', () => {
       if (!host.contains(media)) return;

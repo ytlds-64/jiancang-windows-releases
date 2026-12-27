@@ -112,3 +112,17 @@ test('metadata scope follows the projected collapsed cover and never changes exp
   stacks.project([a, c]);
   assert.deepEqual(stacks.collapsedMembers(cover.id), []);
 });
+
+test('expand matches respects library boundaries and detaching overrides a recognized post',()=>{
+  const model=setup().fresh();
+  const items=[0,1,2,3].map(row);
+  assert.equal(model.matchKey(items[0]),model.matchKey(items[1]));
+  assert.notEqual(model.matchKey({...items[1],sourceLibraryId:'B'}),model.matchKey(items[1]));
+  assert.equal(model.project(items).length,2);
+  model.expandHits();
+  assert.equal(model.project(items).length,4);
+  model.action(items[1].id,'stack-detach');
+  assert.equal(model.matchKey(items[1]),undefined);
+  model.group([items[0],items[2]]);
+  assert.equal(model.matchKey(items[0]),model.matchKey(items[2]));
+});

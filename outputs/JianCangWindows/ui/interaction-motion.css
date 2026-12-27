@@ -87,3 +87,45 @@
     }
   }
 }
+
+/* Density affects controls only. Never invalidate the virtual gallery's
+   card size, thumbnail measurements or the search field's anchor. */
+:root[data-density=cozy] .sidebar :is(.navigation-row,.navigation-button) { min-height:36px; }
+:root[data-density=compact] .sidebar :is(.navigation-row,.navigation-button) { min-height:29px; }
+:root[data-density=compact] .sidebar .navigation-button { font-size:13px; gap:7px; }
+:root[data-density=compact] :is(#curation-dialog,.sync-conflicts-dialog,.structured-export-dialog) .dialog-head { padding-block:10px; }
+:root[data-density=compact] #curation-dialog .curation-row { padding-block:7px; }
+:root[data-density=compact] #preview-panel .inspector-editor { gap:9px; }
+#curation-dialog .curation-why { font-size:12px; color:var(--muted); }
+#curation-dialog .curation-why summary { cursor:pointer; width:fit-content; padding:2px 0; }
+#curation-dialog .curation-why summary:hover { color:var(--ink); }
+#curation-dialog .curation-why[open] small { display:block; line-height:1.55; overflow-wrap:anywhere; white-space:normal; }
+#curation-dialog .curation-detail strong { font-weight:540; }
+#curation-dialog .curation-tags label { border-radius:6px; }
+#curation-dialog .curation-row:focus-within { box-shadow:inset 2px 0 var(--accent); }
+:is(dialog,.sidebar,.gallery-options) :is(button,summary,select):focus-visible {
+  outline:2px solid color-mix(in srgb, var(--accent) 80%, currentColor); outline-offset:-2px;
+}
+@media (pointer:coarse) {
+  :root[data-density] .sidebar :is(.navigation-row,.navigation-button) { min-height:42px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .sidebar .collection-toggle svg { transform-origin:center; }
+  .sidebar .collection-row.is-collection-drop-target .navigation-button svg {
+    animation:jc-folder-welcome 290ms var(--jc-glide) both;
+  }
+  @keyframes jc-folder-welcome { 0% {scale:.92;} 55% {scale:1.16;rotate:-6deg;} 100% {scale:1.04;} }
+  .asset-card[draggable=true]:active:not(.asset-drag-source) .asset-frame {
+    opacity:.87; scale:.989; transition-duration:75ms;
+  }
+  .asset-card[draggable=true].asset-drag-source .asset-frame {
+    box-shadow: inset 0 0 0 2px color-mix(in srgb,var(--accent) 65%, transparent);
+  }
+  #curation-dialog :is(.curation-why summary,.curation-tags label),
+  dialog :is(select,input,textarea), .inspector-editor summary {
+    transition: background-color 145ms, border-color 145ms, color 125ms, box-shadow 155ms;
+  }
+  #curation-dialog .curation-tags label:has(:checked) { background-color: color-mix(in srgb, var(--accent) 10%, transparent); }
+  :is(.preview-panel,dialog) summary::marker { transition:color 140ms; }
+  :is(.preview-panel,dialog) details[open]>summary::marker { color:var(--accent); }
+}

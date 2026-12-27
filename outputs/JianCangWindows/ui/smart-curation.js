@@ -634,7 +634,7 @@
     for (const word of [color, zh]) visualWords.set(word, { aliases: [color, zh], color });
   }
   const visualLexicon = [...visualWords.keys()].sort((a,b) => b.length - a.length);
-  function directMatcher(word) {
+  function directMatcher(word, pictureOnly = false) {
     if (!word || word.length > 120) return null;
     const parts = [];
     let rest = word;
@@ -647,8 +647,8 @@
     }
     return (asset, record) => {
       if (asset.kind && asset.kind !== 'image' && asset.extension !== 'livp' && asset.kind !== 'video') return false;
-      const description = [asset.name, asset.note, ...(asset.tags || []), record?.title, record?.topic,
-        record?.reason, ...(record?.tags || []), record?.text].join(' ').normalize('NFKC').toLowerCase();
+      const description = [record?.title, record?.topic, record?.reason, ...(record?.tags || []),
+        ...(pictureOnly ? [] : [asset.name, asset.note, ...(asset.tags || []), record?.text])].join(' ').normalize('NFKC').toLowerCase();
       return parts.every(({ color, aliases }) => {
         if (color && record && (dominant(record) === colorNames[color] ||
           colorCoverage(record, { color }) >= 5 ||
@@ -791,7 +791,15 @@
     }
     const score = .64 * palette + .20 * layout + .16 * (1 - d/64);
     if (d <= 6 && layout >= .88 && palette > .33) return Math.max(.86, Math.min(.99,score));
-    return score >= (mode === 'series' ? .77 : .69) ? Math.min(.99,score) : 0;
+    // Permit pose changes only with independent support in several colours
+    // and the 4x4 luminance map. Mirror native/smart/visual.rs.
+    const cutoff = mode === 'series' ? .77 : .69;
+    if (score >= cutoff) return Math.min(.99,score);
+    const varied = rows => rows.filter(row=>row[3]>=.08).length>=3;
+    if (palette>=.54 && layout>=.84 && d<=34 && varied(left) && varied(right) &&
+        score>=(mode==='series' ? .59 : .62) &&
+        q.regions.filter((value,i)=>Math.abs(value-r.regions[i])<=15).length>=8) return score;
+    return 0;
   }
 
   const api = { weightedColors, visualSimilarity, directMatcher, copyAdvice, shadeOf, colorCoverage, localCaption, facets, reviewGroup, reviewQuery, selectable, selectionState, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
