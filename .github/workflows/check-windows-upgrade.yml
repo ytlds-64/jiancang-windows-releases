@@ -1,0 +1,17 @@
+name: Verify Windows upgrade
+on:
+  push:
+    branches: ['qa/windows-upgrade-0.72.1-1901']
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check 0.72.0 auto-updates and reopens 0.72.1
+        shell: pwsh
+        run: ./qa/verify-auto-update.ps1
