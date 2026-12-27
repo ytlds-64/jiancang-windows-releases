@@ -1,0 +1,27 @@
+name: Windows public update route comparison
+on:
+  push:
+    branches: ['qa/windows-upgrade-*']
+permissions:
+  contents: read
+jobs:
+  search:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check anonymous primary and backup routes against signed manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $name='jiancang-windows-webview2-x64-update.json'
+          $base='https://api.github.com/repos/ytlds-64/jiancang-windows-releases/releases'
+          $release=Invoke-RestMethod "$base/tags/tauri-windows-x64" -Headers @{'Cache-Control'='no-cache'}
+          $id=($release.assets|Where-Object {$_.name -eq $name -and $_.state -eq 'uploaded'}).id
+          if (!$id) {throw 'No manifest'}
+          $i=0
+          foreach ($url in @("https://github.com/ytlds-64/jiancang-windows-releases/releases/download/tauri-windows-x64/$name","$base/assets/$id")){
+            curl.exe -fsSL -H 'Accept: application/octet-stream' "$url" -o "manifest$i"
+            if ($LASTEXITCODE -or (Get-FileHash "manifest$i").Hash -ne 'c26d90d242b73846730839d5859c202a36bf4ea7d9dc423bc2ea5febc922de6a') {throw 'Invalid manifest digest'}
+            Write-Host "verified route $i 0.71.0 with signed file SHA256 c26d90d242b73846730839d5859c202a36bf4ea7d9dc423bc2ea5febc922de6a"
+            $i++
+          }
