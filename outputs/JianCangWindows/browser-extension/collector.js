@@ -21,6 +21,11 @@
   let modeAnnounced = false;
   let imageURL = '';
   let imageSourceLink;
+  let imageName;
+  function descriptionForImage(image) {
+    return [image.alt, image.title, image.getAttribute?.('aria-label'), image.closest?.('figure')?.querySelector?.('figcaption')?.textContent]
+      .find(value => value?.trim())?.trim().slice(0, 140);
+  }
   let lastContextImage;
   let openTimer;
   let dismissNotice;
@@ -50,7 +55,7 @@
     cancelOpen();
     pointerDrag = undefined;
     imageURL = '';
-    imageSourceLink = undefined;
+    imageSourceLink = undefined; imageName = undefined;
     collector?.endDrag();
   }
 
@@ -125,6 +130,7 @@
 
   function startImageDrag(image, anchor, native) {
     imageURL = visibleImageURL(image);
+    imageName = imageURL ? descriptionForImage(image) : undefined;
     imageSourceLink = imageURL ? captureLinkForImage(image) : undefined;
     if (!imageURL) return;
     cancelOpen();
@@ -286,7 +292,7 @@
           postNote = [...new Set(fields)].join('\n').slice(0, 1800);
         }
       }
-      images.push({ url, postIndex, postNote, pageURL: location.href, sourceLink: captureLinkForImage(image), name: (image.alt || '').trim().slice(0, 140),
+      images.push({ url, postIndex, postNote, pageURL: location.href, sourceLink: captureLinkForImage(image), name: descriptionForImage(image),
         width: image.naturalWidth, height: image.naturalHeight });
     }
     if ((xiaohongshu || douyin) && images.length > 1 && !usedOrdinals.size &&
@@ -327,7 +333,7 @@
     if (sender.id !== chrome.runtime.id) return;
     if (message?.type === 'jiancang:context-image-source') {
       const exactClick = lastContextImage && lastContextImage.url === message.url && performance.now() - lastContextImage.time < 30_000;
-      respond({ sourceLink: exactClick ? lastContextImage.sourceLink : undefined });
+      respond({ name: exactClick ? lastContextImage.name : undefined, sourceLink: exactClick ? lastContextImage.sourceLink : undefined });
       return;
     }
     if (message?.type === 'jiancang:reload-ready') {
@@ -386,7 +392,7 @@
   window.addEventListener('contextmenu', event => {
     if (!event.isTrusted || !contextActive()) return;
     const image = event.composedPath().find(node => node instanceof HTMLImageElement);
-    lastContextImage = image ? { url: image.currentSrc, sourceLink: captureLinkForImage(image), time: performance.now() } : undefined;
+    lastContextImage = image ? { name: descriptionForImage(image), url: image.currentSrc, sourceLink: captureLinkForImage(image), time: performance.now() } : undefined;
   }, { capture: true, passive: true, signal: inputListeners.signal });
 
   window.addEventListener('pointerup', event => {
@@ -1049,8 +1055,8 @@
       if (!entries.length) return;
       busy = batchRunning = true;
       const destination = captureTarget();
-      for (const entry of entries) {
-        entry.payload ??= { url: entry.image.url, pageURL: entry.image.pageURL, sourceLink: entry.image.sourceLink,
+      for (const [index, entry] of entries.entries()) {
+        entry.payload ??= { batchIndex: entries.length > 1 ? index + 1 : undefined, url: entry.image.url, pageURL: entry.image.pageURL, sourceLink: entry.image.sourceLink,
           name: entry.image.name, postIndex: entry.image.postIndex, postNote: entry.image.postNote, target: destination, requestId: requestId() };
         entry.state = 'pending';
         entry.message = '等待保存';
@@ -1090,7 +1096,7 @@
     }
 
     function commitDrop(node) {
-      const payload = { url: imageURL, sourceLink: imageSourceLink, target: captureTarget(dropTargets.get(node)(), node !== well), requestId: requestId() };
+      const payload = { name: imageName, url: imageURL, sourceLink: imageSourceLink, target: captureTarget(dropTargets.get(node)(), node !== well), requestId: requestId() };
       endImageDrag();
       dismiss();
       void saveDroppedImage(payload);

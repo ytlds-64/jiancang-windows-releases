@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.70.1', title: '浏览器图片自动命名', items: [
+      '右键、拖拽和批量采集可读取图片说明与网页标题，批量图片保留序号。',
+      '请同步更新浏览器扩展到 1.4.9。已有素材名称不变。',
+    ] },
     { version: '0.70.0', title: '视觉搜索与专业选片', items: [
       '新增局部取样、多图参考与视觉筛选。',
       '支持多图对比和选片样张，扩展大库检索测试。',

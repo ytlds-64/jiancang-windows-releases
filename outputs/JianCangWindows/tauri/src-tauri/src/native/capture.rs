@@ -84,7 +84,7 @@ fn default_target(c: &Context) -> Result<(), String> {
             store(
                 c,
                 CFG,
-                json!({"target":target(c,first)?["target"],"tokens":[],"naming":"platformID"}),
+                json!({"target":target(c,first)?["target"],"tokens":[],"naming":"title"}),
             )?
         }
     }
@@ -321,12 +321,103 @@ fn route(c: &Context, b: &Value) -> Answer {
     }
     target(c, &c.get(CFG)["target"])
 }
+fn readable_title(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|s| !s.is_empty())?;
+    let text = line
+        .split("http")
+        .next()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = text
+        .trim()
+        .trim_end_matches(" - 小红书")
+        .trim_end_matches(" - 抖音")
+        .trim_matches([' ', '.']);
+    if matches!(
+        text.to_ascii_lowercase().as_str(),
+        "" | "图片"
+            | "图像"
+            | "浏览器采集"
+            | "小红书"
+            | "抖音"
+            | "image"
+            | "photo"
+            | "img"
+            | "untitled"
+    ) || text.contains("base64,")
+    {
+        return None;
+    }
+    let clean: String = text
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+        .take(96)
+        .collect();
+    let name = clean.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+    name.chars().any(char::is_alphanumeric).then_some(name)
+}
+
+fn image_title(b: &Value) -> String {
+    let url = intake::web_url(string(&b["url"])).ok();
+    let title = ["title", "postNote", "pageTitle"]
+        .iter()
+        .find_map(|k| readable_title(string(&b[*k])))
+        .or_else(|| {
+            let file = url.as_ref()?.path_segments()?.next_back()?;
+            let (stem, ext) = file.rsplit_once('.')?;
+            if !matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "webp" | "png" | "gif" | "avif" | "bmp" | "heic"
+            ) || stem.len() > 160
+            {
+                return None;
+            }
+            let decoded =
+                url::form_urlencoded::parse(format!("f={}", stem.replace('+', "%2B")).as_bytes())
+                    .next()?
+                    .1
+                    .into_owned();
+            if decoded.len() >= 16 && decoded.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+                return None;
+            }
+            readable_title(&decoded)
+        });
+    let mut name = title.unwrap_or_else(|| {
+        let site = intake::web_url(string(&b["pageURL"])).ok().or(url);
+        let host = site
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .unwrap_or("网页图片");
+        let media = b["imageData"].as_str().unwrap_or(string(&b["url"]));
+        format!(
+            "{}-{}",
+            host.trim_start_matches("www.")
+                .chars()
+                .take(70)
+                .collect::<String>(),
+            &sha256(media.as_bytes())[..8]
+        )
+    });
+    if let Some(n) = b["postIndex"]
+        .as_u64()
+        .or_else(|| b["batchIndex"].as_u64())
+        .filter(|n| (1..=10000).contains(n))
+    {
+        name.push_str(&format!("-{n:02}"));
+    }
+    name
+}
+
 fn metadata(c: &Context, b: &Value, route: &Value) -> Value {
     let title = string(&b["title"]).chars().take(150).collect::<String>();
     let mut meta = json!({"name":title,"tags":route["tags"],"note":string(&b["postNote"]).chars().take(1800).collect::<String>()});
     if b["kind"] != "image" {
         return meta;
     }
+    meta["name"] = json!(image_title(b));
     let urls = addresses(b);
     for url in &urls {
         let host = url.host_str().unwrap_or("");
@@ -349,21 +440,13 @@ fn metadata(c: &Context, b: &Value, route: &Value) -> Value {
             if n <= 36 {
                 meta["postPosition"] = json!({"key":format!("{site}/{k}"),"index":n})
             }
-            let mut base = string(&meta["note"])
-                .lines()
-                .next()
-                .unwrap_or("")
-                .split("http")
-                .next()
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(70)
-                .collect::<String>();
-            base = base.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
+            let base = ["postNote", "title", "pageTitle"]
+                .iter()
+                .find_map(|k| readable_title(string(&b[*k])))
+                .unwrap_or_default();
             let cfg = c.get(CFG);
             let naming = string(&cfg["naming"]);
-            meta["name"] = json!(if !base.is_empty() && n <= 36 {
+            meta["name"] = json!(if !base.is_empty() {
                 match naming {
                     "platformTitle" => format!("{label}-{base}-{n:02}"),
                     "title" => format!("{base}-{n:02}"),
@@ -507,6 +590,7 @@ fn request(c: &Context, endpoint: &str, b: &Value, auth: &str) -> Answer {
     }
     store(c, HIST, history)?;
     c.set("historyRevision", json!(id()));
+    result["title"] = asset["name"].clone();
     result["assetId"] = asset["id"].clone();
     result["existing"] = json!(endpoint == "/v1/capture-status");
     result["message"] = json!("已保存到见藏。");
@@ -634,6 +718,20 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
 mod tests {
     use super::*;
     #[test]
+    fn capture_names_are_readable_without_exposing_url_parameters() {
+        let mut b = json!({"kind":"image","title":"雪景 / 蓝围巾","pageTitle":"冬日写真 - 小红书","batchIndex":2,"url":"https://img.example.com/%E9%9B%AA.jpg?token=private"});
+        assert_eq!(image_title(&b), "雪景 _ 蓝围巾-02");
+        b["title"] = json!("图片");
+        assert_eq!(image_title(&b), "冬日写真-02");
+        b["pageTitle"] = Value::Null;
+        assert_eq!(image_title(&b), "雪-02");
+        b["url"] = json!("https://img.example.com/abcdef1234567890.jpg?token=private");
+        assert!(image_title(&b).starts_with("img.example.com-"));
+        assert!(!image_title(&b).contains("private"));
+        b["postIndex"] = json!(4);
+        assert!(image_title(&b).ends_with("-04"));
+    }
+    #[test]
     fn capture_approval_rule_route_idempotent_locate() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
@@ -686,6 +784,15 @@ mod tests {
         assert_eq!(asset["tags"], json!(["人像"]));
         assert_eq!(asset["name"], "暮色-01");
         drop(l);
+        let ordinary = json!({"kind":"image","imageData":img,"url":"https://cdn.example.com/image.png","pageURL":"https://example.org/gallery","pageTitle":"冬日写真","batchIndex":2,"requestId":uuid()});
+        assert_eq!(
+            metadata(&ctx, &ordinary, &Value::Null)["name"],
+            "冬日写真-02"
+        );
+        let mut single = ordinary.clone();
+        single["batchIndex"] = Value::Null;
+        single["title"] = json!("蓝围巾");
+        assert_eq!(metadata(&ctx, &single, &Value::Null)["name"], "蓝围巾");
         request(&ctx, "/v1/locate", &b, &auth).unwrap();
         assert_eq!(ctx.get("locateRequest")["assetId"], saved["assetId"]);
         ctx.call("browser-capture:disconnect", &[json!(true)])

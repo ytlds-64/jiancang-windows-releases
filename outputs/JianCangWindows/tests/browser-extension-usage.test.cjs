@@ -23,7 +23,7 @@ async function worker(storage, receiptFor, {
 } = {}) {
   const script = await fs.readFile(extension, 'utf8');
   const event = { addListener() {} };
-  const sender = { id: 'test-extension', url: pageURL, tab: { id: 5 }, frameId: 0 };
+  const sender = { id: 'test-extension', url: pageURL, tab: { id: 5, title: "冬日写真" }, frameId: 0 };
   let listener;
   const area = store => ({
     get: async key => ({ [key]: structuredClone(store[key]) }),
@@ -272,4 +272,20 @@ test('failed-only retry preserves waiting items and labels the work in flight', 
   complete.resolve();
   assert.deepEqual(phases(await retry), { [waiting]: 'waiting' });
   assert.deepEqual(handled, [failed]);
+});
+
+test('collector forwards image description, page title and separate batch order without inventing a post position', async () => {
+  const received = [];
+  const save = await worker({ captureToken: 'synthetic' }, (_, payload, reply) => {
+    received.push(payload);
+    return reply({ ok: true, assetId: payload.requestId, target: payload.target });
+  });
+  await save('targets');
+  await save('image', { url: 'https://example.invalid/a.jpg', target: target(0, 'parent'),
+    name: '蓝围巾', batch: true, batchIndex: 2, requestId: randomUUID() });
+  const item = received.find(row => row.kind === 'image');
+  assert.equal(item.title, '蓝围巾');
+  assert.equal(item.pageTitle, '冬日写真');
+  assert.equal(item.batchIndex, 2);
+  assert.equal(item.postIndex, undefined);
 });
