@@ -4309,25 +4309,50 @@ function cancelViewerPageMotion() {
   viewer.pageDirection = 0;
   viewer.pageMotion?.cancel();
   viewer.pageMotion = null;
+  viewer.oldPage?.remove();
+  viewer.oldPage = null;
+  clearTimeout(viewer.pageDeadline);
 }
-
 function prepareViewerPageMotion(delta) {
   cancelViewerMotion();
   cancelViewerPageMotion();
-  if (!reduceMotion.matches) viewer.pageDirection = Math.sign(delta);
+  if (reduceMotion.matches || !delta || !viewerViewport.clientWidth) return;
+  viewer.pageDirection = Math.sign(delta);
+  const source = zoomableImage() || viewerMedia.querySelector('video');
+  if (!source) return;
+  const bounds = source.getBoundingClientRect(), box = viewerViewport.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+  const layer = node('div','viewer-old-page');
+  layer.setAttribute('aria-hidden','true');
+  const copy = source.tagName==='IMG' ? new Image() : node('canvas');
+  if(copy.tagName==='IMG') copy.src = source.currentSrc || source.src;
+  else {
+    copy.width = Math.min(2560, source.videoWidth||source.width||0);
+    copy.height = Math.min(2560, source.videoHeight||source.height||0);
+    if(!copy.width||!copy.height)return;
+    try{copy.getContext('2d').drawImage(source,0,0,copy.width,copy.height);}catch{return;}
+  }
+  Object.assign(copy.style,{position:'absolute',objectFit:'contain',left:(bounds.left-box.left)+'px',top:(bounds.top-box.top)+'px',width:bounds.width+'px',height:bounds.height+'px'});
+  layer.append(copy);
+  viewerViewport.insertBefore(layer,viewerMedia.nextSibling);
+  viewer.oldPage=layer;
+  viewer.pageDeadline=setTimeout(()=>{if(viewer?.oldPage===layer)cancelViewerPageMotion();},1200);
 }
-
 function animateViewerPage() {
-  const current = viewer;
-  if (!current?.pageDirection || current.closing) return;
-  const distance = Math.min(24, viewerViewport.clientWidth * 0.035) * current.pageDirection;
-  current.pageDirection = 0;
-  const picture = viewerMedia.querySelector('.desktop-video-picture') || viewerMedia;
-  const animation = motion(picture, [{ opacity: 0.76, transform: `translateX(${distance}px)` },
-    { opacity: 1, transform: 'none' }], 180);
-  current.pageMotion = animation;
-  const clear = () => { if (current.pageMotion === animation) current.pageMotion = null; };
-  void animation?.finished.then(clear, clear);
+  const current=viewer;
+  if(!current?.pageDirection||current.closing)return;
+  if(reduceMotion.matches||!viewerMedia.animate){cancelViewerPageMotion();return;}
+  const out=current.oldPage,offset=current.pageDirection*(viewerViewport.clientWidth+16);
+  current.pageDirection=0;
+  clearTimeout(current.pageDeadline);
+  const timing={duration:310,easing:'cubic-bezier(.22,.74,.2,1)',fill:'both'};
+  const move=(el,x,y)=>el.animate([{transform:'translate3d('+x+'px,0,0)'},{transform:'translate3d('+y+'px,0,0)'}],timing);
+  const enter=move(viewerMedia,offset,0);
+  const leave=out&&move(out,0,-offset);
+  const pair={cancel(){enter.cancel();leave?.cancel();out?.remove();}};
+  current.pageMotion=pair;
+  const done=()=>{if(current.pageMotion===pair){current.pageMotion=null;current.oldPage=null;pair.cancel();}};
+  void enter.finished.then(done,done);
 }
 
 function animateSharedImage(from, to, phase, fade, hiddenImage) {
@@ -4548,6 +4573,7 @@ function updateViewer() {
     if (still) still.alt = asset.name;
   }
   viewer.mediaName = asset.name;
+  refreshDirectActions(asset);
   a2.updateFilm(asset, index);
   renderInspector();
   updateViewerGeometry();
@@ -5317,6 +5343,7 @@ function inspectorHistogram(asset) {
       loading = false;
     }
   };
+  panel.open = true;
   return panel;
 }
 
@@ -5886,6 +5913,7 @@ function validInspectorURL(value) {
 function inspectorSourceField() {
   const field = node('textarea', 'inspector-source-url');
   field.rows = 1;
+  field.wrap='off';
   field.inputMode = 'url';
   field.spellcheck = false;
   field.addEventListener('input', () => field.setCustomValidity(validInspectorURL(field.value.trim())
@@ -7364,6 +7392,65 @@ document.querySelector('.gallery-options').append(visual.chips);
 const a2 = createA2Workspace();
 desktopWorkspace = window.createDesktopWorkspace();
 smart.render();
+const searchShell = byId('search-shell');
+const referencePicker = node('input');
+referencePicker.type='file';
+referencePicker.multiple=true;
+referencePicker.accept='image/jpeg,image/png,image/webp,image/avif,image/gif,image/bmp';
+referencePicker.hidden=true;
+referencePicker.onchange=()=>{const files=[...referencePicker.files];referencePicker.value='';if(files.length)beginVisualDrop(files);};
+const pickImageButton=node('button','search-image-drop','以图搜图');
+pickImageButton.type='button';
+pickImageButton.title='拖入图片或点击选择 1–4 张参考图';
+pickImageButton.onclick=()=>referencePicker.click();
+byId('search-key').before(pickImageButton);
+document.body.append(referencePicker);
+function beginVisualDrop(files, asset) {
+  if (viewer) closeViewer({restore:false});
+  if (asset?.kind==='image') return visual.open(asset);
+  if (!files.length) { showToast('请拖入本地图片或图库中的图片'); return; }
+  void visual.dropImages(files);
+}
+for(const name of ['dragenter','dragover','drop']){
+  window.addEventListener(name,event=>{
+    const target=event.target;
+    if(!searchShell.contains(target)||target.closest?.('#search-options'))return;
+    const dt=event.dataTransfer;
+    if(!dt||(!dt.types.includes('Files')&&!collectionDrag&&!nativeDragToken))return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    window.dispatchEvent(new Event('jc-search-clear-import'));
+    dt.dropEffect='copy';
+    searchShell.classList.toggle('search-drop',name!=='drop');
+    if(name!=='drop')return;
+    const ready=nativeDragToken && [...preparedDragCopies].find(([,p])=>p.token===nativeDragToken);
+    const source=ready?assetById.get(ready[0]):collectionDrag&&visibleAssets.find(a=>a.sourceLibraryId===collectionDrag.registrationId&&a.sourceAssetId===collectionDrag.ids[0]);
+    beginVisualDrop([...dt.files],source);
+  },true);
+}
+searchShell.addEventListener('dragleave',e=>{if(!searchShell.contains(e.relatedTarget))searchShell.classList.remove('search-drop');});
+window.addEventListener('dragend',()=>searchShell.classList.remove('search-drop'));
+searchInput.placeholder='搜索素材，或拖入图片找相似';
+const quickBar=node('div','viewer-direct');
+for(const [title,action] of [
+  ['找相似',a=>beginVisualDrop([],a)],
+  ['选片',a=>openStudio([a])],
+  ['编辑',a=>byId(a.kind==='video'?'viewer-video-trim':'viewer-image-tools').click()],
+  ['导出',()=>byId('viewer-export').click()]
+]){
+  const b=node('button','',title);b.type='button';
+  b.onclick=()=>{const a=assetById.get(viewer?.assetId);if(a)action(a);};
+  quickBar.append(b);
+}
+byId('a2-viewer-name').parentElement.after(quickBar);
+function refreshDirectActions(a){
+  const [similar,study,edit,save]=quickBar.children;
+  similar.hidden=a.kind!=='image'||a.trashed;
+  study.hidden=!['image','video'].includes(a.kind)||a.trashed;
+  edit.hidden=!(canEditImage(a)||canTrimVideo(a));
+  save.hidden=!a.available;
+}
+
 bridge.onDragUnavailable?.(token => {
   for (const [id, ready] of preparedDragCopies) if (ready.token === token) preparedDragCopies.delete(id);
   showToast('拖出副本已变化，请重新准备。');

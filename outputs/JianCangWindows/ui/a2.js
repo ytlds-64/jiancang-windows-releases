@@ -244,6 +244,10 @@ function createA2Workspace() {
     name.after(metrics, collections);
     form.querySelector('.inspector-collection-label').prepend(glyph('folder'));
     note.after(palette);
+    const histogram = body.querySelector('.tone-histogram');
+    if (histogram) metrics.after(histogram);
+    const study = body.querySelector('.studio-open');
+    if (study) name.after(study);
     if (form.dataset.readonly === 'false') {
       const pencil = makeButton('', 'edit', 'icon-button a2-edit-note', () => {
         const input = note.querySelector('textarea');

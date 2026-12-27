@@ -320,3 +320,30 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
 .jc-studio .js-name{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;padding:7px 0;font-size:13px}
 .jc-studio .js-status{font-size:12px;opacity:.82}
 @media(prefers-reduced-motion:no-preference){.jc-studio[open]{animation:jcStudioIn .16s ease-out}@keyframes jcStudioIn{from{opacity:.3;transform:translateY(6px)}}}
+
+/* Reader: a stable compact toolbar and an uninterrupted paging surface. */
+.viewer-old-page { position:absolute; inset:0; overflow:hidden; pointer-events:none; background:var(--media-bg, var(--canvas)); z-index:0; }
+.viewer-viewport > .icon-button { z-index:3 }
+.viewer .viewer-toolbar { min-height:48px; padding-block:4px; gap:7px; }
+.viewer-direct { display:flex; gap:3px; align-items:center; flex:none; }
+.viewer-direct button,.app-bar .search-image-drop,.preview-panel .studio-open { border:0; font-weight:500; padding:6px 9px; font-size:13px; border-radius:8px; color:var(--ink); background:transparent; white-space:nowrap; }
+.viewer-direct button:hover,.app-bar .search-image-drop:hover,.preview-panel .studio-open:hover { background:var(--hover); color:var(--accent); }
+.app-bar .search-image-drop { color:var(--muted); padding:4px 7px; font-size:12px; }
+#search-shell.search-drop { outline:2px solid var(--accent); background:color-mix(in srgb,var(--accent) 15%,var(--paper)); }
+#search-shell.search-drop * { pointer-events:none; }
+.inspector-field textarea.inspector-source-url:not(:focus) { white-space:nowrap; height:24px!important; max-height:24px!important; min-height:0!important; overflow:hidden; text-overflow:ellipsis; font-size:12px; padding:2px 0; color:var(--muted); }
+.inspector-field textarea.inspector-source-url:focus { white-space:pre-wrap; overflow-wrap:anywhere; max-height:90px; overflow:auto; }
+.inspector-editor .tone-histogram { width:100%; margin:4px 0 7px; position:relative; }
+.inspector-editor .tone-histogram summary { padding:4px 0; font-size:13px; font-weight:500; }
+.inspector-editor .tone-histogram select { position:absolute; top:0; right:0; margin:0; border:0; background:var(--hover); color:var(--ink); border-radius:5px; }
+.inspector-editor .tone-histogram canvas { height:74px; }
+.inspector-editor .tone-histogram small { display:none; }
+.inspector-editor .tone-histogram [role=status] { color:var(--muted); font-variant-numeric:tabular-nums; }
+.a2-frame { border-radius:6px; }
+@media (prefers-reduced-motion:no-preference) {
+  .viewer-direct button,.app-bar .search-image-drop,.a2-frame { transition:background-color .14s,color .14s,scale .14s; }
+  .viewer-direct button:active { scale:.95; }
+  .a2-frame:hover { scale:1.045; }
+  .tone-histogram canvas { animation:jcStudioIn .18s ease-out; }
+}
+@media(max-width:1000px) { .viewer-direct button { padding-inline:5px; font-size:12px } .app-bar .search kbd {display:none} }

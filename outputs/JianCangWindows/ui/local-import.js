@@ -660,6 +660,7 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     importDropRow = row;
     importDropRow?.classList.add('is-import-drop-target');
   }
+  window.addEventListener('jc-search-clear-import',clearDrop);
   function clearDrop() {
     dragDepth = 0;
     dropNotice = '';
@@ -739,6 +740,11 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
       return;
     }
     const hovered = document.elementFromPoint(event.x / devicePixelRatio, event.y / devicePixelRatio);
+    if (hovered?.closest?.('#search-shell')) {
+      clearDrop();
+      if (event.phase === 'drop') notify('此系统的拖放只提供文件路径，请使用搜索框的选图按钮。');
+      return;
+    }
     const { row, destination, guidance } = dropIntent({ target: hovered || document.body });
     if (event.phase === 'hover') {
       setDropRow(row ?? null);

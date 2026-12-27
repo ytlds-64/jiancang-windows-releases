@@ -1795,6 +1795,15 @@
 
     return {
       element: trigger, chips, open, openCuration, refresh, restore,
+      async dropImages(files) {
+        const request = open();
+        const owner = dialogSession;
+        await request;
+        if (dialog.open && owner === dialogSession) {
+          portion.select.value = 'full';
+          await compareFiles(files);
+        }
+      },
       openColor: color => open(null, color),
       describe(value) {
         const rule = normalizeFilters(value);
