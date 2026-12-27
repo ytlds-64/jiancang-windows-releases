@@ -522,7 +522,7 @@
     const segment = top === r ? (g - b) / delta : top === g ? 2 + (b - r) / delta : 4 + (r - g) / delta;
     const angle = (segment * 60 + 360) % 360;
     if (angle < 16 || angle >= 347) return 'red';
-    if (angle < 43) return 'orange';
+    if (angle < 43) return lightness < .405 && top < .73 && low > .045 ? 'brown' : 'orange';
     if (angle < 70) return 'yellow';
     if (angle < 151) return 'green';
     if (angle < 199) return 'cyan';
@@ -531,7 +531,22 @@
     return 'pink';
   }
 
-  const colorNames = { red: '红色', orange: '橙色', yellow: '黄色', green: '绿色', cyan: '青色',
+  // Project the weighted palette onto either hue buckets or an exact-colour
+  // tolerance predicate. Keep the denominator of all non-transparent pixels.
+  function colorCoverage(row, filter = {}, matchesColor) {
+    if (!Array.isArray(row?.paletteWeights) || !Array.isArray(row.palette)) return 0;
+    const names = filter.colors?.length ? filter.colors : [filter.color];
+    const matches = matchesColor || (hex => names.includes(shadeOf(hex)));
+    let part = 0;
+    const add = (hex, weight) => {
+      if (Number.isFinite(weight) && weight > 0 && matches(hex)) part += weight;
+    };
+    row.palette.forEach((hex, index) => add(hex, row.paletteWeights[index]));
+    for (const pair of row.colorTail || []) if (Array.isArray(pair)) add(pair[0], pair[1]);
+    return Math.min(100, Math.round(part * 1000000) / 10000);
+  }
+
+  const colorNames = { brown: '棕色', red: '红色', orange: '橙色', yellow: '黄色', green: '绿色', cyan: '青色',
     blue: '蓝色', purple: '紫色', pink: '粉色', white: '白色', gray: '灰色', black: '黑色' };
   function dominant(record) {
     return colorNames[shadeOf(record?.primaryColor || record?.palette?.[0])] || '';
@@ -583,14 +598,13 @@
     const phrases = [...new Set([...family, ...other])];
     for (const phrase of phrases) searchNames.set(phrase, phrases);
   }
-  searchNames.set('棕色', ['棕色', 'brown']);
   for (const [en, zh] of Object.entries(colorNames)) {
     searchNames.set(zh, [zh, en]);
     searchNames.set(en, [zh, en]);
   }
   const longestFirst = [...searchNames.keys()].sort((a, b) => b.length - a.length);
   const filler = /^(?:请帮我|帮我|我想|找一下|找出|找找|查找|搜索|找|一些|几张|图片|素材|的|和|与|风格|穿着|穿|站在|坐在|(?:find|a|the|an|and|of|with|show|me|some|images?)\b|[\s，。、,;；]+)/u;
-  const negative = /^(?:不要|不含|排除|去掉|没有|非|(?:without|not)\b)/u;
+  const negative = /^(?:-|不要|不含|排除|去掉|没有|非|(?:without|not)\b)/u;
   function phraseIn(text, phrase) {
     let i = text.indexOf(phrase);
     while (i >= 0) {
@@ -605,10 +619,14 @@
   function localMatcher(query) {
     const conditions = [];
     let rest = query.slice(0, 240).normalize('NFKC').trim().toLowerCase(), exclude = false, unknown = '';
+    const source = rest;
     const consume = names => { conditions.push({ names, exclude }); exclude = false; };
     const flush = () => { if (unknown) consume([unknown]); unknown = ''; };
     while (rest) {
-      const skip = rest.match(filler), negate = rest.match(negative);
+      // A hyphen inside a filename (ABC-123) is literal.
+      const embedded = rest.startsWith('-') && rest.length < source.length &&
+        !/[\s，。、,;；]/u.test(source[source.length - rest.length - 1]);
+      const skip = rest.match(filler), negate = !embedded && rest.match(negative);
       if (skip || negate) {
         flush();
         if (negate) exclude = true;
@@ -698,7 +716,7 @@
     return false;
   }
 
-  const api = { copyAdvice, shadeOf, localCaption, facets, reviewGroup, reviewQuery, selectable, selectionState, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
+  const api = { copyAdvice, shadeOf, colorCoverage, localCaption, facets, reviewGroup, reviewQuery, selectable, selectionState, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.jianCangCuration = api;
 })();

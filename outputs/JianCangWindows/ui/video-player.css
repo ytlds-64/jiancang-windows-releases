@@ -491,3 +491,15 @@
     transition: none;
   }
 }
+
+/* Video matches share the search field. Keep playback and saving as siblings
+   so keyboard users can move between the scene and its bookmark. */
+.scene-match { min-width: 0; display: grid; gap: 1px; }
+.scene-line { display: flex; align-items: center; gap: 4px; justify-content: space-between; }
+.scene-line button { min-height: 28px; min-width: 28px; padding: 3px 5px; font-variant-numeric: tabular-nums; }
+.scene-line button:first-child { display: block; text-align: left; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scene-line .scene-save { font-size: 16px; }
+.scene-line .scene-save[aria-pressed=true], .scene-line button:hover { color: var(--active-ink); }
+.scene-shelf { font-size: 13px; color: var(--muted); }
+.scene-shelf summary { cursor: pointer; }
+.scene-list { max-height: min(23vh,182px); overflow-y: auto; }

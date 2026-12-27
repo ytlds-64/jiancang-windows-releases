@@ -15,6 +15,7 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 mod backup;
 mod board;
+pub(super) mod scenes;
 mod export;
 mod video;
 pub fn start(ctx: &Context) {

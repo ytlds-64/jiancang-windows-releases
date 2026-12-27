@@ -51,6 +51,14 @@
   window.jianCangVideoTime = id => readPositions('jiancang.video.positions.v1').get(id) || 0;
   window.setJianCangVideoTime = (id, seconds) => storePosition('jiancang.video.positions.v1', id, seconds);
 
+  // A deliberate search jump, unlike ordinary resume, can point inside the
+  // final half-second. Apply it once and only to the requested video.
+  let requestedShot = null;
+  window.seekJianCangVideoMatch = (id, seconds) => {
+    if (typeof id !== 'string' || !Number.isFinite(seconds) || seconds < 0) return;
+    requestedShot = { id, seconds, until: Date.now() + 30000 };
+  };
+
   function storePosition(storageKey, key, seconds) {
     const positions = readPositions(storageKey);
     if (positions.get(key) === seconds || (!seconds && !positions.has(key))) return;
@@ -834,7 +842,9 @@
     let autoplayPending = autoplay;
     let fullscreenPending = false;
     const storageKey = audio ? 'jiancang.audio.positions.v1' : 'jiancang.video.positions.v1';
-    const resumeAt = readPositions(storageKey).get(resourceKey) || 0;
+    const fromShot = !audio && requestedShot?.id === resourceKey && requestedShot?.until > Date.now();
+    const resumeAt = fromShot ? requestedShot.seconds : readPositions(storageKey).get(resourceKey) || 0;
+    if (fromShot) requestedShot = null;
     const notes = notesButton && createTimestampNotes({ resourceKey, trigger: notesButton, signal, noteSync,
       currentTime: () => pendingSeek ?? media.currentTime, pause, jump: seekTo,
       saveNotes: typeof saveNotes === 'function' ? (format, notes) => saveNotes(format, notes, duration()) : undefined });
@@ -893,7 +903,7 @@
       if (metadataLoaded || media.readyState < 1) return;
       metadataLoaded = true;
       const length = duration();
-      if (length && resumeAt > 0 && resumeAt < length - Math.min(0.6, length * 0.08)) {
+      if (length && resumeAt > 0 && resumeAt < length - (fromShot ? 0 : Math.min(0.6, length * 0.08))) {
         media.currentTime = resumeAt;
       }
       syncTimeline();

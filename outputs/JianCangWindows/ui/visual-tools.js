@@ -5,7 +5,7 @@
   const shades = [
     ['red', '红', '#cf514e'], ['orange', '橙', '#e18845'], ['yellow', '黄', '#ddba4b'], ['green', '绿', '#63a56e'],
     ['cyan', '青', '#55adb1'], ['blue', '蓝', '#517ec6'], ['purple', '紫', '#8e6eb9'], ['pink', '粉', '#ca6a9f'],
-    ['white', '白', '#f2f2ee'], ['gray', '灰', '#858790'], ['black', '黑', '#242933'],
+    ['brown', '棕', '#87543b'], ['white', '白', '#f2f2ee'], ['gray', '灰', '#858790'], ['black', '黑', '#242933'],
   ];
   const colorModes = [['primary', '任一主色'], ['any', '配色包含任一颜色'], ['all', '配色包含全部颜色']];
   const tolerances = [['strict', '精确', 50], ['standard', '适中', 105], ['broad', '宽松', 155]];
@@ -43,6 +43,8 @@
     return { color: reference || colors[0] || '', ocr,
       ...(Object.keys(facets).length && { facets }),
       ...(colors.length > 1 && { colors }),
+      ...((reference || colors.length) && Number(value?.minimumShare) > 0 &&
+        { minimumShare: Math.min(100, Math.round(Number(value.minimumShare))) }),
       ...(colors.length && colorMatch !== 'primary' && { colorMatch }),
       ...(reference && tolerance !== 'standard' && { tolerance }),
       ...(ocrMode !== 'phrase' && (ocr || ocrMode === 'present' || ocrMode === 'absent') && { ocrMode }),
@@ -1099,7 +1101,6 @@
     let recordsReady = Promise.resolve();
     let recordRequest = 0;
     let filter = normalizeFilters();
-    let selectedShades = new Set();
     let colorTest;
     let textTest;
     let similar = null;
@@ -1116,7 +1117,7 @@
     let comparing = false;
     let decodeRequest = 0;
     let dialogSession = 0;
-    let copiedColor = '';
+
 
     const trigger = button('智能查找', 'tool-button visual-trigger');
     trigger.id = 'visual-search-button';
@@ -1133,17 +1134,6 @@
     const status = element('p', { class: 'visual-job-label', role: 'status' });
     const progress = element('progress', { class: 'visual-progress', max: '1', 'aria-label': '识别与分析进度', hidden: '' });
     const issue = element('p', { class: 'local-intake-error', role: 'status', hidden: '' });
-    const primary = element('div', { class: 'visual-palette', role: 'group', 'aria-label': '颜色（可多选）' });
-    const palette = element('div', { class: 'visual-swatches' });
-    const colorMatch = choice('颜色匹配', colorModes, 'visual-color-match');
-    const referenceColor = element('div', { class: 'visual-hex-field' });
-    const referenceFields = element('div', { class: 'visual-reference-fields' });
-    const hexRow = element('div', { class: 'visual-hex-row' });
-    const sampleDot = element('span', { class: 'visual-hex-dot', 'aria-hidden': 'true' });
-    const hex = element('input', { type: 'text', 'aria-label': '参考色 HEX', placeholder: '#RRGGBB',
-      autocomplete: 'off', maxlength: '7', spellcheck: 'false' });
-    const copyColor = button('复制色值', 'tool-button visual-copy-color');
-    const tolerance = choice('接近程度', tolerances, 'visual-color-tolerance');
     const ocrFields = element('div', { class: 'visual-text-fields' });
     const ocrMode = choice('匹配方式', textModes, 'visual-ocr-mode');
     const ocrLabel = element('label', { class: 'intake-field' }, '要查找的文字');
@@ -1168,48 +1158,23 @@
       container.append(row);
       return { container, count };
     }
-    const colors = section('palette', '颜色', '可多选', scan);
+    const colors = section('image', '图片索引', '', scan);
     const text = section('textScan', '图中文字', '', scanText);
-    primary.append(palette);
-    hexRow.append(sampleDot, hex, copyColor);
-    hex.id = 'visual-hex-value';
-    referenceColor.append(element('label', { for: hex.id }, '参考色 HEX'), hexRow);
-    referenceFields.append(referenceColor, colorMatch.label, tolerance.label);
     ocrLabel.append(ocr);
     ocrFields.append(ocrMode.label, ocrLabel);
-    const recents = element('div', { class: 'jc-recent-colors', hidden: '' });
     function rememberColor(value) {
       const color = hexColor(value);
       if (!color) return;
       const index = recentColors.indexOf(color);
       if (index !== -1) recentColors.splice(index, 1);
       recentColors.unshift(color);
-      recentColors.length = Math.min(8, recentColors.length);
-      recents.hidden = false;
-      recents.replaceChildren(element('span', {}, '最近使用'));
-      for (const entry of recentColors) {
-        const choice = button('', 'jc-recent-dot');
-        choice.title = entry.toUpperCase();
-        choice.setAttribute('aria-label', '使用 ' + choice.title);
-        choice.style.backgroundColor = entry;
-        choice.onclick = () => {
-          hex.value = entry.toUpperCase();
-          hex.dispatchEvent(new Event('input'));
-          hex.focus();
-        };
-        recents.append(choice);
-      }
-      const forget = button('清空', 'tool-button');
-      forget.onclick = () => { recentColors.length = 0; recents.replaceChildren(); recents.hidden = true; };
-      recents.append(forget);
+      if (recentColors.length > 8) recentColors.pop();
     }
-    colors.container.append(primary, referenceFields, recents);
     text.container.append(ocrFields);
     header.append(heading, total, dismiss);
     const combine = button('组合查询', 'outline-button');
     combine.id = 'visual-combined-query';
     combine.onclick = () => {
-      if (hex.value.trim() && !hexColor(hex.value)) { errors('请输入六位 HEX 色值'); hex.focus(); return; }
       const criteria = readSelection();
       dialog.close();
       options.openCombined(criteria);
@@ -1234,33 +1199,11 @@
     const settingLabel = element('label');
     settingLabel.append(toggle, document.createTextNode('后台补全本机图片索引，导入相似图片时提醒'));
     const openCuration = createCuration(options, settingLabel);
-    const external = button('以图搜图 · 选择或拖入 1–4 张图片', 'outline-button visual-reference-drop');
     const portion = choice('参考区域', [['full','完整画面'],['center','中心'],['left','左侧'],['right','右侧'],['top','上方'],['bottom','下方']], 'visual-portion');
-    const upload = element('input', { type: 'file', multiple: '', accept: 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif', hidden: '' });
-    external.title = '图片仅在本机比对，不导入素材库。也可右键点击库内图片，选择「查找相似图片」。';
-    external.addEventListener('click', () => upload.click());
-    upload.addEventListener('change', () => {
-      const files = Array.from(upload.files);
-      upload.value = '';
-      if (files.length) void compareFiles(files);
-    });
-    for (const name of ['dragover', 'dragenter', 'drop']) dialog.addEventListener(name, event => {
-      if (!event.dataTransfer?.types.includes('Files')) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.dataTransfer.dropEffect = external.disabled ? 'none' : 'copy';
-      if (name !== 'drop' || external.disabled) return;
-      const files = event.dataTransfer.files;
-      void compareFiles(Array.from(files));
-    });
-    bridge.onNativeFileDrop?.(event => {
-      if (dialog.open && event.phase === 'drop') errors('当前系统仅支持选取文件，请点「以图搜图」选择参考图。');
-    });
-    body.append(scope, status, progress, portion.label, external, upload, colors.container, text.container, facetGroup, issue);
+    body.append(scope, status, progress, facetGroup, text.container, colors.container, issue);
 
-    async function compareFiles(files, direct=false, onPreview) {
-      const fail = direct ? notify : errors;
-      if (!direct && (!dialog.open || external.disabled)) return;
+    async function compareFiles(files, onPreview) {
+      const fail = notify;
       if (files.length < 1 || files.length > 4) { fail('请选择 1–4 张参考图。'); return; }
       if (files.some(file => !/^image\/(jpeg|png|webp|gif|bmp|avif)$/i.test(file.type) || !file.size || file.size > 64 * 1024 ** 2)) {
         fail('请选择 64 MB 以内的 JPEG、PNG、WebP、GIF、BMP 或 AVIF 图片。');
@@ -1281,7 +1224,7 @@
         for (const file of files) {
           const image = await createImageBitmap(file);
           try {
-            if ((!direct && !dialog.open) || !current()) return;
+            if (!current()) return;
             const canvas = document.createElement('canvas');
             const w = image.width * (['left','right','center'].includes(region) ? .6 : 1);
             const h = image.height * (['top','bottom','center'].includes(region) ? .6 : 1);
@@ -1310,8 +1253,8 @@
     document.body.append(dialog);
     let transferredQuery = '';
     trigger.setAttribute('aria-haspopup', 'dialog');
-    trigger.title = '按颜色、图片文字、画面特征或参考图查找';
-    trigger.addEventListener('click', () => void open(null, '', options.searchQuery?.() || ''));
+    trigger.title = '画面条件与文字识别';
+    trigger.addEventListener('click', () => void open());
     dismiss.addEventListener('click', () => dialog.close());
 
     function errors(message) {
@@ -1347,12 +1290,8 @@
       const available = assets.filter(canAnalyze).length;
       const indexed = assets.filter(asset => hasResult(asset, false)).length;
       const recognized = assets.filter(asset => hasResult(asset, true)).length;
-      title.textContent = seed ? '查找相似图片' : '智能查找';
+      title.textContent = seed ? '查找相似图片' : '画面条件';
       total.textContent = `当前范围 ${assets.length} 张图片`;
-      external.hidden = !!seed && !seed.previewPNG;
-      portion.label.hidden = external.hidden;
-      external.disabled = comparing || untilStarted || job?.status === 'running';
-      portion.select.disabled = external.disabled;
       scope.hidden = !seed;
       combine.hidden = !!seed || !options.openCombined;
       scope.textContent = seed ? `参考图片「${seed.name}」` : '';
@@ -1371,47 +1310,16 @@
         job?.status === 'cancelled' ? '已停止。已完成的结果会保留。' :
           job?.status === 'completed' ? `分析完成${failed}。` : job?.status === 'failed' ? '分析未完成，请重试。' : '';
       scan.disabled = scanText.disabled = running || available === 0;
-      const sample = hexColor(hex.value);
-      apply.textContent = sample && !textLabel(readSelection()) ? '查找相近颜色' : '应用筛选';
       apply.disabled = running;
-      colorMatch.label.hidden = !selectedShades.size;
-      tolerance.label.hidden = !sample;
       ocrLabel.hidden = ['present', 'absent'].includes(ocrMode.select.value);
-      copyColor.disabled = !sample;
-      copyColor.textContent = sample && sample === copiedColor ? '已复制色值' : '复制色值';
-      sampleDot.style.backgroundColor = sample;
       stop.textContent = seed ? '取消查找' : '停止分析';
       stop.hidden = !running || (!seed && untilStarted);
-      clear.hidden = apply.hidden = colors.container.hidden = text.container.hidden = !!seed;
+      clear.hidden = apply.hidden = text.container.hidden = !!seed;
+      colors.container.hidden = !!seed || (available === indexed && available > 0 && !failed && !running);
+      scanText.hidden = available === recognized && available > 0 && !failed;
       retryComparison.hidden = !seed || running;
       facetGroup.hidden = !!seed || !selectors.length;
     }
-
-    function selectColors(values) {
-      selectedShades = new Set(values);
-      for (const child of swatches) {
-        const selected = child.dataset.color ? selectedShades.has(child.dataset.color) : selectedShades.size === 0;
-        child.setAttribute('aria-pressed', String(selected));
-      }
-    }
-
-    const swatches = [['', '不限', ''], ...shades].map(([key, label, previewColor]) => {
-      const chip = button(label, 'visual-swatch');
-      chip.dataset.color = key;
-      const dot = element('span', { 'aria-hidden': 'true' });
-      if (previewColor) dot.style.backgroundColor = previewColor;
-      chip.prepend(dot);
-      chip.addEventListener('click', () => {
-        hex.value = '';
-        const selected = new Set(key ? selectedShades : []);
-        if (key && !selected.delete(key)) selected.add(key);
-        selectColors(selected);
-        errors('');
-        showState();
-      });
-      return chip;
-    });
-    palette.append(...swatches);
 
     let activeScan, sweepUntil = 0, sweepTimeout;
     function syncScan(shell) {
@@ -1436,6 +1344,7 @@
       const field=document.getElementById?.('search-input');
       if(field) {
         syncScan(field.closest?.('#search-shell'));
+        trigger.classList.toggle('search-active',!!textLabel(filter) || !!Object.keys(filter.facets || {}).length);
         let sample=document.getElementById('query-sample');
         if(!similar?.sample)sample?.remove();
         else if(sample!==similar.sample){
@@ -1463,7 +1372,9 @@
       if (similar) add(`相似图片 · ${similar.name}${similar.pending ? ' · 查找中' : ''}`, () => {
         resetTrail(); renderChips(); onChange({endSimilarity:true});
       });
-      if (filter.color) add(colorLabel(filter), () => updateFilters({ ocr: filter.ocr, ocrMode: filter.ocrMode, facets: filter.facets }));
+      const paletteButton = document.getElementById?.('color-search-button');
+      paletteButton?.classList.toggle('search-active', Boolean(filter.color));
+      if (filter.color) add(colorLabel(filter) + (filter.minimumShare ? ' ≥ ' + filter.minimumShare + '%' : ''), () => updateFilters({ ocr: filter.ocr, ocrMode: filter.ocrMode, facets: filter.facets }));
       if (textLabel(filter)) add(`图片文字 · ${textLabel(filter)}`, () => updateFilters({ ...filter, ocr: '', ocrMode: 'phrase' }));
       for (const [key, value] of Object.entries(filter.facets || {})) {
         add(key + ' · ' + value, () => updateFilters({ ...filter, facets: { ...filter.facets, [key]: '' } }));
@@ -1490,7 +1401,8 @@
       const changed = next.size !== records.size || [...next].some(([id, value]) => {
         const old = records.get(id);
         return !old || old.revision !== value.revision || old.text !== value.text ||
-          old.ocrStatus !== value.ocrStatus || old.primaryColor !== value.primaryColor;
+          old.ocrStatus !== value.ocrStatus || old.primaryColor !== value.primaryColor ||
+          old.paletteWeights?.length !== value.paletteWeights?.length;
       });
       for(const a of list) {
         if(!next.has(a.id) && cachedRecord(a))next.set(a.id,records.get(a.id));
@@ -1562,6 +1474,10 @@
     let runningBatch = null;
     function unpack(row) {
       const palette = (row.palette?.length ? row.palette : [row.primaryColor]).map(hexColor).filter(Boolean);
+      for (const entry of row.colorTail || []) {
+        const hex = Array.isArray(entry) && hexColor(entry[0]);
+        if (hex && entry[1] > 0) palette.push(hex);
+      }
       row.colors = palette.map(colorChannels);
       row.shades = new Set(palette.map(shadeOf));
       row.hi = parseInt(row.visualHash?.slice(0,8),16);
@@ -1619,14 +1535,16 @@
       } finally { runningBatch=null; scheduleAnalysis(); }
     }
     async function instant(current, references = [current]) {
-      const session=++dialogSession;
-      if(similar) similar.pending=false;
+      ++dialogSession;
+      const interrupted = similar?.pending;
+      if (similar) similar.pending=false;
       if(dialog.open) dialog.close();
-      if(similar && (current.previewPNG || current.id!==similar.id)) {
+      if(similar && !interrupted && (current.previewPNG || current.id!==similar.id)) {
         trail.push(similar); if(trail.length>6)trail.shift();
       }
       const result={name:references.length > 1 ? references.length + ' 张参考图' : current.name,id:current.id,ranks:new Map(),scores:new Map(),pending:true};
-      const alive=()=>session===dialogSession && similar===result;
+      // Opening the inline filter editor must not cancel pending reference batches.
+      const alive=()=>similar===result;
       result.sample=current.thumbnail;
       if(!result.sample && current.id && options.thumbnailURL){
         result.sample=element('img',{alt:'参考图',src:options.thumbnailURL(current)});
@@ -1690,6 +1608,7 @@
           if(!alive())return;
           batch.forEach(match);show();
         }
+        if (!alive()) return;
         show(true);
         if(!result.ranks.size) notify('当前范围没有匹配图片');
       } catch(error) {
@@ -1751,26 +1670,18 @@
 
     async function open(asset = null, sourceColor = '', query = '') {
       if(asset) return instant(asset);
-      if(similar?.pending){similar.pending=false;renderChips();}
       const session = ++dialogSession;
       transferredQuery = query;
 
       comparing = false;
       seed = asset;
-      if (!dialog.open) dialog.showModal();
+      if (!dialog.open) window.showJianCangSearchTool(dialog, trigger);
       errors('');
-      copiedColor = '';
-      const colorQuery = query.startsWith('#') ? hexColor(query) : '';
-      const shade = query ? shades.find(([, name]) => query === name + '色') : null;
-      hex.value = (colorQuery || hexColor(sourceColor) || (!query && hexColor(filter.color)) || '').toUpperCase();
-      selectColors(shade ? [shade[0]] : hex.value || query ? [] : filter.colors ?? [filter.color].filter(Boolean));
-      colorMatch.select.value = filter.colorMatch || 'primary';
-      tolerance.select.value = filter.tolerance || 'standard';
-      ocrMode.select.value = query ? 'phrase' : filter.ocrMode || 'phrase';
-      ocr.value = query ? colorQuery || shade ? '' : query.slice(0, 256) : filter.ocr;
-      for (const [key, control] of selectors) control.value = query ? '' : filter.facets?.[key] || '';
+      ocrMode.select.value = filter.ocrMode || 'phrase';
+      ocr.value = filter.ocr;
+      for (const [key, control] of selectors) control.value = filter.facets?.[key] || '';
       showState();
-      if (sourceColor) hex.focus();
+
       try {
         const latest = await bridge.visualStatus();
         if (!dialog.open || dialogSession !== session) return;
@@ -1798,8 +1709,7 @@
 
     function readSelection() {
       const facets = Object.fromEntries(selectors.map(([key, control]) => [key, control.value]));
-      return normalizeFilters({ facets, color: hexColor(hex.value), colors: [...selectedShades], colorMatch: colorMatch.select.value,
-        tolerance: tolerance.select.value, ocr: ocr.value, ocrMode: ocrMode.select.value });
+      return normalizeFilters({ ...filter, facets, ocr: ocr.value, ocrMode: ocrMode.select.value });
     }
 
     function compileColorTest(rule) {
@@ -1808,12 +1718,15 @@
       if (reference) {
         const channels = colorChannels(reference);
         const threshold = tolerances.find(([key]) => key === (rule.tolerance ?? 'standard'))[2];
-        return row => row.colors.some(candidate => nearbyColor(channels, candidate, threshold));
+        const accepts = candidate => nearbyColor(channels, candidate, threshold);
+        return row => row.colors.some(accepts) && (!rule.minimumShare ||
+          smart.colorCoverage(row, rule, hex => accepts(colorChannels(hex))) >= rule.minimumShare);
       }
       const colors = rule.colors || [rule.color];
-      if (rule.colorMatch === 'all') return row => colors.every(color => row.shades.has(color));
-      if (rule.colorMatch === 'any') return row => colors.some(color => row.shades.has(color));
-      return row => colors.includes(shadeOf(row.primaryColor));
+      const matches = rule.colorMatch === 'all' ? row => colors.every(color => row.shades.has(color))
+        : rule.colorMatch === 'any' ? row => colors.some(color => row.shades.has(color))
+          : row => colors.includes(shadeOf(row.primaryColor));
+      return row => matches(row) && (!rule.minimumShare || smart.colorCoverage(row, rule) >= rule.minimumShare);
     }
 
     function compileTextTest(rule) {
@@ -1836,18 +1749,16 @@
       if (seed) dialog.close();
       else if (job?.jobId) void bridge.cancelVisual(job.jobId);
     });
-    clear.addEventListener('click', () => { dialog.close(); restore({}); });
+    clear.addEventListener('click', () => { dialog.close(); updateFilters({...filter, ocr:'', ocrMode:'phrase', facets:{}}); });
     async function applySelection() {
       const session = dialogSession;
       await waitForRecords();
       if (!dialog.open || dialogSession !== session) return;
       if (untilStarted || job?.status === 'running') return;
-      const sample = hexColor(hex.value);
-      if (hex.value.trim() && !sample) { errors('请输入六位 HEX 色值，例如 #336699。'); hex.focus(); return; }
       const selected = readSelection();
       const expected = JSON.stringify(selected);
       const needsText = !!textLabel(selected);
-      const needsAnalysis = !!selected.color || needsText;
+      const needsAnalysis = !!selected.color || needsText || !!Object.keys(selected.facets || {}).length;
       const applyResult = () => {
         if (!dialog.open || dialogSession !== session || JSON.stringify(readSelection()) !== expected) return;
         const scoped = usableAssets();
@@ -1860,8 +1771,7 @@
         }
         dialog.close();
         options.consumeQuery?.(transferredQuery);
-        rememberColor(sample);
-        restore(selected);
+        updateFilters(selected);
         if (incomplete) notify(`已用 ${scoped.length - incomplete} 张图片的已有结果筛选，${incomplete} 张暂无${needsText ? '文字识别' : '分析'}结果。`);
       };
       const scoped = usableAssets();
@@ -1873,33 +1783,19 @@
       if (missing.length) await analyze(needsText, { only: missing, complete: applyResult, retryFailures: false });
       else applyResult();
     }
-    hex.addEventListener('input', () => { selectColors([]); errors(''); showState(); });
     ocr.addEventListener('input', () => { errors(''); showState(); });
-    for (const menu of [colorMatch.select, tolerance.select, ocrMode.select]) {
-      menu.addEventListener('change', () => { errors(''); showState(); });
-    }
-    copyColor.addEventListener('click', async () => {
-      const sample = hexColor(hex.value);
-      if (!sample) return;
-      try {
-        const result = await bridge.copyVisualColor(sample.toUpperCase());
-        if (!result?.ok) throw new Error(result?.message || '无法复制色值。');
-        rememberColor(sample);
-        copiedColor = sample;
-        showState();
-      } catch (error) { errors(error.message); }
-    });
+    ocrMode.select.addEventListener('change', () => { errors(''); showState(); });
     apply.addEventListener('click', () => void applySelection());
-    for (const input of [hex, ocr]) input.addEventListener('keydown', event => {
+    ocr.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.isComposing && !apply.disabled) { event.preventDefault(); void applySelection(); }
     });
     bridge.onVisualChange?.(next => void consume(next));
 
     return {
       element: trigger, chips, open, openCuration, refresh, restore,
+      referenceRegion: portion.label,
       async dropImages(files, onPreview) {
-        portion.select.value='full';
-        return compareFiles(files,true,onPreview);
+        return compareFiles(files,onPreview);
       },
       dropAssets(assets) {
         if (!assets.length || assets.length > 4 || assets.some(a => a.kind !== 'image' || a.trashed)) {
@@ -1908,16 +1804,40 @@
         return instant(assets[0], assets);
       },
       recentColors: () => [...recentColors],
-      quickColor(value) {
-        const color = hexColor(value);
-        // Keep the palette usable while the index is empty. Only the explicit
-        // analysis action opens the consent dialog or starts an indexing job.
-        if (!color || !usableAssets().some(a => hasResult(a, false))) return false;
-        rememberColor(color);
-        restore({ ...filter, color, colors: [] });
+      setPalette(value) {
+        const next = normalizeFilters({ ...filter, ...value });
+        if (next.color) {
+          const indexed = getAssets().some(a => {
+            const row = cachedRecord(a);
+            return row && (!next.minimumShare || row.paletteWeights?.length);
+          });
+          if (!indexed) return false;
+          if (hexColor(next.color)) rememberColor(next.color);
+        }
+        updateFilters(next);
         return true;
       },
-      openColor: color => open(null, color),
+      openAnalysis: async selection => {
+        const prior = filter;
+        await open();
+        if (dialog.open) await analyze(false, { only: usableAssets().filter(asset =>
+          canAnalyze(asset) && !cachedRecord(asset)?.paletteWeights?.length), complete: () => {
+            // Do not re-apply a superseded colour after a background scan.
+            if (prior !== filter || !selection || !usableAssets().some(a => cachedRecord(a)?.paletteWeights?.length)) return;
+            const next = normalizeFilters({...filter, ...selection});
+            if (hexColor(next.color)) rememberColor(next.color);
+            updateFilters(next);
+          } });
+      },
+      openColor: color => window.openJianCangPalette(color),
+      compileFrameSearch(value) {
+        const rule = normalizeFilters(value);
+        const color = compileColorTest(rule), text = compileTextTest(rule);
+        return raw => {
+          const row = unpack({...raw});
+          return (!color || color(row)) && (!text || text(row));
+        };
+      },
       describe(value) {
         const rule = normalizeFilters(value);
         return [['配色', colorLabel(rule)], ['图片文字', textLabel(rule)], ...Object.entries(rule.facets || {})].filter(([, label]) => label);
@@ -1939,7 +1859,7 @@
       get active() { return !!(colorTest || textTest || similar || filter.facets); },
       get comparison() { return similar; },
       matches(asset) {
-        if (similar) return similar.ranks.has(asset.id);
+        if (similar && !similar.ranks.has(asset.id)) return false;
         if (filter.facets && ((asset.kind !== 'image' && asset.extension !== 'livp') ||
             !smart.matches(asset, filter.facets))) return false;
         if (!colorTest && !textTest) return true;

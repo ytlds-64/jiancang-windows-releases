@@ -175,16 +175,18 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     const {compact,railHidden,inspector,sidebarWidth,inspectorWidth} = preferences;
     return {layout,tileSize,gap,captions,compact,railHidden,inspector,sidebarWidth,inspectorWidth};
   }
-  function readCustom() {
-    try {
-      const saved = JSON.parse(localStorage.getItem(workbenchKey));
+  function validLayout(saved) {
       if (!saved || !['grid','list','masonry','rows'].includes(saved.layout)) return;
       const within = (n,min,max) => Number.isFinite(n) && n >= min && n <= max;
       if (!within(saved.tileSize,108,310) || !within(saved.gap,2,20) ||
           !within(saved.inspectorWidth,228,520) ||
           !(saved.sidebarWidth === null || within(saved.sidebarWidth,152,420)) ||
           ['captions','railHidden','inspector','compact'].some(k=>typeof saved[k] !== 'boolean')) return;
-      presets.custom = saved;
+      return saved;
+  }
+  function readCustom() {
+    try {
+      presets.custom = validLayout(JSON.parse(localStorage.getItem(workbenchKey)));
     } catch {}
   }
   readCustom();
@@ -223,6 +225,73 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     }
   });
   workbench.onchange = () => activateLayout(workbench.value);
+
+  // A project is local to this profile. Never persist files, export paths or draft operations.
+  const projectKey = 'jiancang.desktop.projects.v1';
+  const list = byId('project-list'), form = byId('project-save'), title = byId('project-title');
+  const remove = byId('project-remove'), openProject = byId('project-open');
+  function projects() {
+    try {
+      const rows = JSON.parse(localStorage.getItem(projectKey));
+      return rows.filter(row => typeof row?.name === 'string' && row.name.length <= 40 && row.name.trim()).slice(0,20);
+    } catch { return []; }
+  }
+  function resetProject() {
+    form.hidden = true;
+    remove.textContent = '−';
+    remove.disabled = openProject.disabled = !list.value;
+  }
+  function reloadProjects() {
+    const names = projects().map(row => new Option(row.name,row.name));
+    list.replaceChildren(...(names.length ? names : [new Option('尚未保存','')]));
+    resetProject();
+  }
+  function persist(rows) {
+    try { localStorage.setItem(projectKey,JSON.stringify(rows)); }
+    catch { showToast('无法保存在本机，请检查可用空间。'); return false; }
+    reloadProjects();
+    return true;
+  }
+  byId('a2-display').addEventListener('beforetoggle', e => { if (e.newState === 'open') reloadProjects(); });
+  list.onchange = resetProject;
+  remove.onclick = () => {
+    if (remove.textContent !== '确认') { form.hidden = true; remove.textContent = '确认'; return; }
+    persist(projects().filter(row => row.name !== list.value));
+  };
+  function labelSave() {
+    byId('project-commit').textContent = projects().some(row => row.name === title.value.trim()) ? '覆盖' : '保存';
+  }
+  byId('project-new').onclick = () => {
+    const hidden = form.hidden;
+    resetProject();
+    if (!hidden) return;
+    form.hidden = false;
+    title.value = list.value;
+    labelSave();
+    title.select();
+  };
+  title.oninput = labelSave;
+  form.onsubmit = e => {
+    e.preventDefault();
+    const name = title.value.trim();
+    const snapshot = window.cleanJianCangProject(captureNavigation());
+    if (!snapshot || !name) { showToast('打开素材库并填写项目名称后再保存。'); return; }
+    const rest = projects().filter(row => row.name !== name);
+    if (rest.length >= 20) { showToast('最多保留 20 个本机项目，请先移除一个。'); return; }
+    const row = {name,snapshot,layout:capture(),shortlist:pickingShortlists.project(),output:exportTools.projectSettings()};
+    if (persist([row,...rest])) showToast('已保存本机项目。临时参考图不随项目保存。');
+  };
+  openProject.onclick = () => {
+    const row = projects().find(item => item.name === list.value);
+    const next = window.cleanJianCangProject(row?.snapshot);
+    if (!next || !canRestoreNavigation(next.view)) { showToast('项目中的素材库或集合暂不可用。'); return; }
+    recordNavigation();
+    restoreNavigation(next);
+    exportTools.restoreProject(row.output);
+    pickingShortlists.restoreProject(row.shortlist);
+    presets.project = validLayout(row.layout);
+    activateLayout('project');
+  };
 
   const commands = {
     browseLayout:['快速浏览','Ctrl+Shift+1',() => activateLayout('browse')],

@@ -101,19 +101,14 @@
       </button>
       <div class="search" id="search-shell" hidden>
         <button id="search-options-button" type="button" class="icon-button search-options-button" popovertarget="search-options"
-          aria-label="画面搜索、搜索范围和最近搜索" aria-controls="search-options" aria-expanded="false">
+          aria-label="搜索范围和最近搜索" aria-controls="search-options" aria-expanded="false">
           <span data-icon="search" aria-hidden="true"></span><span id="search-field-label" hidden></span>
           <span class="search-chevron" data-icon="chevronDown" aria-hidden="true"></span>
         </button>
-        <input id="search-input" type="text" aria-label="搜索素材" placeholder="搜索名称、标签、备注、来源或图片文字" maxlength="512" spellcheck="false" enterkeyhint="search" autocomplete="off">
+        <input id="search-input" type="text" aria-label="搜索素材" placeholder="搜索素材或拖入参考图" maxlength="512" spellcheck="false" enterkeyhint="search" autocomplete="off">
         <kbd id="search-key">Ctrl F</kbd>
         <button id="clear-search" type="button" class="icon-button clear-search" aria-label="清除搜索" data-icon="close" hidden></button>
         <div id="search-options" class="search-options" popover="auto" role="region" aria-label="搜索选项">
-          <section class="search-discovery" aria-labelledby="search-visual-title">
-            <h2 id="search-visual-title">画面搜索</h2>
-            <div id="visual-filter-slot"></div>
-            <p class="search-syntax-hint">使用当前搜索词，发送给 AI 前会请你确认。</p>
-          </section>
           <section aria-labelledby="search-fields-title">
             <h2 id="search-fields-title">搜索范围</h2>
             <div class="search-fields">
@@ -252,6 +247,17 @@
               <option value="previous">上一个布局</option>
               <option value="save">保存为我的布局</option>
             </select></label>
+            <div class="a2-row project-tools">
+              <label for="project-list">项目</label>
+              <select id="project-list" aria-label="本机项目"></select>
+              <button type="button" id="project-open" title="恢复项目" aria-label="恢复项目">↗</button>
+              <button type="button" id="project-new" title="保存当前项目" aria-label="保存当前项目">＋</button>
+              <button type="button" id="project-remove" title="移除项目" aria-label="移除项目">−</button>
+            </div>
+            <form id="project-save" class="a2-row" hidden>
+              <input id="project-title" maxlength="40" required placeholder="本机项目名称" aria-label="项目名称">
+              <button id="project-commit">保存</button>
+            </form>
             <div class="a2-row"><span>排序</span><select id="sort-select" aria-label="排序方式">
               <option value="recent">最近添加</option>
               <option value="name">按名称</option>
@@ -589,6 +595,7 @@
               <option value="all">全部</option>
             </select>
             <input id="sync-health-search" type="search" placeholder="搜索文件名" aria-label="搜索文件名">
+            <button id="sync-health-fetch" type="button" class="outline-button" hidden>取回筛选原件</button>
             <button id="sync-health-copy" type="button" class="outline-button">复制问题清单</button>
           </div>
           <p id="sync-health-filter-note" role="status"></p>

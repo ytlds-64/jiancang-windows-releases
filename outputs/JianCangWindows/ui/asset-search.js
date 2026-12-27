@@ -148,10 +148,10 @@
       const label = fields.get(field);
       triggerLabel.textContent = label;
       triggerLabel.hidden = field === 'all';
-      trigger.setAttribute('aria-label', `画面搜索、搜索范围（${label}）和最近搜索`);
-      trigger.title = '智能查找、按描述找图和搜索范围（↓）';
+      trigger.setAttribute('aria-label', `搜索范围（${label}）和最近搜索`);
+      trigger.title = '搜索范围和最近搜索（↓）';
       trigger.dataset.scoped = String(field !== 'all');
-      input.placeholder = field === 'all' ? '搜索名称、标签、备注或画面描述…' : `搜索${label}`;
+      input.placeholder = field === 'all' ? '搜索素材或拖入参考图' : `搜索${label}`;
       for (const button of scopes) button.setAttribute('aria-pressed', String(button.dataset.searchField === field));
       clear.hidden = input.value.length === 0;
       key.hidden = !clear.hidden;

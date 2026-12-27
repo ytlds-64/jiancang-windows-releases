@@ -211,7 +211,8 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       .sort((a, b) => a.document.title.localeCompare(b.document.title, 'zh-CN'));
   }
 
-  async function load(batchID) {
+  let projectList = null;
+  async function load(batchID, projectID) {
     const source = library();
     const request = ++generation;
     selectedID = null;
@@ -224,8 +225,12 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
       const rows = await bridge.studioList(source.id, 'shortlist');
       if (request !== generation) return;
       records = decode(rows);
+      if (projectID) {
+        if (records.some(row => row.id === projectID)) selectedID = projectID;
+        projectList = null;
+      }
       if (batchID && records.some(row=>row.id===batchID && row.document.batch?.version===1)) selectedID=batchID;
-      status.textContent = batchID && !selectedID ? '批次已删除或已变化，请重新选择。' : source.syncWritable ? '' : '开启此素材库的双向同步后可以编辑清单。';
+      status.textContent = projectID && !selectedID ? '保存的选片清单已不可用，请重新选择。' : batchID && !selectedID ? '批次已删除或已变化，请重新选择。' : source.syncWritable ? '' : '开启此素材库的双向同步后可以编辑清单。';
     } catch (error) {
       if (request === generation) status.textContent = error.message;
     } finally {
@@ -283,21 +288,36 @@ window.createJianCangPickingShortlists = function createPickingShortlists({
   }
 
   destination.addEventListener('change', () => void load());
-  return { open(assets, batch) {
-    pending = assets.filter(asset => !asset.trashed);
-    destination.replaceChildren();
-    for (const source of libraries()) {
-      const option = node('option', source.directoryName || source.name || '见藏同步库');
-      option.value = source.id;
-      destination.append(option);
+  return {
+    project() {
+      const source = library();
+      return selectedID && source ? { id:selectedID, registration:source.id, library:source.libraryId } : projectList;
+    },
+    restoreProject(saved) {
+      selectedID = null;
+      projectList = saved && typeof saved.id === 'string' &&
+        libraries().some(s => s.id === saved.registration && s.libraryId === saved.library) ? saved : null;
+    },
+    open(assets, batch) {
+      pending = assets.filter(asset => !asset.trashed);
+      const resume = !batch && projectList &&
+        pending.every(asset => asset.sourceLibraryId === projectList.registration) &&
+        libraries().some(s => s.id === projectList.registration && s.libraryId === projectList.library) && projectList;
+      destination.replaceChildren();
+      for (const source of libraries()) {
+        const option = node('option', source.directoryName || source.name || '见藏同步库');
+        option.value = source.id;
+        destination.append(option);
+      }
+      if (pending.length && [...destination.options].some(option => option.value === pending[0].sourceLibraryId)) {
+        destination.value = pending[0].sourceLibraryId;
+      }
+      if (batch && libraries().some(item=>item.id===batch.source.id && item.libraryId===batch.source.libraryId)) destination.value=batch.source.id;
+      else if (batch) return;
+      toolbar.hidden = !destination.options.length;
+      if (!dialog.open) dialog.showModal();
+      if (resume) destination.value = resume.registration;
+      void load(batch?.id, resume?.id);
     }
-    if (pending.length && [...destination.options].some(option => option.value === pending[0].sourceLibraryId)) {
-      destination.value = pending[0].sourceLibraryId;
-    }
-    if (batch && libraries().some(item=>item.id===batch.source.id && item.libraryId===batch.source.libraryId)) destination.value=batch.source.id;
-    else if (batch) return;
-    toolbar.hidden = !destination.options.length;
-    if (!dialog.open) dialog.showModal();
-    void load(batch?.id);
-  } };
+  };
 };

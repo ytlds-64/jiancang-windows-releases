@@ -136,7 +136,10 @@ fn analyse(buf: &[u8], max: u32) -> Res {
     };
     let mut grid = [0.; 1024];
     let mut cnt = [0u32; 1024];
-    let mut colors: Vec<(u32, [f64; 4])> = Vec::new();
+    // 5 neutral bins and 12 hues × 3 lightness levels. An index into
+    // encounter order preserves stable palette tie-breaking with O(1) lookup.
+    let mut slots = [usize::MAX; 41];
+    let mut colors: Vec<[f64; 4]> = Vec::with_capacity(slots.len());
     let stride = ((w * h) as f64 / 131072.).sqrt().ceil() as usize;
     for y in (0..h).step_by(stride) {
         for x in (0..w).step_by(stride) {
@@ -147,23 +150,28 @@ fn analyse(buf: &[u8], max: u32) -> Res {
             if a < 24. / 255. {
                 continue;
             }
-            let k = bucket(r, g, b);
-            let i = colors.iter().position(|v| v.0 == k).unwrap_or_else(|| {
-                colors.push((k, [0.; 4]));
-                colors.len() - 1
-            });
-            let c = &mut colors[i].1;
+            let slot = &mut slots[bucket(r, g, b) as usize];
+            if *slot == usize::MAX {
+                *slot = colors.len();
+                colors.push([0.; 4]);
+            }
+            let c = &mut colors[*slot];
             c[0] += a;
             c[1] += r * a;
             c[2] += g * a;
             c[3] += b * a;
         }
     }
-    colors.sort_by(|a, b| b.1[0].total_cmp(&a.1[0]));
-    let palette = colors
+    colors.sort_by(|a, b| b[0].total_cmp(&a[0]));
+    let total: f64 = colors.iter().map(|c| c[0]).sum();
+    let weights = colors
         .iter()
         .take(5)
-        .map(|(_, c)| {
+        .map(|c| c[0] / total)
+        .collect::<Vec<_>>();
+    let palette = colors
+        .iter()
+        .map(|c| {
             format!(
                 "#{:02x}{:02x}{:02x}",
                 (c[1] / c[0]).round() as u8,
@@ -172,6 +180,13 @@ fn analyse(buf: &[u8], max: u32) -> Res {
             )
         })
         .collect::<Vec<_>>();
+    let tail = colors
+        .iter()
+        .zip(&palette)
+        .skip(5)
+        .map(|(c, hex)| json!([hex, c[0] / total]))
+        .collect::<Vec<_>>();
+    let palette = &palette[..palette.len().min(5)];
     let (mut low, mut high) = (255f64, 0f64);
     for i in 0..1024 {
         grid[i] = if cnt[i] > 0 {
@@ -188,7 +203,7 @@ fn analyse(buf: &[u8], max: u32) -> Res {
     }
     let regions = regions.map(|n| n / 64);
     Ok(
-        json!({"regions":regions,"palette":palette,"primaryColor":palette.first(),"flat":high-low<12.,"visualHash":hash(&grid),"previewHash":sha256(buf),"aspect":w as f64/h as f64,"ocrStatus":"none","text":""}),
+        json!({"regions":regions,"palette":palette,"paletteWeights":weights,"colorTail":tail,"primaryColor":palette.first(),"flat":high-low<12.,"visualHash":hash(&grid),"previewHash":sha256(buf),"aspect":w as f64/h as f64,"ocrStatus":"none","text":""}),
     )
 }
 fn run(ctx: &Context, input: &Path, side: u32, at: Option<f64>) -> Res<Vec<u8>> {
@@ -270,7 +285,7 @@ fn run(ctx: &Context, input: &Path, side: u32, at: Option<f64>) -> Res<Vec<u8>> 
                 }
                 break;
             }
-            Ok(None) if started.elapsed() < Duration::from_secs(20) => {
+            Ok(None) if !ctx.stopped() && started.elapsed() < Duration::from_secs(20) => {
                 std::thread::sleep(Duration::from_millis(10))
             }
             _ => {
@@ -401,12 +416,25 @@ fn ocr(_: &[u8]) -> Res<String> {
 }
 pub(super) fn index(ctx: &Context, r: &V, want_ocr: bool, retry: bool) -> Res {
     let a = current(ctx, r)?;
-    let mut row = match cached(ctx, r) {
-        Some(v) if !retry || v["analysisStatus"] != "failed" => v,
+    let prior = cached(ctx, r);
+    let mut row = match prior {
+        Some(v)
+            if v["paletteWeights"].is_array() || (!retry && v["analysisStatus"] == "failed") =>
+        {
+            v
+        }
         _ => {
             let mut v = match png(ctx, r, 256).and_then(|bytes| analyse(&bytes, 256)) {
                 Ok(v) => v,
                 Err(e) => {
+                    // A previous version may have cached OCR for a now-offline
+                    // original. Never replace that useful record with a failure.
+                    if prior
+                        .as_ref()
+                        .is_some_and(|v| v["analysisStatus"] != "failed")
+                    {
+                        return Err(e);
+                    }
                     let _ = save(
                         ctx,
                         INDEX,
@@ -416,6 +444,10 @@ pub(super) fn index(ctx: &Context, r: &V, want_ocr: bool, retry: bool) -> Res {
                     return Err(e);
                 }
             };
+            if let Some(old) = prior.filter(|v| v["ocrStatus"] == "done") {
+                v["ocrStatus"] = json!("done");
+                v["text"] = old["text"].clone();
+            }
             v["assetId"] = json!(id(r));
             v["registrationId"] = json!(reg(r));
             v["revision"] = r["revision"].clone();
@@ -467,6 +499,7 @@ fn start(ctx: &Context, refs: &V, ocr: bool, retry: bool) -> Res {
             if prev.as_ref().is_some_and(|v| {
                 (v["analysisStatus"] == "failed" && !retry)
                     || (v["analysisStatus"] != "failed"
+                        && v["paletteWeights"].is_array()
                         && (!ocr
                             || v["ocrStatus"] == "done"
                             || (!retry && v["ocrStatus"] == "failed")))
@@ -493,34 +526,62 @@ fn start(ctx: &Context, refs: &V, ocr: bool, retry: bool) -> Res {
     });
     Ok(result)
 }
+fn video_frames(ctx: &Context, path: &Path, duration: Option<f64>) -> Res {
+    let (shots, mut partial) = super::super::media::scenes::sample(ctx, path, duration)?;
+    let mut frames = Vec::new();
+    let mut lines = Vec::new();
+    let began = Instant::now();
+    for shot in shots {
+        if ctx.stopped() {
+            return Err("任务已取消。".into());
+        }
+        if began.elapsed() > Duration::from_secs(45) {
+            partial = true;
+            break;
+        }
+        let Ok(bytes) = run(ctx, path, 1080, Some(shot.seconds)) else {
+            partial = true;
+            continue;
+        };
+        let Ok(mut frame) = analyse(&bytes, 1080) else {
+            partial = true;
+            continue;
+        };
+        // OCR is optional: Windows language packs may be unavailable.
+        if let Ok(text) = ocr(&bytes) {
+            let bounded: String = text.chars().take(2048).collect();
+            lines.push(bounded.clone());
+            frame["text"] = json!(bounded);
+            frame["ocrStatus"] = json!("done");
+        } else {
+            frame["ocrStatus"] = json!("failed");
+        }
+        frame["seconds"] = json!(shot.seconds);
+        frame["start"] = json!(shot.start);
+        frame["end"] = json!(shot.end);
+        frames.push(frame);
+    }
+    if frames.is_empty() {
+        return Err("没有可解码的画面，请检查视频原件。".into());
+    }
+    Ok(json!({"text":lines.join("\n"),"cached":false,"partial":partial,"frames":frames}))
+}
+
 fn video(ctx: &Context, r: &V) -> Res {
+    const VIDEO: &str = "video-shots-rust-v2";
     let a = current(ctx, r)?;
     if a["kind"] != "video" {
         return Err("请选择视频。".into());
     }
     let k = key(r);
-    if let Some(res) = saved(ctx, "video-ocr-rust-v1", &k) {
-        return Ok(json!({"text":res["text"],"cached":true}));
+    if let Some(mut res) = saved(ctx, VIDEO, &k).filter(|v| !list(&v["frames"]).is_empty()) {
+        res["cached"] = json!(true);
+        return Ok(res);
     }
     let path = ctx.library()?.original(reg(r), id(r))?;
-    let duration = a["duration"].as_f64().unwrap_or(0.);
-    let frames = if duration > 1. {
-        vec![duration * 0.12, duration * 0.5, duration * 0.85]
-    } else {
-        vec![0.]
-    };
-    let mut lines = Vec::new();
-    for t in frames {
-        let bytes = run(ctx, &path, 1400, Some(t))?;
-        for line in ocr(&bytes)?.lines() {
-            if !lines.iter().any(|x| x == line) {
-                lines.push(line.to_string())
-            }
-        }
-    }
+    let result = video_frames(ctx, &path, a["duration"].as_f64())?;
     current(ctx, r)?;
-    let result = json!({"text":lines.join("\n"),"cached":false});
-    save(ctx, "video-ocr-rust-v1", &k, &result)?;
+    save(ctx, VIDEO, &k, &result)?;
     Ok(result)
 }
 fn similar(ctx: &Context, source: &V, refs: &V, exact_only: bool) -> Res {
@@ -649,6 +710,58 @@ mod tests {
         assert_eq!(v["flat"], true);
         assert_eq!(v["regions"].as_array().unwrap().len(), 16);
         assert!(analyse(&bytes, 64).is_err());
+    }
+    #[test]
+    fn proportions_count_visible_pixels_and_preserve_palette_order() {
+        let png = palette(&json!(["#ff0000", "#00ff00", "#ff0000", "#0000ff"]), "png").unwrap();
+        let bytes = B64.decode(s(&png["png"])).unwrap();
+        let v = analyse(&bytes, 512).unwrap();
+        assert_eq!(v["palette"], json!(["#ff0000", "#00ff00", "#0000ff"]));
+        assert_eq!(v["paletteWeights"], json!([0.5, 0.25, 0.25]));
+    }
+    #[test]
+    fn scene_analysis_keeps_color_when_ocr_is_unavailable() {
+        let Some(ffmpeg) = std::env::var_os("JIANCANG_TEST_FFMPEG") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let ctx = Context::open(&root.join("app"), &root.join("profile"), false, None).unwrap();
+        let path = root.join("three-shots.mp4");
+        let ok = Command::new(ffmpeg)
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=160x90:r=12:d=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:s=160x90:r=12:d=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=yellow:s=160x90:r=12:d=2",
+                "-filter_complex",
+                "[0:v][1:v][2:v]concat=n=3:v=1:a=0",
+                "-c:v",
+                "mpeg4",
+            ])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let v = video_frames(&ctx, &path, Some(6.)).unwrap();
+        let frames = list(&v["frames"]);
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[1]["seconds"], 3.);
+        assert_eq!(frames[1]["paletteWeights"], json!([1.0]));
+        assert!(rgb(&frames[1]["primaryColor"]).unwrap()[2] > 245);
+        assert!(rgb(&frames[2]["primaryColor"]).unwrap()[0] > 245);
+        assert_eq!(frames[2]["start"], 4.);
     }
     #[test]
     fn invalid_colour() {

@@ -417,6 +417,7 @@
         ` · 已导出 ${counts.format(value.written)} · 未导出 ${counts.format(value.failed)}`;
     });
 
+    let projectDefaults;
     function openReferences(items, board = false) {
       if (busy || choosing || dialog.open) return;
       references = [...new Map(items.map(item => [`${item.registrationId}:${item.id}`, item])).values()];
@@ -424,9 +425,10 @@
       title.textContent = board ? '导出灵感板原件' : '结构化导出';
       metadataDescription.textContent = board ? '清单包含板内顺序、灵感板备注、素材资料和导出后的相对路径。'
         : '清单包含素材名称、标签、评分、备注、来源网址和导出后的相对路径。';
-      flat.input.checked = true;
-      includeMetadata.checked = board;
       presets.reset();
+      collections.input.checked = !board && projectDefaults?.layout === 'collections';
+      flat.input.checked = !collections.input.checked;
+      includeMetadata.checked = board || projectDefaults?.includeMetadata === true;
       destination = null;
       result = null;
       plan = null;
@@ -441,6 +443,11 @@
     }
 
     return {
+      projectSettings: () => references?.length && !references[0].board ? settings() : projectDefaults,
+      restoreProject(saved) {
+        projectDefaults = { layout:saved?.layout === 'collections' ? 'collections' : 'flat', includeMetadata:saved?.includeMetadata === true };
+        references = [];
+      },
       open(assets) {
         openReferences(assets.filter(asset => asset?.sourceAssetId && asset?.sourceLibraryId)
           .map(asset => ({ id: asset.sourceAssetId, registrationId: asset.sourceLibraryId })));

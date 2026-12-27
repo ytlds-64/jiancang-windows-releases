@@ -215,12 +215,26 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
   #a2-viewer-name { font-size: 14px; }
 }
 
-.sidebar .collection-row :is(.collection-order-handle,.collection-menu-button) { position: absolute; right: 0; background: var(--hover); pointer-events: none; }
-.sidebar .collection-row .collection-order-handle { right: 26px; }
-.sidebar .collection-row:is(:hover,:focus-within,.is-collection-sort-moving) :is(.collection-order-handle,.collection-menu-button) { opacity: 1; pointer-events: auto; }
-.sidebar .collection-row.is-current :is(.collection-order-handle,.collection-menu-button) { background: var(--accent-tint); }
-.sidebar .collection-row:not(:has(button.collection-toggle)) .collection-toggle { width: 7px; }
-.sidebar .collection-row .navigation-button { padding-right: 9px; }
+/* One painted row. Its two fixed hit areas replace the count, never the text. */
+.sidebar .collection-row { --tools:0; --swap:140ms ease; }
+.sidebar .collection-row:is(:hover,:has(:focus-visible),.is-collection-sort-moving) { --tools:1; }
+.sidebar .collection-row:not(:has(button.collection-toggle)) .collection-toggle { width:7px; }
+.sidebar .collection-row:has(.collection-menu-button,.collection-order-handle) .navigation-button { padding-right:57px; }
+.sidebar .collection-row:has(.collection-menu-button,.collection-order-handle) .navigation-number {
+  position:absolute; right:10px; max-width:48px; opacity:calc(1 - var(--tools)); transition:opacity var(--swap);
+}
+.sidebar .collection-row :is(.collection-order-handle,.collection-menu-button).icon-button {
+  position:absolute; right:3px; padding:4px; width:26px; height:28px; min-width:0; min-height:0;
+  background:transparent; color:inherit; opacity:var(--tools); transition:opacity var(--swap),color var(--swap); pointer-events:none;
+}
+.sidebar .collection-row .collection-order-handle.icon-button { right:29px; }
+.sidebar .collection-row:is(:hover,:has(:focus-visible),.is-collection-sort-moving) :is(.collection-order-handle,.collection-menu-button).icon-button { pointer-events:auto; }
+.sidebar .collection-row :is(.collection-order-handle,.collection-menu-button).icon-button:hover { color:var(--active-ink); }
+@media (hover:none) {
+  .sidebar .collection-row { --tools:1; }
+  .sidebar .collection-row :is(.collection-order-handle,.collection-menu-button).icon-button { pointer-events:auto; }
+}
+@media (prefers-reduced-motion:reduce) { .sidebar .collection-row { --swap:0s; } }
 .inspector-editor .inspector-collections summary { border: 0; border-radius: 0; background: transparent; }
 .inspector-editor .inspector-collections summary .inspector-membership { margin-left: auto; min-width: 0; flex: 1; text-align: right; }
 .inspector-editor .inspector-collections summary::after { margin-left: 4px; }
@@ -479,13 +493,13 @@ body .brand { font-size:16px; letter-spacing:0; gap:7px; }
   position:fixed; pointer-events:none; z-index:10000; width:72px; height:72px;
   border-radius:10px; box-shadow:0 7px 17px #0003; outline:1px solid #ffffff7d;
 }
-.quick-palette {
+.quick-palette, .image-options {
   position:fixed; inset:auto; margin:0; padding:13px; width:min(324px, 95vw);
   max-height:calc(100vh - 70px); overflow:auto; background:var(--paper); color:var(--ink);
   border:1px solid var(--line); border-radius:13px; box-shadow:0 6px 26px #0002;
 }
 .quick-hues,.quick-tones { display:grid; grid-template-columns:repeat(12,1fr); gap:4px; }
-.quick-tones { grid-template-columns:repeat(10,1fr); gap:3px; margin:12px 0; }
+.quick-tones { grid-template-columns:repeat(12,1fr); gap:4px; margin:12px 0; }
 .quick-palette button:not(.icon-button) {
   padding:0; border:0; box-shadow:inset 0 0 0 1px #0000000a;
   aspect-ratio:1; border-radius:50%; outline:1px solid #80808028;
@@ -607,3 +621,51 @@ body .brand { font-size:16px; letter-spacing:0; gap:7px; }
   .asset-card:active:not([aria-pressed=true]) .asset-frame { scale:.986; }
   .asset-card .asset-frame { transition:scale .15s cubic-bezier(.18,.7,.2,1); }
 }
+
+/* Search tools only ever occupy the search bar or float over the workspace. */
+#search-shell { gap:3px; container-type:inline-size; }
+#search-input { padding-inline:3px; }
+#search-shell .search-image-drop:is([aria-expanded=true],.search-active,:has(+ .search-tool-surface[open])) { color:var(--active-ink); background:var(--accent-tint); }
+#search-shell .search-tokens { flex:0 1 auto; max-width:30%; min-width:0; overflow-x:auto; scrollbar-width:none; flex-wrap:nowrap; }
+#search-shell .search-tokens button { flex:none; font-size:12px; padding:2px 5px; min-height:23px; max-width:125px; white-space:nowrap; }
+#search-shell #query-sample { flex-shrink:0; }
+@container (width < 466px) { #search-shell kbd { display:none; } }
+@container (width < 355px) {
+  #search-shell .search-image-drop { min-width:22px; width:22px; padding:2px; }
+  #search-shell .search-tokens { max-width:60px; }
+  #search-field-label { max-width:34px; overflow:hidden; text-overflow:ellipsis; }
+}
+#quick-palette .palette-options { display:grid; grid-template-columns:1fr .85fr 1.2fr 24px; gap:5px; margin-top:9px; }
+#quick-palette .palette-options select { min-width:0; width:100%; font:inherit; font-size:12px; color:var(--ink); background-color:var(--glyph-bed); border:none; border-radius:5px; padding:4px; }
+#quick-palette .palette-options .icon-button { min-height:24px; min-width:24px; padding:3px; }
+#quick-palette .palette-options select:disabled { opacity:.55; }
+dialog.search-tool-surface[open] {
+  position:fixed; inset:auto; z-index:1000; margin:0; padding:0; background:var(--paper);
+  box-shadow:0 12px 35px #0003; border:1px solid var(--line); border-radius:12px;
+  max-width:calc(100vw - 16px); min-width:0; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain;
+  --dialog-pad:14px; --dialog-gap:10px; height:auto; display:block;
+}
+dialog.search-tool-surface[open] .dialog-head { min-height:40px; padding:6px 10px 5px 14px; gap:10px; }
+dialog.search-tool-surface[open] .dialog-head h2 { font-size:14px; font-weight:550; }
+dialog.search-tool-surface[open] .visual-body { padding:10px 14px; gap:10px; overflow:visible; }
+dialog.search-tool-surface[open] .visual-actions { padding:9px 12px; gap:6px; flex-wrap:wrap; }
+dialog.search-tool-surface[open] :is(label,button,.visual-section-head h3,.intake-field,select,input,.visual-scope) { font-size:13px; }
+dialog.search-tool-surface[open] :is(button,input,select) { min-height:30px; }
+dialog.search-tool-surface[open] .curation-facets { grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr)); }
+dialog.search-tool-surface[open] .visual-actions button { font-size:13px; padding:5px 9px; }
+dialog.search-tool-surface[open] .visual-actions .primary-button { font-weight:550; }
+dialog.search-tool-surface[open] [hidden] { display:none!important; }
+dialog.search-tool-surface[open] .visual-scope:empty { display:none; }
+dialog.search-tool-surface .natural-search-results { max-height:min(34vh,330px); }
+
+#a2-display .project-tools { gap: 4px; }
+#a2-display .project-tools select { margin-left:auto; width:106px; min-width:0; }
+#a2-display .project-tools button, #project-save button { background:none; min-width:26px; padding:3px; border:0; color:var(--ink); border-radius:5px; }
+#a2-display .project-tools button:hover, #project-save button:hover { background:var(--hover); }
+#project-save input { flex:1; width:0; min-width:0; }
+#project-save[hidden] { display:none; }
+
+#image-options { width:240px; padding:12px; }
+#image-options .intake-field { display:flex; flex-flow:row nowrap; align-items:center; justify-content:space-between; gap:10px; font-size:13px; }
+#image-options select { width:118px; min-height:30px; font-size:13px; }
+#image-options .outline-button { width:100%; min-height:34px; margin-top:10px; font-size:14px; justify-content:center; }

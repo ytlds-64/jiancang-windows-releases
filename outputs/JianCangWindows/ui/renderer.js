@@ -361,6 +361,19 @@ async function applyCuration(rows) {
 }
 
 let similarityOrigin=null;
+let searchOrigin = null;
+function resetSearchGallery() {
+  const active = !!searchInput.value.trim() || visual.active;
+  const context = JSON.stringify([scopeId, section, collectionId, smart.active?.id]);
+  if (searchOrigin?.context !== context || batchMode) searchOrigin = null;
+  if (active && !searchOrigin && !batchMode && browseCatalog)
+    searchOrigin = {context, selectedId, bookmark:continuous.bookmark()};
+  const restore = active ? null : searchOrigin;
+  if (!active) searchOrigin = null;
+  if (restore) selectedId = restore.selectedId;
+  resetGallery();
+  if (restore) continuous.restoreBookmark(restore.bookmark);
+}
 const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets, getTagManager: () => tags,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
   searchQuery: () => searchInput.value.trim(),
@@ -389,8 +402,8 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
     if(startSimilarity && viewer)closeViewer({restore:false});
     selectionKey = '';
     if (!refresh) {
-      resetGallery();
-      if(restoreTop!=null) scrollingGallery.scrollTop=restoreTop;
+      resetSearchGallery();
+      if(restoreTop!=null && (visual.active || searchInput.value.trim())) scrollingGallery.scrollTop=restoreTop;
     }
     else if (visual.active || searchInput.value.trim()) renderGallery({ animate: false, preserveViewport: true });
     else renderInspector();
@@ -410,7 +423,7 @@ const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: 
   },
   getAsset: naturalSearchAsset,
   getImage: asset => assetURL(asset.kind === 'video' ? 'thumbnail' : 'board-image', asset),
-  openAsset(reference, dialog) {
+  openAsset(reference, dialog, seconds) {
     const asset = naturalSearchAsset(reference);
     if (!asset || !canPreview(asset) || !browseCatalog) return false;
     if (!visibleAssets.some(item => item.id === asset.id)) {
@@ -425,6 +438,7 @@ const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: 
     }
     dialog.close();
     if (batchMode) selectAsset(asset.id);
+    if (asset.kind === 'video' && Number.isFinite(seconds)) window.seekJianCangVideoMatch(asset.id, seconds);
     openViewer(asset, continuous.renderedCard(asset.id));
     return true;
   },
@@ -440,7 +454,7 @@ const pdfTextIndex = window.createJianCangPdfTextIndex({
   onChange: () => renderGallery({ animate: false, preserveViewport: true }),
 });
 const assetSearch = window.createJianCangAssetSearch({ input: searchInput, shell: byId('search-shell'),
-  onChange: resetGallery, recognizedText: asset => visual.record(asset)?.text, pdfMatch: asset => pdfTextIndex.match(asset) });
+  onChange: resetSearchGallery, recognizedText: asset => visual.record(asset)?.text, pdfMatch: asset => pdfTextIndex.match(asset) });
 const smart = window.createJianCangSmartCollections({ list: byId('smart-collection-list'),
   capture: captureView, apply: applySmartCollection, describe: describeSmartCollection,
   onChange: () => { renderNavigation(); renderGallery({ animate: false }); },
@@ -1180,7 +1194,10 @@ function recordNavigation() {
 
 function availableNavigationIndex(direction) {
   const loaded = new Map(catalogEntries().map(entry => [entry.libraryId, entry]));
-  return navigationHistory[direction].findLastIndex(({ view }) => {
+  return navigationHistory[direction].findLastIndex(({ view }) => canRestoreNavigation(view, loaded));
+}
+
+function canRestoreNavigation(view, loaded = new Map(catalogEntries().map(entry => [entry.libraryId, entry]))) {
     if (!loaded.size || (view.scopeId !== null && !loaded.has(view.scopeId))) return false;
     if (view.section !== 'collection') return true;
     if (!view.collectionId) return false;
@@ -1191,7 +1208,6 @@ function availableNavigationIndex(direction) {
     const entry = loaded.get(owner);
     return !!entry && (view.scopeId === null || view.scopeId === owner) &&
       projectedCatalog(entry).collections.some(item => item.id === view.collectionId);
-  });
 }
 
 function renderNavigationHistory() {
@@ -1631,6 +1647,7 @@ function flushDeferredLibraryState() {
 }
 
 function resetScopeNavigation({ clearExpanded = true } = {}) {
+  searchOrigin = null;
   closeViewer({ restore: false });
   endBatchSelection();
   section = 'all';
@@ -1782,6 +1799,16 @@ function renderSyncDiagnostics(entry, library) {
   byId('sync-write-affected').hidden = !report.total || entry.format !== 6;
   byId('sync-write-affected-count').textContent = `原件与预览明细（${counts.format(affected.length)} / ${counts.format(report.total)}）`;
   const issues = affected.reduce((n, r) => n + Number(r.problem), 0);
+  const fetchButton = byId('sync-health-fetch');
+  const cloud = affected.filter(r => r.code === 'cloud').map(r => r.asset.id);
+  fetchButton.hidden = !cloud.length;
+  fetchButton.disabled = syncHealthChecking === entry.id;
+  fetchButton.textContent = '取回云端原件 · ' + counts.format(cloud.length);
+  fetchButton.onclick = () => {
+    if (entry.id !== syncPanelId || !cloud.length) return;
+    byId('sync-write-dialog').close();
+    cloudTools.open(entry.id, {ids:cloud});
+  };
   byId('sync-health-copy').disabled = !issues || syncHealthChecking === entry.id;
   byId('sync-health-filter-note').textContent = affected.length
     ? `当前结果含 ${issues} 份原件异常。复制包含全部匹配的异常项，隐藏路径和网址。`
@@ -2929,14 +2956,13 @@ function browseAssets({ withoutSearch = false } = {}) {
   const candidates = (cached ? browseOrder.ordered : assets).filter(asset => {
     if (!insideView(asset, section, collectionId, directories) || (!withoutSearch && !visual.matches(asset))) return false;
     if (matchesSmart && !matchesSmart(asset)) return false;
-    if (comparison) return true;
     const kind = asset.extension === 'livp' ? 'image' : asset.kind;
     if (type !== 'all' && kind !== type) return false;
     if (!assetFilters.matches(asset)) return false;
     return true;
   });
-  if (!withoutSearch) pdfTextIndex.update(candidates, comparison ? null : assetSearch.pdfTerms());
-  const matching = comparison || !matchesSearch ? candidates : candidates.filter(matchesSearch);
+  if (!withoutSearch) pdfTextIndex.update(candidates, assetSearch.pdfTerms());
+  const matching = !matchesSearch ? candidates : candidates.filter(matchesSearch);
   if (comparison) return matching.sort((a, b) => comparison.ranks.get(a.id) - comparison.ranks.get(b.id));
   if (cached) return matching;
   const compare = browseComparator(sort);
@@ -3484,11 +3510,13 @@ function renderEmptyResults(empty) {
     section === 'stash' ? selectionStash.size ? '暂存素材暂不可用' : '暂存选片为空' :
       section === 'recent' ? '还没有查看记录' : section === 'untagged' ? '没有未标注素材' : '这里还没有素材';
   element.replaceChildren(glyph(filtered ? 'search' : 'tray'), node('h2', '', title));
-  if (filtered && !searchingPdf) element.append(node('p', '', '试试其他关键词，或清除文件类型筛选。'), makeButton('清除筛选', null, 'outline-button', () => {
+  if (filtered && !searchingPdf) element.append(node('p', '', visual.comparison ? '移除搜索栏中的参考图，保留其他条件再试。'
+    : visual.snapshot().color ? '试试降低颜色占比、放宽色差，或移除颜色条件。'
+    : '试试其他关键词，或清除筛选。'), makeButton('清除筛选', null, 'outline-button', () => {
     assetSearch.restore('');
     assetFilters.reset({ notify: false });
     visual.restore({}, false);
-    resetGallery();
+    resetSearchGallery();
     searchInput.focus();
   }));
   if (!filtered && section === 'stash' && !selectionStash.size) {
@@ -6707,6 +6735,14 @@ function renderInspector() {
   const addParam = (label, value) => { if (value) params.append(node('dt', '', label), node('dd', '', value)); };
   addParam('类型', asset.extension === 'livp' ? '实况照片' : (asset.extension || labels[asset.kind]));
   addParam('大小', formatBytes(asset.byteCount));
+  if (asset.sourceKind === 'jiancang' && asset.kind !== 'link') {
+    const state = asset.importing ? '正在写入' : asset.originalHealth === 'mismatch' ? '内容不符' :
+      asset.originalHealth === 'cloud' ? '云端占位' : asset.available ? '原件可用' :
+      asset.thumbnailAvailable ? '仅有预览' : '原件待取回';
+    const cell = node('dd');
+    cell.append(makeButton(state, null, 'status-button', () => openSyncPanel(asset.sourceLibraryId)));
+    params.append(node('dt', '', '同步状态'),cell);
+  }
   if (matchedPdfPage) {
     const jump = makeButton(`第 ${matchedPdfPage} 页`, null, 'outline-button', () => {
       const control = pdfPreviews.get(viewer?.assetId === asset.id ? viewerMedia : stage);
@@ -7115,7 +7151,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     if (document.activeElement === searchInput && searchInput.value) {
       assetSearch.restore('', assetSearch.field);
-      resetGallery();
+      resetSearchGallery();
     } else if (selectedId !== null) clearSelection();
   }
 });
@@ -7582,11 +7618,16 @@ window.jiancangAppearance.bind({
   },
 });
 byId('advanced-filter-slot').append(assetFilters.element);
-visual.element.prepend(glyph('search'));
-naturalSearch.prepend(glyph('sparkle'));
-byId('visual-filter-slot').append(visual.element, naturalSearch);
-byId('visual-filter-slot').addEventListener('click', () => assetSearch.close(), { capture: true });
-document.querySelector('.gallery-options').append(visual.chips);
+// Conditions stay in the search control. Nothing is inserted into the grid toolbar.
+searchInput.after(visual.chips);
+visual.chips.classList.add('search-tokens');
+for (const [control, icon, label] of [[visual.element, 'adjust', '画面条件与文字识别'], [naturalSearch, 'sparkle', '按描述找图与视频']]) {
+  control.className = 'icon-button search-image-drop';
+  control.replaceChildren(glyph(icon));
+  control.setAttribute('aria-label', label);
+  control.title = label;
+  byId('search-key').before(control);
+}
 const a2 = createA2Workspace();
 desktopWorkspace = window.createDesktopWorkspace();
 smart.render();
@@ -7607,15 +7648,88 @@ function makeIconAction(title, icon, extra = '') {
 }
 const pickImageButton = makeIconAction('以图搜图', 'image', 'search-image-drop');
 pickImageButton.type='button';
-pickImageButton.title='拖入图片或点击选择 1–4 张参考图';
-pickImageButton.onclick=()=>referencePicker.click();
+pickImageButton.title='以图搜图 · 选择参考图和区域';
+const imageOptions = node('div','image-options');
+imageOptions.popover = 'auto';
+imageOptions.id = 'image-options';
+pickImageButton.popoverTargetElement = imageOptions;
+pickImageButton.setAttribute('aria-controls',imageOptions.id);
+const chooseImages = makeButton('选择 1–4 张图片', 'image', 'outline-button', () => referencePicker.click());
+imageOptions.append(visual.referenceRegion,chooseImages);
+imageOptions.addEventListener('beforetoggle',e=>{
+  const opening = e.newState === 'open';
+  pickImageButton.setAttribute('aria-expanded',String(opening));
+  if (opening) closeSearchTool();
+});
+function placeImageOptions() {
+  if (!imageOptions.matches(':popover-open')) return;
+  const box = pickImageButton.getBoundingClientRect();
+  imageOptions.style.left = Math.max(8,Math.min(innerWidth-8,box.right)-imageOptions.offsetWidth)+'px';
+  imageOptions.style.top = box.bottom+9+'px';
+}
+imageOptions.addEventListener('toggle',placeImageOptions);
+window.addEventListener('resize',placeImageOptions);
 byId('search-key').before(pickImageButton);
-document.body.append(referencePicker);
+document.body.append(referencePicker,imageOptions);
+
+// Non-modal, anchored to the search field. Keep the native close event for
+// cancelling local jobs, with external service consent still strictly modal.
+let activeSearchTool;
+function closeSearchTool() {
+  if (activeSearchTool?.panel.open) activeSearchTool.panel.close();
+  activeSearchTool?.button.setAttribute('aria-expanded', 'false');
+  activeSearchTool = null;
+}
+function placeSearchTool() {
+  if (!activeSearchTool) return;
+  const {panel} = activeSearchTool;
+  const box = searchShell.getBoundingClientRect();
+  panel.style.width = Math.min(innerWidth - 16, Math.max(360, box.width)) + 'px';
+  panel.style.left = Math.max(8, Math.min(box.left, innerWidth - panel.offsetWidth - 8)) + 'px';
+  panel.style.top = box.bottom + 6 + 'px';
+  panel.style.maxHeight = Math.max(0, innerHeight - box.bottom - 16) + 'px';
+}
+window.showJianCangSearchTool = (panel, button) => {
+  closeSearchTool();
+  assetSearch.close();
+  const palette = byId('quick-palette');
+  if (palette?.matches(':popover-open')) palette.hidePopover();
+  if (imageOptions.matches(':popover-open')) imageOptions.hidePopover();
+  panel.classList.add('search-tool-surface');
+  activeSearchTool = {panel, button};
+  button.setAttribute('aria-expanded', 'true');
+  panel.addEventListener('close', () => {
+    if (!panel.open && activeSearchTool?.panel === panel) closeSearchTool();
+  }, {once:true});
+  panel.show();
+  placeSearchTool();
+  motion(panel, [{ opacity:0, transform:'translateY(-4px)' }, { opacity:1, transform:'none' }],145);
+};
+for (const control of [visual.element,naturalSearch]) control.addEventListener('click', event => {
+  if (activeSearchTool?.button === control) { event.stopImmediatePropagation(); closeSearchTool(); }
+}, true);
+window.addEventListener('resize', placeSearchTool);
+new ResizeObserver(placeSearchTool).observe(searchShell);
+document.addEventListener('pointerdown', event => {
+  const active = activeSearchTool;
+  if (!active || active.panel.contains(event.target) || active.button.contains(event.target) ||
+      event.target.closest('dialog:modal') || event.target === searchInput) return;
+  closeSearchTool();
+},true);
+document.addEventListener('keydown', event => {
+  if (!activeSearchTool || event.key !== 'Escape' || event.isComposing || document.querySelector('dialog:modal')) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  const {button} = activeSearchTool;
+  closeSearchTool();
+  button.focus({preventScroll:true});
+},true);
+
 // Quick colour lookup shares the detailed search's current filters, local
 // index and bounded recent colours. No secondary copy of the search state.
 function installQuickPalette() {
   const button = makeIconAction('按颜色查找', 'palette', 'search-image-drop');
   const popup = node('div', 'quick-palette');
+  button.id = 'color-search-button';
   popup.id = 'quick-palette';
   popup.popover = 'auto';
   popup.setAttribute('role', 'region');
@@ -7638,27 +7752,69 @@ function installQuickPalette() {
   const indexAction = node('button', 'quick-index', '尚无颜色索引，前往分析图片');
   indexAction.type = 'button';
   indexAction.hidden = true;
+  const facets = node('div','palette-options');
+  function menu(label, choices) {
+    const select = node('select');
+    select.setAttribute('aria-label',label);
+    select.title = label;
+    for (const [key,text] of choices) select.add(new Option(text,key));
+    facets.append(select);
+    return select;
+  }
+  const match = menu('匹配方式', [['hex','色值'],['primary','主色'],['any','任一色'],['all','全部色']]);
+  const tolerance = menu('接近程度', [['strict','精确'],['standard','适中'],['broad','宽松']]);
+  const share = menu('颜色最低占比', [['0','不限面积'],['5','≥ 5%'],['10','≥ 10%'],['20','≥ 20%'],['35','≥ 35%'],['50','≥ 50%'],['75','≥ 75%']]);
+  const clearColor = makeIconAction('清除颜色条件','close');
+  const names = ['red','orange','yellow','green','cyan','blue','purple','pink','brown','white','gray','black'];
+  const selectedNames = new Set();
   let selected = '';
+  const selection = () => ({ color:match.value === 'hex' ? selected : '', colors:[...selectedNames],
+      colorMatch:match.value, tolerance:tolerance.value, minimumShare:Number(share.value) });
+  function commitColor() {
+    const ok = visual.setPalette(selection());
+    indexAction.hidden = ok;
+    indexAction.textContent = Number(share.value) ? '缺少面积数据，点此补建图片索引' : '尚无颜色索引，点此分析图片';
+    refresh(selected);
+  }
+  clearColor.onclick = () => { selected=''; selectedNames.clear(); share.value='0'; commitColor(); };
+  facets.append(clearColor);
+  share.onchange = tolerance.onchange = commitColor;
+  match.onchange = () => {
+    const i=colors.findIndex(v=>v.toUpperCase()===selected);
+    if (match.value==='hex') {
+      selected = colors[names.indexOf([...selectedNames][0])]?.toUpperCase() || selected;
+      selectedNames.clear();
+    } else {
+      if (i>=0) selectedNames.add(names[i]);
+      selected='';
+    }
+    commitColor();
+  };
   indexAction.onclick = () => {
     popup.hidePopover();
-    visual.openColor(selected);
+    visual.openAnalysis(selection());
   };
   function refresh(color) {
     selected = color.toUpperCase();
     hex.value = selected;
+    tolerance.disabled = match.value !== 'hex';
+    clearColor.disabled = !selected && !selectedNames.size;
+    button.classList.toggle('search-active',!clearColor.disabled);
     hex.setCustomValidity('');
     const keepFocus = recent.contains(document.activeElement);
     const entries = visual.recentColors().slice(0, 6);
     recent.replaceChildren(glyph('history'), ...entries.map(dot));
     if (!entries.length) recent.append(node('span', '', '最近使用'));
     for (const swatch of popup.querySelectorAll('[data-swatch]')) {
-      swatch.setAttribute('aria-pressed', String(swatch.dataset.swatch === selected));
+      swatch.setAttribute('aria-pressed', String(swatch.dataset.swatch === selected || selectedNames.has(swatch.dataset.hue)));
     }
     if (keepFocus) recent.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
   }
   function choose(color) {
-    indexAction.hidden = visual.quickColor(color);
-    refresh(color);
+    match.value='hex';
+    selectedNames.clear();
+    selected=color.toUpperCase();
+    commitColor();
     place();
   }
   function dot(value) {
@@ -7673,9 +7829,24 @@ function installQuickPalette() {
     return control;
   }
   const colors = ['#e64537','#f58e31','#f3cb38','#5eae56','#2cb6ba','#3588dc','#8956be','#db639f','#87543b','#ffffff','#939393','#191919'];
-  hues.append(...colors.map(dot));
+  hues.append(...colors.map((value,i) => {
+    const swatch=dot(value);
+    swatch.dataset.hue=names[i];
+    swatch.onclick=event=>{
+      if (match.value==='hex' && !event.shiftKey) { choose(value); return; }
+      if (match.value==='hex') {
+        match.value='any';
+        const prev=colors.findIndex(v=>v.toUpperCase()===selected);
+        if (prev>=0) selectedNames.add(names[prev]);
+      }
+      selected='';
+      if (!selectedNames.delete(names[i])) selectedNames.add(names[i]);
+      commitColor();
+    };
+    return swatch;
+  }));
   for (const [tint, mix] of [[255,.70],[255,.33],[0,.07],[0,.42]]) {
-    for (const value of colors.slice(0, 9).concat('#7f7f7f')) {
+    for (const value of colors.slice(0,9).concat('#dfdfdf','#939393','#303030')) {
       const tone = value.replace(/[a-f0-9]{2}/gi, channel =>
         Math.round(parseInt(channel, 16) * (1 - mix) + tint * mix).toString(16).padStart(2, '0'));
       tones.append(dot(tone));
@@ -7695,7 +7866,7 @@ function installQuickPalette() {
     if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit.click(); }
   };
   bottom.append(recent, hex, submit);
-  popup.append(hues, tones, bottom, indexAction);
+  popup.append(hues, tones, bottom, facets, indexAction);
   function place() {
     if (!popup.matches(':popover-open')) return;
     const anchor = button.getBoundingClientRect();
@@ -7707,8 +7878,16 @@ function installQuickPalette() {
     button.setAttribute('aria-expanded', String(open));
     if (!open) return;
     indexAction.hidden = true;
-    const current = visual.snapshot().color;
-    refresh(/^#[0-9a-f]{6}$/i.test(current) ? current : '');
+    closeSearchTool();
+    const state = visual.snapshot();
+    const current = state.color;
+    const exact = /^#[0-9a-f]{6}$/i.test(current);
+    match.value = !current || exact ? 'hex' : state.colorMatch || 'primary';
+    selectedNames.clear();
+    if (current && !exact) for (const c of state.colors || [current]) selectedNames.add(c);
+    share.value = String(state.minimumShare || 0);
+    tolerance.value = state.tolerance || 'standard';
+    refresh(exact ? current : '');
   });
   popup.addEventListener('toggle', () => {
     if (!popup.matches(':popover-open')) return;
@@ -7716,6 +7895,10 @@ function installQuickPalette() {
     motion(popup, [{opacity: 0, transform: 'translateY(-5px)'}, {opacity: 1, transform: 'none'}], 145);
   });
   window.addEventListener('resize', place);
+  window.openJianCangPalette = value => {
+    if (!popup.matches(':popover-open')) popup.showPopover();
+    if (value) choose(value);
+  };
 }
 installQuickPalette();
 
@@ -7752,6 +7935,9 @@ function flyReference(source, origin) {
   void arriving.finished.then(remove, remove);
 }
 function beginVisualDrop(files, asset, origin, refs) {
+  closeSearchTool();
+  if (imageOptions.matches(':popover-open')) imageOptions.hidePopover();
+  if (byId('quick-palette')?.matches(':popover-open')) byId('quick-palette').hidePopover();
   if (viewer) closeViewer({restore:false});
   if (asset?.kind === 'image') {
     const references = refs || [asset];
@@ -7771,7 +7957,7 @@ for (const name of ['dragenter','dragover','drop']) {
     if (name === 'drop') endSearchDrag();
     else searchShell.classList.add('search-receptive');
     const target = event.target;
-    if (!searchShell.contains(target) || target.closest?.('#search-options')) return;
+    if (!(searchShell.contains(target) || imageOptions.contains(target)) || target.closest?.('#search-options')) return;
     event.stopImmediatePropagation();
     event.preventDefault();
     window.dispatchEvent(new Event('jc-search-clear-import'));

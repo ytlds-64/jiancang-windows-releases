@@ -58,6 +58,7 @@
       snapshot: { view, smartId: cleanID(source.smartId), beforeSmart, expanded,
         selectedId: cleanID(source.selectedId), bookmark: validBookmark(source.bookmark) } };
   }
+  window.cleanJianCangProject = snapshot => cleanTab({snapshot})?.snapshot;
   window.createBrowseSession = function (storage) {
     let previous = '';
     return {
