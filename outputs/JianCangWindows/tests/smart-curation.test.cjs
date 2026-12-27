@@ -309,3 +309,51 @@ test('all matching rows are eligible across write batches and label limits are r
   assert.equal(selected.has(2), false);
   assert.deepEqual(smart.selectionState(selected, rows), { eligible:602, picked:602, full:602 });
 });
+
+test('offline description uses the visual index and preserves exact colour exclusions', () => {
+  const asset = { tags: ['室内', '白色裙子', '白裙子'], width: 120, height: 240 };
+  const record = { primaryColor: '#f5d242', text: '不可用作名称' };
+  assert.equal(smart.localMatcher('黄色室内白裙竖图')(asset, record), true);
+  assert.equal(smart.localMatcher('warm indoor vertical')(asset, record), true);
+  assert.equal(smart.localMatcher('yellow indoor')(asset, record), true);
+  assert.equal(smart.localMatcher('室内 排除黄色')(asset, record), false);
+  assert.equal(smart.localMatcher('红色')(asset, record), false);
+  assert.equal(smart.localMatcher('黄色')(asset, { primaryColor: '#nope' }), false);
+  assert.deepEqual(smart.localCaption(asset, record), { description: '竖图 · 黄色为主 · 室内、白裙', name: '黄色 室内、白裙 竖图' });
+  assert.deepEqual(smart.localCaption({ width: 44, height: 44 }, undefined), { description: '', name: '' });
+});
+
+test('local naming never uses OCR or invalid Windows paths, caps unicode safely', () => {
+  assert.equal(smart.localCaption({}, { text: '住址' }).name, '');
+  assert.equal(smart.localCaption({ note: 'CON' }).name, '');
+  assert.equal(smart.localCaption({ note: '街景/霓虹:灯光。下一句' }).name, '街景 霓虹 灯光');
+  assert.equal(smart.localCaption({ tags: ['🌟'.repeat(64)] }).name, '🌟'.repeat(48));
+  assert.equal(smart.localCaption({ tags: ['暖色调','暖色'] }).name, '暖色');
+  const tags = [{ name: '白裙', count: 2 }, { name: '白色裙子', count: 5 }, { name: '白裙子', count: 1 }];
+  assert.deepEqual([...smart.merges(tags)], [['白裙', '白色裙子'], ['白裙子', '白色裙子']]);
+});
+
+test('cross-page post selection leaves manual edits, other libraries and hidden anchors alone', () => {
+  const make = (id, sourceLibraryId = 'a', sourceURL = 'xhs/123456') => ({
+    asset: { id, kind: 'image', sourceLibraryId, sourceURL }, suggestions: [{ name: '海边' }]
+  });
+  const matches = [make('1'), make('2'), make('3', 'b'), make('4', 'a', 'xhs/2'), make('5', 'a', '')];
+  const selected = new Map([['1', new Set(['手动标签'])], ['outside', new Set()]]);
+  const postKey = url => url;
+  assert.equal(smart.selectMatching(selected, matches, 'same-post', 2, true, postKey), false);
+  assert.equal(selected.size, 2);
+  assert.equal(smart.selectMatching(selected, matches, 'same-post', 3, true, postKey), true);
+  assert.deepEqual([...selected.keys()], ['1', 'outside', '2']);
+  assert.deepEqual([...selected.get('1')], ['手动标签']);
+  assert.deepEqual([...selected.get('2')], ['海边']);
+});
+
+test('duplicate recommendations honor manual preferences and abstain for ties or unavailable items', () => {
+  const a = { id: 'a', width: 1234, height: 1234 };
+  const b = { id: 'b', width: 200, height: 300 };
+  assert.equal(smart.copyAdvice([a, b]).asset, a);
+  assert.equal(smart.copyAdvice([a, { ...b, favorite: true }]).asset.id, 'b');
+  assert.equal(smart.copyAdvice([a, { ...a, id: 'c' }]), null);
+  assert.equal(smart.copyAdvice([a, undefined]), null);
+  assert.equal(smart.copyAdvice([a, { ...b, trashed: true }]), null);
+});

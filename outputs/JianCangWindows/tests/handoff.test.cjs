@@ -87,3 +87,53 @@ test('pending batches resume by content version only, ignore ordinary lists, inv
   assert.deepEqual(results[0], { id: valid.id, platform: 'iPhone', updatedMS: stamp.updatedMS, ids: [assetID] });
   assert.equal(pendingBatches(Array.from({ length:25 }, () => row(stamp))).length, 20);
 });
+
+test('offline continuity replay is isolated, skips stale progress, and preserves newer formats', async t => {
+  const source = { id: 'local', libraryId: randomUUID(), syncWritable: true };
+  const owner = randomUUID(), key = 'jiancang.handoff.v1.' + source.libraryId, slot = key + '.pending.' + owner;
+  const values = new Map([[key, owner]]);
+  Object.defineProperty(global, 'localStorage', { value: { getItem: k => values.get(k),
+    setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) }, configurable: true });
+  t.after(() => Reflect.deleteProperty(global, 'localStorage'));
+  const wait = () => new Promise(resolve => setTimeout(resolve, 30));
+  let remote, offline = true;
+  const writes = [];
+  const bridge = {
+    async studioList() {
+      if (offline) throw new Error('offline');
+      return remote ? [{ id: owner, payload: JSON.stringify(remote), token: 't' }] : [];
+    },
+    async studioWrite(...args) { writes.push(args); }
+  };
+  const controller = create({ bridge, getLibraries: () => [source] });
+  const local = { ...position, platform: 'Windows', updatedMS: Date.now() };
+  values.set(slot, JSON.stringify({ ...local, query: 'secret' }));
+  controller.retryPending();
+  await wait();
+  assert.equal(values.has(slot), true);
+  offline = false;
+  remote = { ...local, updatedMS: local.updatedMS - 1 };
+  controller.retryPending();
+  controller.retryPending();
+  await wait();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][5], 't');
+  assert.equal(writes[0][4].includes('secret'), false);
+  assert.equal(values.has(slot), false);
+  remote = { ...local, updatedMS: local.updatedMS + 10 };
+  values.set(slot, JSON.stringify(local));
+  controller.retryPending();
+  await wait();
+  assert.equal(values.has(slot), false);
+  remote = { ...local, version: 2 };
+  values.set(slot, JSON.stringify(local));
+  controller.retryPending();
+  await wait();
+  assert.equal(values.has(slot), true);
+  assert.equal(writes.length, 1);
+  values.delete(key);
+  remote = null;
+  controller.retryPending();
+  await wait();
+  assert.equal(writes.length, 1);
+});

@@ -266,6 +266,38 @@ fn node_legacy_compatibility() {
 }
 
 #[test]
+fn concurrent_notes_merge_from_verified_versions() {
+    let (_dir, mut c, source) = setup();
+    let (root, k) = sync_catalog(&mut c, &source);
+    let asset = c.import(&k, None, &source).unwrap();
+    let key = s(&asset["id"]);
+    let orig = PathBuf::from(s(&c
+        .handle("sync:latest-record-path", &[json!(k)])
+        .unwrap()));
+    let birth = read_json(&orig).unwrap();
+    c.mutate(&k, &json!({"action":"edit","ids":[key],"note":"甲"}))
+        .unwrap();
+    for note in ["乙", "乙"] {
+        let peer = id();
+        let opid = id();
+        let p = folder(&root.join("changes"), &peer).unwrap();
+        let edit = json!({"version":1,"libraryID":birth["libraryID"],"deviceID":peer,"clock":{(s(&birth["deviceID"])):1,(&peer):1},"entityKind":"asset","entityID":key,"id":opid,"counter":1,"asset":birth["asset"],"changes":{"note":{"string":{"_0":note}}}});
+        save(&p, &format!("1-{opid}.json"), &edit, false).unwrap();
+    }
+    let mut row = c.handle("sync-conflicts:list", &[json!(k)]).unwrap()["conflicts"][0].clone();
+    let preview = row["mergedNote"].clone();
+    assert!(preview == "甲\n\n乙" || preview == "乙\n\n甲");
+    row["choiceId"] = json!("merge-notes");
+    row["mergedNote"] = json!("client text");
+    c.handle("sync-conflicts:resolve", &[json!(k), row.clone()])
+        .unwrap();
+    assert_eq!(c.asset(&k, key).unwrap()["note"], preview);
+    assert!(c
+        .handle("sync-conflicts:resolve", &[json!(k), row])
+        .is_err());
+}
+
+#[test]
 fn independent_writers_converge_after_resolution() {
     let (_dir, mut c, source) = setup();
     let (root, k) = sync_catalog(&mut c, &source);

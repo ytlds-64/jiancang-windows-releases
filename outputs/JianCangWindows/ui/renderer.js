@@ -461,7 +461,7 @@ const smart = window.createJianCangSmartCollections({ list: byId('smart-collecti
     return row;
   },
 });
-const organizer = window.createJianCangLocalOrganizer({ mutate: mutateLocal, notify: showToast,
+const organizer = window.createJianCangLocalOrganizer({ mutate: mutateLocal, notify: showToast, visualRecord: asset => visual.record(asset),
   onBatchWrite: setCrossLibraryWrite, onImmediateWrite: renderLocalControls });
 const tags = window.createJianCangTagManager({
   bridge, openAISettings: suggestionTools.settings,
@@ -1535,6 +1535,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   state = next;
   void window.tagMemory?.load(next.libraries);
   void syncedCovers.refresh();
+  browseHandoff.retryPending();
   catalogEdits.reconcile(next);
   reconcileTrashWrites();
   reconcileInspectorWrites();

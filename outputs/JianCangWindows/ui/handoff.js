@@ -68,31 +68,68 @@
     };
     const current = source => source && getLibraries().some(s => s.id === source.id && s.libraryId === source.libraryId);
     const enabled = source => current(source) && Boolean(device(source));
-    function schedule(source, kind, id, data) {
+    const pendingKey = (source, owner) => key(source) + '.pending.' + owner;
+    function schedule(source, kind, id, data, retry = false) {
       if (!id || !source.syncWritable || !enabled(source)) return;
       const name = key(source) + kind + id;
       const previous = jobs.get(name);
+      if (retry && previous) return;
       clearTimeout(previous?.timer);
-      const job = { task: previous?.task, owner: device(source) };
+      const payload = JSON.stringify(data);
+      const pending = kind === 'continuity' ? pendingKey(source, id) : null;
+      // Store only the latest normalized position. Do not persist searches,
+      // paths or the contents of a shortlist in the retry slot.
+      if (pending && !retry) {
+        try { localStorage.setItem(pending, payload); } catch { /* Still try writing online. */ }
+      }
+      const job = { task: previous?.task, owner: device(source), since: previous?.since ?? Date.now() };
+      const live = () => jobs.get(name) === job && current(source) && device(source) === job.owner;
+      const finish = () => {
+        if (!live()) return;
+        if (pending) {
+          try { localStorage.removeItem(pending); } catch { /* Next retry compares with the remote. */ }
+        }
+        warnings.delete(source.id);
+      };
       jobs.set(name, job);
       job.timer = setTimeout(() => {
         job.task = (async () => {
           try {
             await previous?.task;
-            if (jobs.get(name) !== job || !current(source) || device(source) !== job.owner) return;
+            if (!live()) return;
             const rows = await bridge.studioList(source.id, kind);
-            if (jobs.get(name) !== job || !current(source) || device(source) !== job.owner) return;
-            const token = rows.find(r => r.id === id)?.token ?? null;
-            await bridge.studioWrite(source.id, kind, null, id, JSON.stringify(data), token);
-            warnings.delete(source.id);
+            if (!live()) return;
+            const remote = rows.find(r => r.id === id);
+            if (pending && remote) {
+              const position = decode(remote.payload);
+              if (!position) throw new Error('云端进度格式暂不支持，已保留本机进度。');
+              // A previous session may have published a newer position, or
+              // crashed between committing the payload and clearing the slot.
+              if (position.updatedMS >= data.updatedMS) return finish();
+            }
+            await bridge.studioWrite(source.id, kind, null, id, payload, remote?.token ?? null);
+            finish();
           } catch (err) {
-            warnings.set(source.id, err.message || '进度同步失败');
+            if (live()) warnings.set(source.id, err.message || '进度同步失败');
           } finally {
             if (jobs.get(name) === job) jobs.delete(name);
           }
         })();
-      }, 750);
+      }, retry ? 0 : Math.max(0, Math.min(750, 5000 - (Date.now() - job.since))));
     }
+
+    function retryPending() {
+      for (const source of getLibraries()) {
+        const owner = device(source);
+        if (!source.syncWritable || !owner) continue;
+        let position;
+        try { position = decode(localStorage.getItem(pendingKey(source, owner))); } catch { continue; }
+        if (position?.platform !== 'Windows') continue;
+        schedule(source, 'continuity', owner, { version: 1, ...position }, true);
+      }
+    }
+    globalThis.addEventListener?.('online', retryPending);
+    globalThis.addEventListener?.('focus', retryPending);
 
     let last;
     function remember(asset) {
@@ -120,6 +157,7 @@
     }
 
     function show() {
+      retryPending();
       const dialog = document.createElement('dialog');
       dialog.className = 'picking-shortlists-dialog';
       dialog.setAttribute('aria-label', '跨端接续');
@@ -197,7 +235,10 @@
               if (!id) localStorage.setItem(key(source)+'.device', id = crypto.randomUUID());
               localStorage.setItem(key(source), id);
             } else {
+              const owner = device(source);
               localStorage.removeItem(key(source));
+              if (owner) localStorage.removeItem(pendingKey(source, owner));
+              warnings.delete(source.id);
               if (last?.source.id === source.id) last = null;
             }
           } catch { check.checked = enabled(source); notify('无法保存接续设置。'); }
@@ -211,7 +252,7 @@
       dialog.showModal();
       dialog.dispatchEvent(new Event('open-records'));
     }
-    return { remember, videoTime, show, enabled,
+    return { remember, videoTime, show, enabled, retryPending,
       saveSelection(source, id, ids) {
         schedule(source, 'picking-progress', id, { version: 1, selectedIDs: [...ids] });
       },

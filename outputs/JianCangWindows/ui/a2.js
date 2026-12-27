@@ -108,11 +108,11 @@ function createA2Workspace() {
     librarySidebar.inert = preferences.railHidden;
     syncPanelWidths();
   };
-  function toggleLeft() {
+  function toggleLeft(focus = true) {
     preferences.railHidden = !preferences.railHidden;
     changeLayout(librarySidebar, syncLeft);
     savePreferences();
-    (preferences.railHidden ? leftButtons[viewer ? 1 : 0] : byId('a2-hide-left')).focus();
+    if (focus) (preferences.railHidden ? leftButtons[viewer ? 1 : 0] : byId('a2-hide-left')).focus();
   }
   byId('a2-hide-left').addEventListener('click', toggleLeft);
   leftButtons.forEach(button => button.addEventListener('click', toggleLeft));
@@ -349,5 +349,5 @@ function createA2Workspace() {
     const info = body.querySelector('.info');
     if (info) info.querySelector('h3').textContent = '更多信息';
   }
-  return { updateFilm, clearFilm, formatInspector, changeLayout };
+  return { updateFilm, clearFilm, formatInspector, changeLayout, toggleLeft };
 }

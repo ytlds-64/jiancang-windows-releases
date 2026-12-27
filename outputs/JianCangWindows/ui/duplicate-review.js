@@ -271,7 +271,7 @@
       if (!closeupDialog.open) closeupDialog.showModal();
     }
 
-    function itemCard(ref, group) {
+    function itemCard(ref, group, advice) {
       const asset = getAsset(ref);
       const name = asset?.name || ref.name || '素材';
       const id = key(ref);
@@ -299,6 +299,7 @@
       const dimensions = asset?.width > 0 && asset?.height > 0 ? `${asset.width} × ${asset.height}` : '';
       const meta = [formatSize(asset?.byteCount ?? ref.byteCount), dimensions, (asset?.extension || ref.extension)?.toUpperCase()].filter(Boolean).join(' · ');
       caption.append(title, source, element('p', 'duplicate-file-meta', meta));
+      if (asset && advice?.asset.id === asset.id) caption.append(element('p', 'duplicate-file-meta', '建议保留 · ' + advice.reason));
       const actions = element('div', 'duplicate-card-actions');
       if (asset && canTrash(asset) && !asset.trashed) {
         const move = element('input');
@@ -470,7 +471,8 @@
         details.append(element('p', '', '同一本地库的副本可以先合并标签和集合。请点选「保留这份」。'));
       }
       const grid = element('div', 'duplicate-card-grid');
-      grid.append(...group.members.slice(0, cardsVisible).map(ref => itemCard(ref, group)));
+      const advice = window.jianCangCuration.copyAdvice(group.members.map(ref => getAsset(ref)));
+      grid.append(...group.members.slice(0, cardsVisible).map(ref => itemCard(ref, group, advice)));
       if (cardsVisible < group.members.length) grid.append(button('显示更多素材', 'outline-button duplicate-show-more', () => { cardsVisible += 72; render(); }));
       cards.replaceChildren(grid);
       if (group.kind === 'similar-image' || group.kind === 'same-preview') {

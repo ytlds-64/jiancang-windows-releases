@@ -583,6 +583,50 @@ fn selectable(store: &Store, kind: &str, key: &str, field: &str, value: &Value) 
     }
     true
 }
+// A merge is an explicit alternative, never the default resolution. Only
+// offer it when every version can be previewed in full. The writer rebuilds
+// the candidate from the current log, never trusting text sent back by the UI.
+fn merge_notes(versions: usize, candidates: &[Value]) -> Option<String> {
+    if versions != candidates.len() {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    let mut notes = Vec::new();
+    // As on Apple, keep the current version first, then use operation ID
+    // order. Whitespace inside a version belongs to the user's note.
+    let (winner, others) = candidates.split_first()?;
+    let mut ordered: Vec<_> = others.iter().collect();
+    ordered.sort_by(|a, b| s(&a["operationId"]).cmp(s(&b["operationId"])));
+    for candidate in std::iter::once(winner).chain(ordered) {
+        if candidate["selectable"] != true || candidate["valueTruncated"] == true {
+            return None;
+        }
+        let note = candidate["value"].as_str()?;
+        if note.trim().is_empty() {
+            return None;
+        }
+        if seen.insert(note.nfc().collect::<String>()) {
+            notes.push(note);
+        }
+    }
+    let merged = notes.join("\n\n");
+    (notes.len() > 1 && merged.len() <= 1_048_576).then_some(merged)
+}
+
+#[test]
+fn merge_notes_requires_all_versions_and_respects_clears() {
+    let note = |id: &str, value: &str| json!({"operationId":id,"selectable":true,"value":value,"valueTruncated":false});
+    let winner = note("z", " 甲 ");
+    let b = note("b", "乙");
+    let a = note("a", "丙");
+    assert_eq!(
+        merge_notes(3, &[winner.clone(), b.clone(), a]).as_deref(),
+        Some(" 甲 \n\n丙\n\n乙")
+    );
+    assert_eq!(merge_notes(3, &[winner.clone(), b.clone()]), None);
+    assert_eq!(merge_notes(3, &[winner, b, note("c", " ")]), None);
+}
+
 pub(super) fn conflicts(store: &Store, writable: bool) -> Vec<Value> {
     let mut list = vec![];
     for (kind, entities) in [("asset", &store.assets), ("collection", &store.collections)] {
@@ -640,7 +684,12 @@ pub(super) fn conflicts(store: &Store, writable: bool) -> Vec<Value> {
                     };
                     candidates.push(json!({"choiceId":op.id,"deviceId":op.device,"operationId":op.id,"counter":op.counter,"value":v,"valueTruncated":truncated,"selectable":allow,"device":op.info,"displayValue":if field=="parentID"{&store.data["collections"][s(value)]["name"]}else{&Value::Null}}));
                 }
-                list.push(json!({"kind":kind,"entityId":key,"entityName":state.get(&store.ops,"name"),"field":field,"fieldLabel":display(field),"reason":if cycle{"collection-cycle"}else{"concurrent-field"},"signature":signature,"winnerId":win.id,"resolvable":ack||writable&&cycle||candidates.iter().any(|v|v["selectable"]==true),"moveToRoot":cycle&&writable,"acknowledgeDeletion":ack,"candidates":candidates,"candidateCount":versions.len()}));
+                let merged_note = if kind == "asset" && field == "note" && writable {
+                    merge_notes(versions.len(), &candidates)
+                } else {
+                    None
+                };
+                list.push(json!({"mergedNote":merged_note,"kind":kind,"entityId":key,"entityName":state.get(&store.ops,"name"),"field":field,"fieldLabel":display(field),"reason":if cycle{"collection-cycle"}else{"concurrent-field"},"signature":signature,"winnerId":win.id,"resolvable":ack||writable&&cycle||candidates.iter().any(|v|v["selectable"]==true),"moveToRoot":cycle&&writable,"acknowledgeDeletion":ack,"candidates":candidates,"candidateCount":versions.len()}));
             }
         }
     }
@@ -717,7 +766,9 @@ pub(in super::super) fn command(
                 .ok_or(BAD)?
                 .push(row["signature"].clone());
         } else {
-            let value = if cmd["moveToRoot"] == true && row["moveToRoot"] == true {
+            let value = if cmd["choiceId"] == "merge-notes" && row["mergedNote"].is_string() {
+                &row["mergedNote"]
+            } else if cmd["moveToRoot"] == true && row["moveToRoot"] == true {
                 &Value::Null
             } else {
                 let choice = ids(&row["candidates"])

@@ -161,7 +161,73 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   });
 
   const key = 'jiancang.desktop.shortcuts.v1';
+  // Capture only view preferences. Navigating to a different preset must
+  // never replace the active library, search, selection or open tabs.
+  const workbench = byId('workbench-layout');
+  const workbenchKey = 'jiancang.desktop.workbench.v1';
+  const presets = {
+    browse:{layout:'grid',tileSize:148,gap:3,captions:false,compact:false,railHidden:false,inspector:false},
+    review:{layout:'masonry',tileSize:300,gap:6,captions:false,compact:false,railHidden:true,inspector:true},
+    details:{layout:'list',tileSize:180,gap:4,captions:true,compact:false,railHidden:false,inspector:true},
+  };
+  function capture() {
+    const {layout,tileSize,gap,captions} = galleryLayout();
+    const {compact,railHidden,inspector,sidebarWidth,inspectorWidth} = preferences;
+    return {layout,tileSize,gap,captions,compact,railHidden,inspector,sidebarWidth,inspectorWidth};
+  }
+  function readCustom() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(workbenchKey));
+      if (!saved || !['grid','list','masonry','rows'].includes(saved.layout)) return;
+      const within = (n,min,max) => Number.isFinite(n) && n >= min && n <= max;
+      if (!within(saved.tileSize,108,310) || !within(saved.gap,2,20) ||
+          !within(saved.inspectorWidth,228,520) ||
+          !(saved.sidebarWidth === null || within(saved.sidebarWidth,152,420)) ||
+          ['captions','railHidden','inspector','compact'].some(k=>typeof saved[k] !== 'boolean')) return;
+      presets.custom = saved;
+    } catch {}
+  }
+  readCustom();
+  function activateLayout(id) {
+    if (!browseCatalog || viewer) return;
+    byId('a2-display').hidePopover();
+    const current = capture();
+    if (id === 'save') {
+      presets.custom = current;
+      try { localStorage.setItem(workbenchKey,JSON.stringify(current)); }
+      catch { showToast('布局仅在本次使用期间保留。'); return; }
+      showToast('已保存到「我的布局」。');
+      return;
+    }
+    const target = presets[id];
+    if (!target || Object.keys(current).every(k=>target[k] === undefined || current[k] === target[k])) return;
+    presets.previous = current;
+    stopHover();
+    if (target.inspectorWidth != null) {
+      preferences.sidebarWidth = target.sidebarWidth;
+      preferences.inspectorWidth = target.inspectorWidth;
+    }
+    if (target.railHidden !== preferences.railHidden) a2.toggleLeft(false);
+    if (target.inspector !== preferences.inspector) toggleInspector();
+    syncPanelWidths();
+    preferences.compact = target.compact;
+    const {layout,tileSize,gap,captions} = target;
+    applyGalleryLayout({layout,tileSize,gap,captions});
+    savePreferences();
+  }
+  byId('a2-display').addEventListener('beforetoggle',event=>{
+    if (event.newState !== 'open') return;
+    workbench.value = '';
+    for (const opt of workbench.options) {
+      if (['previous','custom'].includes(opt.value)) opt.disabled = !presets[opt.value];
+    }
+  });
+  workbench.onchange = () => activateLayout(workbench.value);
+
   const commands = {
+    browseLayout:['快速浏览','Ctrl+Shift+1',() => activateLayout('browse')],
+    reviewLayout:['大图审片','Ctrl+Shift+2',() => activateLayout('review')],
+    detailsLayout:['资料核对','Ctrl+Shift+3',() => activateLayout('details')],
     newTab:['新建标签页','Ctrl+T',() => newTab()],
     closeTab:['关闭标签页','Ctrl+W',() => closeTab(active)],
     next:['下一个标签页','Ctrl+Tab',() => switchTo(tabs[(tabs.indexOf(active)+1)%tabs.length])],
@@ -184,9 +250,22 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   try {
     const saved = JSON.parse(localStorage.getItem(key));
     if (typeof saved?.hover === 'boolean') hoverEnabled = saved.hover;
-    const candidate = Object.keys(commands).map(id => saved?.shortcuts?.[id]);
-    if (candidate.every(validKey) && new Set(candidate).size === candidate.length) {
-      for (const id of Object.keys(commands)) shortcuts[id] = saved.shortcuts[id];
+    // Migrate older bindings first, even if they already used a new preset key.
+    const ids = Object.keys(commands);
+    const used = new Set(), assigned = new Set();
+    for (const id of ids) {
+      const value = saved?.shortcuts?.[id];
+      if (!validKey(value) || used.has(value)) continue;
+      shortcuts[id] = value;
+      used.add(value);
+      assigned.add(id);
+    }
+    for (const id of ids) {
+      if (assigned.has(id)) continue;
+      if (used.has(shortcuts[id])) {
+        shortcuts[id] = [...'1234567890QEBJKMOPSU'].map(k=>'Ctrl+Shift+'+k).find(k=>!used.has(k));
+      }
+      used.add(shortcuts[id]);
     }
   } catch {}
   function save() {
@@ -195,7 +274,8 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   }
   function combo(event) {
     if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return '';
-    return 'Ctrl+' + (event.shiftKey ? 'Shift+' : '') + (event.key.length === 1 ? event.key.toUpperCase() : event.key);
+    const key = /^Digit[0-9]$/.test(event.code) ? event.code.slice(-1) : event.key;
+    return 'Ctrl+' + (event.shiftKey ? 'Shift+' : '') + (key.length === 1 ? key.toUpperCase() : key);
   }
   function shortcut(event) {
     if (event.defaultPrevented || !browseCatalog || event.target.closest?.('input,select,textarea,[contenteditable]')) return false;

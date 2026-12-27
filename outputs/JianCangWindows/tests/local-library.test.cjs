@@ -632,3 +632,24 @@ test('stack edits keep individual tags, plan numbered names together and undo as
   assert.equal(restored.name, 'b');
   assert.deepEqual(restored.tags, ['单独', '旧']);
 });
+
+test('offline colour search, caption proposal, collision preview and grouped undo round trip', async t => {
+  const smart = require('../ui/smart-curation.js');
+  const { ingest, mutate, read } = await library(t);
+  const indexed = new Map();
+  for (const filename of ['甲.jpg', '乙.jpg', '丙.jpg']) {
+    const asset = await ingest({ jobId: filename, filename, bytes: Buffer.from(filename), tags: ['室内'] });
+    indexed.set(asset.id, { primaryColor: filename === '丙.jpg' ? '#125eee' : '#f4cd3b' });
+  }
+  const match = smart.localMatcher('黄色室内');
+  const hits = (await read()).assets.filter(asset => match(asset, indexed.get(asset.id)));
+  assert.equal(hits.length, 2);
+  const entries = hits.map(asset => ({ id: asset.id, name: smart.localCaption(asset, indexed.get(asset.id)).name }));
+  const preview = await mutate({ action: 'planRename', entries });
+  assert.deepEqual(preview.entries.map(e => e.name), ['黄色 室内', '黄色 室内（2）']);
+  assert.deepEqual((await read()).assets.map(a => a.name).sort(), ['丙', '乙', '甲'].sort());
+  const applied = await mutate({ action: 'rename', entries, revision: preview.revision });
+  assert.deepEqual(applied.entries, preview.entries);
+  await mutate({ action: 'undo' });
+  assert.deepEqual((await read()).assets.map(a => a.name).sort(), ['丙', '乙', '甲'].sort());
+});

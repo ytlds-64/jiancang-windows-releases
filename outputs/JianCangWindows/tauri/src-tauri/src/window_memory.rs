@@ -102,7 +102,15 @@ mod native {
     use tauri::{App, AppHandle, Manager, Window, WindowEvent};
     use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     struct Memory {
+        main: Slot,
+        preview: Slot,
+        preview_ready: AtomicBool,
+    }
+
+    struct Slot {
         path: PathBuf,
         original: Option<Layout>,
         placement: Option<Layout>,
@@ -146,26 +154,62 @@ mod native {
             }
             config.maximized = saved.maximized && placement.is_none();
         }
+        let preview_path = directory.join("preview-window.json");
+        let saved_preview = read(&preview_path);
         app.manage(Memory {
-            path,
-            original,
-            placement,
-            current: Mutex::new(Layout {
-                width: config.width,
-                height: config.height,
-                maximized: original.map_or(config.maximized, |saved| saved.maximized),
-                position: original.and_then(|saved| saved.position),
-            }),
+            preview_ready: AtomicBool::new(false),
+            preview: Slot {
+                path: preview_path,
+                original: saved_preview,
+                placement: None,
+                current: Mutex::new(saved_preview.unwrap_or(Layout {
+                    width: 860.0,
+                    height: 640.0,
+                    maximized: false,
+                    position: None,
+                })),
+            },
+            main: Slot {
+                path,
+                original,
+                placement,
+                current: Mutex::new(Layout {
+                    width: config.width,
+                    height: config.height,
+                    maximized: original.map_or(config.maximized, |saved| saved.maximized),
+                    position: original.and_then(|saved| saved.position),
+                }),
+            },
         });
     }
 
     pub fn place(window: &WebviewWindow) -> tauri::Result<()> {
         let Some(saved) = window
             .try_state::<Memory>()
-            .and_then(|state| state.placement)
+            .and_then(|state| state.main.placement)
         else {
             return Ok(());
         };
+        position(window, saved)
+    }
+
+    pub fn place_preview(window: &WebviewWindow) -> tauri::Result<()> {
+        let Some(state) = window.try_state::<Memory>() else {
+            return window.show();
+        };
+        // A new native handle emits resize events while still centered. Do
+        // not let these replace the previous monitor or normal bounds.
+        let saved = state.preview.current.lock().ok().map(|layout| *layout);
+        if let Some(layout) = saved {
+            position(window, layout)?;
+        } else {
+            window.show()?;
+        }
+        state.preview_ready.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn position(window: &WebviewWindow, saved: Layout) -> tauri::Result<()> {
         let primary = window.primary_monitor().ok().flatten();
         let mut screens = window.available_monitors().unwrap_or_default();
         screens.sort_by_key(|screen| {
@@ -191,6 +235,8 @@ mod native {
             let (w, h) = placement.size;
             let _ = window.set_position(PhysicalPosition::new(x, y));
             let _ = window.set_size(PhysicalSize::new(w, h));
+        } else if saved.position.is_none() {
+            let _ = window.set_size(tauri::LogicalSize::new(saved.width, saved.height));
         }
         if saved.maximized {
             let _ = window.maximize();
@@ -200,10 +246,24 @@ mod native {
 
     // Keep resizing free of disk I/O. Tauri supplies physical client bounds.
     pub fn observe(window: &Window, event: &WindowEvent) {
+        let Some(state) = window.try_state::<Memory>() else {
+            return;
+        };
+        let memory = match window.label() {
+            "main" => &state.main,
+            crate::desktop_preview::LABEL => {
+                if matches!(event, WindowEvent::Destroyed) {
+                    state.preview_ready.store(false, Ordering::Release);
+                    return;
+                }
+                if !state.preview_ready.load(Ordering::Acquire) {
+                    return;
+                }
+                &state.preview
+            }
+            _ => return,
+        };
         if let WindowEvent::Moved(position) = event {
-            let Some(memory) = window.try_state::<Memory>() else {
-                return;
-            };
             let state = match (window.is_minimized(), window.is_fullscreen()) {
                 (Ok(false), Ok(false)) => window.is_maximized().ok(),
                 _ => None,
@@ -222,7 +282,7 @@ mod native {
             } => (new_inner_size, Some(*scale_factor)),
             _ => return,
         };
-        let (Some(memory), Some(scale)) = (window.try_state::<Memory>(), scale) else {
+        let Some(scale) = scale else {
             return;
         };
         let maximized = match (window.is_minimized(), window.is_fullscreen()) {
@@ -240,6 +300,16 @@ mod native {
         let Some(memory) = app.try_state::<Memory>() else {
             return;
         };
+        save_one(&memory.main);
+        if memory.preview.original.is_some()
+            || memory.preview.current.lock().is_ok_and(|l| {
+                l.position.is_some() || l.maximized || l.width != 860.0 || l.height != 640.0
+            })
+        {
+            save_one(&memory.preview);
+        }
+    }
+    fn save_one(memory: &Slot) {
         let Ok(current) = memory.current.lock() else {
             return;
         };
@@ -260,11 +330,45 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{observe, place, restore, save};
+pub use native::{observe, place, place_preview, restore, save};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_does_not_move_main_on_mixed_scale_displays() {
+        let screens = [
+            WorkArea {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1040,
+                scale: 1.0,
+            },
+            WorkArea {
+                x: 1920,
+                y: 0,
+                width: 2560,
+                height: 1400,
+                scale: 1.5,
+            },
+        ];
+        let main = Layout {
+            width: 1200.0,
+            height: 800.0,
+            position: Some((4, 9)),
+            maximized: false,
+        };
+        let mut preview = main;
+        preview.moved((2000, 100), Some(false));
+        preview.resized((1290, 960), 1.5, Some(false));
+        preview.resized((2560, 1400), 1.5, Some(true));
+        assert_eq!(main.placement(&screens).unwrap().origin, (4, 9));
+        assert_eq!(preview.placement(&screens).unwrap().size, (1290, 960));
+        assert_eq!(preview.placement(&screens).unwrap().origin, (2000, 100));
+        assert!(preview.maximized && !main.maximized);
+    }
 
     #[test]
     fn restore_work_area_and_dpi_after_undocking() {

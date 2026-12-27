@@ -23,6 +23,7 @@
     ['平视', '平视视角', '平拍'], ['高饱和', '高饱和度'], ['低饱和', '低饱和度'],
     ['引导线构图', '引导线式构图'], ['特写', '特写镜头'], ['近景', '近景镜头'],
     ['胶片感', '胶片质感'], ['逆光人像', '逆光肖像'],
+    ['白裙', '白裙子', '白色裙子'], ['黑发', '黑色头发'], ['唱片店', '唱片行'],
     ['复古', '复古风', '复古风格'], ['极简', '极简风', '极简主义'],
   ];
   const variants = {
@@ -464,7 +465,17 @@
     return { eligible, picked, full };
   }
 
-  function selectMatching(selected, matches, action, limit = Infinity, tagsOnly = false) {
+  function selectMatching(selected, matches, action, limit = Infinity, tagsOnly = false, postKey) {
+    if (action === 'same-post') {
+      // Expand only groups anchored inside the current filter. Manual tag
+      // choices on existing rows and all selections outside it stay intact.
+      const peers = new Set();
+      for (const members of postGroups(matches.map(row => row.asset), postKey).values()) {
+        if (!members.some(asset => selected.has(asset.id))) continue;
+        for (const asset of members) if (!selected.has(asset.id)) peers.add(asset.id);
+      }
+      return selectMatching(selected, matches.filter(row => peers.has(row.asset.id)), 'select', limit, tagsOnly);
+    }
     if (action === 'keep') {
       const ids = new Set(matches.map(row => row.asset.id));
       for (const id of selected.keys()) if (!ids.has(id)) selected.delete(id);
@@ -499,6 +510,56 @@
     return true;
   }
 
+  function shadeOf(hex) {
+    if (typeof hex !== 'string' || !/^#[a-f\d]{6}$/i.test(hex)) return '';
+    const [r, g, b] = [1, 3, 5].map(index => Number.parseInt(hex.slice(index, index + 2), 16) / 255);
+    const top = Math.max(r, g, b);
+    const low = Math.min(r, g, b);
+    const delta = top - low;
+    const lightness = (top + low) / 2;
+    if (lightness < 0.14) return 'black';
+    if (delta < 0.105) return lightness > 0.84 ? 'white' : 'gray';
+    const segment = top === r ? (g - b) / delta : top === g ? 2 + (b - r) / delta : 4 + (r - g) / delta;
+    const angle = (segment * 60 + 360) % 360;
+    if (angle < 16 || angle >= 347) return 'red';
+    if (angle < 43) return 'orange';
+    if (angle < 70) return 'yellow';
+    if (angle < 151) return 'green';
+    if (angle < 199) return 'cyan';
+    if (angle < 257) return 'blue';
+    if (angle < 290) return 'purple';
+    return 'pink';
+  }
+
+  const colorNames = { red: '红色', orange: '橙色', yellow: '黄色', green: '绿色', cyan: '青色',
+    blue: '蓝色', purple: '紫色', pink: '粉色', white: '白色', gray: '灰色', black: '黑色' };
+  function dominant(record) {
+    return colorNames[shadeOf(record?.primaryColor || record?.palette?.[0])] || '';
+  }
+
+  // Describe only observed attributes. OCR can include addresses, so it
+  // participates in search, never in suggested filenames.
+  function localCaption(asset, record) {
+    const shape = asset.width > 0 && asset.height > 0
+      ? asset.width === asset.height ? '方图' : asset.width > asset.height ? '横图' : '竖图' : '';
+    const color = dominant(record);
+    const terms = new Set();
+    for (const tag of asset.tags || []) {
+      const normalized = canonical(tag.normalize('NFKC').trim());
+      if (normalized && normalized !== shape && normalized !== color) terms.add(normalized);
+      if (terms.size >= 4) break;
+    }
+    const words = [...terms];
+    const note = (asset.note || '').trim().split(/[。\r\n！？]/u, 1)[0];
+    const topic = words.length ? words.join('、') : [...note].slice(0, 26).join('');
+    const description = [shape, color && color + '为主', topic].filter(Boolean).join(' · ');
+    if (!topic && !color) return { description: '', name: '' };
+    const text = [color, topic, shape].filter(Boolean).join(' ')
+      .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/gu, ' ').replace(/\s+/gu, ' ').trim();
+    const name = [...text].slice(0, 48).join('').replace(/^[. ]+|[. ]+$/gu, '');
+    return { description, name: /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? '' : name };
+  }
+
   // Compile once per submitted description, never once per thumbnail. The
   // caller passes only the current image's revision-checked local evidence.
   const lookups = [
@@ -522,7 +583,11 @@
     const phrases = [...new Set([...family, ...other])];
     for (const phrase of phrases) searchNames.set(phrase, phrases);
   }
-  for (const color of ['橙色', '红色', '黄色', '棕色', '蓝色', '青色']) searchNames.set(color, [color]);
+  searchNames.set('棕色', ['棕色', 'brown']);
+  for (const [en, zh] of Object.entries(colorNames)) {
+    searchNames.set(zh, [zh, en]);
+    searchNames.set(en, [zh, en]);
+  }
   const longestFirst = [...searchNames.keys()].sort((a, b) => b.length - a.length);
   const filler = /^(?:请帮我|帮我|我想|找一下|找出|找找|查找|搜索|找|一些|几张|图片|素材|的|和|与|风格|穿着|穿|站在|坐在|(?:find|a|the|an|and|of|with|show|me|some|images?)\b|[\s，。、,;；]+)/u;
   const negative = /^(?:不要|不含|排除|去掉|没有|非|(?:without|not)\b)/u;
@@ -561,7 +626,7 @@
     if (!conditions.some(item => !item.exclude)) return () => false;
     return (asset, visual) => {
       const text = [asset.name, asset.note, ...(asset.tags || []), globalThis.window?.tagMemory?.searchText(asset, asset.sourceLibraryId), visual?.title, visual?.topic,
-        visual?.reason, ...(visual?.tags || [])].join(' ').normalize('NFKC').toLowerCase();
+        visual?.reason, dominant(visual), ...(visual?.tags || [])].join(' ').normalize('NFKC').toLowerCase();
       return conditions.every(({ names, exclude }) => {
         const key = names[0];
         let hit;
@@ -575,6 +640,25 @@
         return exclude !== hit;
       });
     };
+  }
+
+  // Display a preference only. Close visual matches may be different
+  // exposures, so the recommendation must never mark a file for removal.
+  function copyAdvice(assets) {
+    if (assets.length < 2 || assets.some(a => !a || a.trashed || a.importing)) return null;
+    const criteria = [
+      ['已收藏', a => Number(!!a.favorite)],
+      ['评分较高', a => Number(a.rating) || 0],
+      ['分辨率较高', a => Math.max(0, a.width || 0) * Math.max(0, a.height || 0)],
+      ['资料较多', a => (a.tags?.length || 0) + (a.collectionIds?.length || 0) + Number(!!a.note?.trim())],
+    ];
+    let candidates = assets;
+    for (const [reason, measure] of criteria) {
+      const best = candidates.reduce((score, asset) => Math.max(score, measure(asset)), 0);
+      candidates = candidates.filter(asset => measure(asset) === best);
+      if (candidates.length === 1) return { asset: candidates[0], reason };
+    }
+    return null;
   }
 
   // A strict, local-only preview comparison. With at most seven differing bits one byte must match.
@@ -614,7 +698,7 @@
     return false;
   }
 
-  const api = { facets, reviewGroup, reviewQuery, selectable, selectionState, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
+  const api = { copyAdvice, shadeOf, localCaption, facets, reviewGroup, reviewQuery, selectable, selectionState, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.jianCangCuration = api;
 })();

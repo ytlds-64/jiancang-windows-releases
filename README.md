@@ -1,4 +1,4 @@
-# 见藏 Windows 0.72.1 源码
+# 见藏 Windows 0.75.0 源码
 
 此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.9、构建与安装打包脚本和自动化测试。
 
@@ -6,6 +6,13 @@
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.75.0
+
+- 在图库右上的「视图 → 工作台」切换快速浏览、大图审片、资料核对。默认快捷键依次是 Ctrl+Shift+1、2、3，可在桌面快捷键设置中修改。保存一套「我的布局」，或切回上一套。集合仍保留自身的图库显示设置。独立预览窗会单独记住尺寸和位置。
+- 修复黄色等颜色筛选后，结果高度接近一屏时瀑布流反复抖动。搜索框的色板支持连续选色。
+- 「按描述找图 → 本机匹配」使用已有画面颜色、标签和已识别文字。可预览根据已有画面描述生成的名称，批量改名后支持撤销。
+- 在智能整理中跨页补选同帖，复核相似组的保留建议。并发备注可以先预览再合并。开启跨端接续后，离线进度可在重新连接时补交。
 
 ## 0.72.1
 

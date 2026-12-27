@@ -270,7 +270,7 @@
     container.append(row);
   }
 
-  window.createJianCangLocalOrganizer = function createJianCangLocalOrganizer({ mutate, notify = () => {}, onBatchWrite = () => {}, onImmediateWrite = () => {} }) {
+  window.createJianCangLocalOrganizer = function createJianCangLocalOrganizer({ mutate, visualRecord = () => null, notify = () => {}, onBatchWrite = () => {}, onImmediateWrite = () => {} }) {
     let active = null;
     let immediatePending = false;
 
@@ -456,7 +456,7 @@
       open({
         title: assets.length === 1 ? '重命名素材' : '批量重命名', subtitle: assetSummary(assets),
         submitText: batch ? '重命名' : '预览改名', mode: 'rename',
-        build(body, status) { return renameFields(body, assets, status, planFor); },
+        build(body, status) { return renameFields(body, assets, status, planFor, undefined, visualRecord); },
         async submit(rename, status) {
           if (!batch && !rename.plan) {
             await rename.review();
@@ -869,7 +869,7 @@
         title: '批量重命名', subtitle: acrossSummary(groups), submitText: batch ? '重命名' : '预览改名', mode: 'across-rename',
         build(body, status) {
           showAcrossTargets(body, groups, skipped);
-          return renameFields(body, assets, status, planFor, groups);
+          return renameFields(body, assets, status, planFor, groups, visualRecord);
         },
         async submit(rename, status) {
           if (batch || rename.plan) {
@@ -981,6 +981,7 @@
 
   function validRenameRule(rule) {
     switch (rule?.mode) {
+      case 'describe': return true;
       case 'affixes': return typeof rule.prefix === 'string' && typeof rule.suffix === 'string' &&
         Boolean(rule.prefix || rule.suffix);
       case 'sequence': return typeof rule.base === 'string' && Boolean(rule.base.trim()) &&
@@ -1107,7 +1108,7 @@
     return panel;
   }
 
-  function renameFields(body, assets, status, planFor, groups) {
+  function renameFields(body, assets, status, planFor, groups, visualRecord) {
     const live = assets.length > 1;
     const dialog = body.closest('dialog');
     const controls = element('div', 'organize-rename-fields');
@@ -1115,18 +1116,30 @@
     controls.append(rules);
     const preview = element('section', 'organize-rename-preview');
     preview.hidden = true;
+    const suggest = asset => asset.kind === 'image' || asset.extension === 'livp'
+      ? window.jianCangCuration.localCaption(asset, visualRecord(asset)).name : '';
     let readRule, nameForRule;
     if (assets.length === 1) {
       const value = input('text', assets[0].name);
       value.required = true;
       value.maxLength = 512;
       rules.append(field('新名称', value, '原件的格式后缀会保留。'));
+      const proposal = suggest(assets[0]);
+      if (proposal && proposal !== value.value) {
+        const accept = button('采用画面建议 · ' + proposal, 'outline-button');
+        accept.addEventListener('click', () => {
+          value.value = proposal;
+          value.dispatchEvent(new Event('input', { bubbles: true }));
+          value.focus();
+        });
+        rules.append(accept);
+      }
       nameForRule = () => {
         const name = value.value.trim();
         return () => name;
       };
     } else {
-      const mode = select([['affixes', '加前缀或后缀'], ['sequence', '按顺序编号'], ['replace', '查找并替换']]);
+      const mode = select([['affixes', '加前缀或后缀'], ['sequence', '按顺序编号'], ['replace', '查找并替换'], ['describe', '按画面描述命名']]);
       rules.append(field('命名方式', mode));
       const prefix = input('text');
       const suffix = input('text');
@@ -1143,7 +1156,8 @@
       const replacement = input('text');
       const replace = element('div', 'organize-pair');
       replace.append(field('查找文字', search), field('替换为', replacement, '留空可移除匹配的文字。'));
-      const groups = { affixes, sequence, replace };
+      const describe = element('p', 'organize-hint', '根据本机主色、标签或备注拟名。缺少线索的素材保留原名，确认后才会修改。');
+      const groups = { affixes, sequence, replace, describe };
       const sync = () => {
         for (const [key, group] of Object.entries(groups)) {
           group.hidden = key !== mode.value;
@@ -1155,9 +1169,10 @@
       };
       mode.addEventListener('change', sync);
       sync();
-      rules.append(affixes, sequence, replace);
-      const fields = { affixes: { prefix, suffix }, sequence: { base, start }, replace: { search, replacement } };
+      rules.append(affixes, sequence, replace, describe);
+      const fields = { describe: {}, affixes: { prefix, suffix }, sequence: { base, start }, replace: { search, replacement } };
       readRule = () => {
+        if (mode.value === 'describe') return { mode: 'describe' };
         if (mode.value === 'sequence') return { mode: mode.value, base: base.value.trim(), start: start.valueAsNumber };
         if (mode.value === 'replace') return { mode: mode.value, search: search.value, replacement: replacement.value };
         return { mode: mode.value, prefix: prefix.value, suffix: suffix.value };
@@ -1168,6 +1183,13 @@
         mode.dispatchEvent(new Event('change', { bubbles: true }));
       }));
       nameForRule = rule => {
+        if (rule.mode === 'describe') {
+          const suggestions = new Map();
+          return (entry, index) => {
+            if (!suggestions.has(index)) suggestions.set(index, suggest(assets[index]) || entry.oldName);
+            return suggestions.get(index);
+          };
+        }
         if (rule.mode === 'replace') return asset => asset.oldName.replaceAll(rule.search, rule.replacement).trim();
         if (rule.mode === 'sequence') {
           const digits = Math.max(2, String(rule.start + assets.length - 1).length);

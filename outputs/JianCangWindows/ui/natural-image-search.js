@@ -270,12 +270,12 @@
       if (range.value === 'videos') disclosure.textContent = '本机搜索视频名称、标签、备注和关键帧文字、主色。首次查找按需抽取最多三帧，关闭窗口可停止后续处理。';
       else if (range.value.endsWith(':all')) disclosure.textContent = '在本机分批匹配全部结果和已有摘要。使用 AI 找图时请切换到最多 120 张的小组。';
       else if (loading) disclosure.textContent = '正在读取 AI 服务设置…';
-      else if (!profile?.configured) disclosure.textContent = '本机匹配会查找名称、标签和备注，不上传图片。如需 AI 找图，请先配置支持图片输入的服务。';
+      else if (!profile?.configured) disclosure.textContent = '本机匹配会查找名称、标签、备注以及已索引的主色和图中文字，不上传图片。如需 AI 找图，请先配置支持图片输入的服务。';
       else if (!photos.length) disclosure.textContent = '此范围没有可搜索的图片。';
       else {
         const host = new URL(profile.endpoint).hostname;
         const recipient = ['127.0.0.1', '[::1]'].includes(host) ? profile.label : `外部服务 ${profile.label}`;
-        disclosure.textContent = `本机匹配只检查名称、标签、备注和已有的智能整理缓存。点击「AI 找图」会向 ${recipient}（${profile.model}）发送查找描述、画面摘要（可复用该模型生成的标题、标签和备注），以及本组最多 ${photos.length} 张尚无摘要的缩略图。摘要保存在本机供下次使用。`;
+        disclosure.textContent = `本机匹配检查名称、标签、备注、主色、图中文字和已有的智能整理缓存。点击「AI 找图」会向 ${recipient}（${profile.model}）发送查找描述、画面摘要（可复用该模型生成的标题、标签和备注），以及本组最多 ${photos.length} 张尚无摘要的缩略图。摘要保存在本机供下次使用。`;
       }
       progress.hidden = !running;
       progress.max = job?.total || 1;
@@ -292,6 +292,7 @@
         failed: count ? `已找到 ${count} 张，剩余图片可以重试。` : '查找未完成。',
       };
       feedback.textContent = job?.local ? '本机匹配「' + job.query + '」 · ' + count + ' 张' + cache +
+        (job.indexed ? ' · 主色索引 ' + job.indexed + '/' + job.total : '') +
         (job.skipped ? ' · 部分缓存不可用，已按素材信息匹配' : '') : messages[job?.phase] || '';
       feedback.hidden = !feedback.textContent;
       issue.textContent = error || job?.error || '';
@@ -424,7 +425,7 @@
         }
         if (localRun !== run || active(job)) return;
         const results = [];
-        let scanned = 0;
+        let scanned = 0, indexed = 0;
         for (const asset of photos) {
           if (++scanned % 500 === 0) {
             await new Promise(resolve => setTimeout(resolve, 0));
@@ -433,16 +434,19 @@
           const reference = refFor(asset);
           const visual = captions.get(reference.registrationId + ':' + reference.assetId);
           const record = !videoMode && evidence(asset);
-          const data = record?.ocrStatus === 'done' ? { ...visual, reason: [visual?.reason, record.text].join(' ') } : visual;
+          if (record?.primaryColor) indexed++;
+          const data = record ? { ...visual, primaryColor: record.primaryColor,
+            reason: record.ocrStatus === 'done' ? [visual?.reason, record.text].join(' ') : visual?.reason } : visual;
           if (getAsset(reference) && match(asset, data)) {
             const relevance = asset.name === phrase ? 5 : asset.tags?.includes(phrase) ? 4 :
               asset.name?.includes(phrase) ? 3 : match(asset) ? 2 : 1;
-            results.push({ reference, relevance, reason: explain(asset, phrase, reasons, record, videoMode), description: visual?.reason || asset.note || (asset.tags || []).join('、') });
+            results.push({ reference, relevance, reason: explain(asset, phrase, reasons, record, videoMode), description: visual?.reason ||
+              (!videoMode && window.jianCangCuration.localCaption(asset, record).description) || asset.note || (asset.tags || []).join('、') });
           }
         }
         results.sort((a, b) => b.relevance - a.relevance);
         setJob({ id: 'local-' + Date.now(), local: true, phase: 'completed', query: text || reasons.join(' · '), results,
-          total: photos.length, cached: videoMode ? reused : captions.size, skipped });
+          total: photos.length, indexed, cached: videoMode ? reused : captions.size, skipped });
       } catch (caught) { if (localRun === run) error = caught.message || '本机匹配失败。'; }
       finally {
         if (localRun === run) { localRun = null; starting = false; render(); }

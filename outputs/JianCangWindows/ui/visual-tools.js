@@ -73,26 +73,7 @@
 
   window.normalizeJianCangVisualFilters = normalizeFilters;
 
-  function shadeOf(hex) {
-    if (typeof hex !== 'string' || !/^#[a-f\d]{6}$/i.test(hex)) return '';
-    const [r, g, b] = [1, 3, 5].map(index => Number.parseInt(hex.slice(index, index + 2), 16) / 255);
-    const top = Math.max(r, g, b);
-    const low = Math.min(r, g, b);
-    const delta = top - low;
-    const lightness = (top + low) / 2;
-    if (lightness < 0.14) return 'black';
-    if (delta < 0.105) return lightness > 0.84 ? 'white' : 'gray';
-    const segment = top === r ? (g - b) / delta : top === g ? 2 + (b - r) / delta : 4 + (r - g) / delta;
-    const angle = (segment * 60 + 360) % 360;
-    if (angle < 16 || angle >= 347) return 'red';
-    if (angle < 43) return 'orange';
-    if (angle < 70) return 'yellow';
-    if (angle < 151) return 'green';
-    if (angle < 199) return 'cyan';
-    if (angle < 257) return 'blue';
-    if (angle < 290) return 'purple';
-    return 'pink';
-  }
+  const shadeOf = smart.shadeOf;
 
   function element(tag, attrs = {}, text) {
     const result = document.createElement(tag);
@@ -168,7 +149,8 @@
     const keep = new Option('仅保留筛选内的选择', 'keep');
     const tagAll = new Option('勾选筛选内已选素材的全部标签', 'tags');
     const clearTags = new Option('取消筛选内已选素材的标签', 'clear-tags');
-    range.append(rangeLabel, addAll, removeAll, keep, tagAll, clearTags);
+    const postPeers = new Option('补选同帖素材（限筛选结果）', 'same-post');
+    range.append(rangeLabel, addAll, postPeers, removeAll, keep, tagAll, clearTags);
     bar.append(previewLabel, selectPage, selectMatches, range, paging);
 
     const list = element('div', { class: 'curation-list', 'aria-label': '整理建议', role: 'list' });
@@ -449,6 +431,7 @@
       if (outside) total.textContent += ' · 含筛选外 ' + outside + ' 项';
       addAll.text = '全选筛选结果（' + result.eligible + ' 项）';
       addAll.disabled = across.disabled || across.checked;
+      postPeers.disabled = !result.picked || result.eligible === result.picked || !window.jianCangPostKey;
       removeAll.disabled = !result.picked;
       tagAll.disabled = result.full === result.picked;
       clearTags.disabled = !matches.some(row => selected.get(row.asset.id)?.size);
@@ -1036,8 +1019,9 @@
     folder.addEventListener('change', filterRows);
     review.addEventListener('change', filterRows);
     function bulk(rows, action) {
-      const ok = smart.selectMatching(selected, rows, action, Infinity, tagsOnly);
-      feedback.textContent = '';
+      const before = selected.size;
+      const ok = smart.selectMatching(selected, rows, action, Infinity, tagsOnly, window.jianCangPostKey);
+      feedback.textContent = action === 'same-post' ? '同帖补选 ' + (selected.size - before) + ' 项' : '';
       updatePageSelection();
       return ok;
     }

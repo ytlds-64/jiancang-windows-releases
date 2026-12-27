@@ -11,7 +11,7 @@ use tauri::{
     WebviewWindowBuilder, WindowEvent,
 };
 
-const LABEL: &str = "desktop-preview";
+pub(crate) const LABEL: &str = "desktop-preview";
 
 #[derive(Default)]
 pub struct Preview {
@@ -111,6 +111,7 @@ pub fn open(app: &AppHandle, args: &[Value], explicit: bool) -> Result<Value, St
             WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("desktop-preview.html".into()))
                 .title("见藏 · 独立预览")
                 .inner_size(860.0, 640.0)
+                .visible(!cfg!(windows))
                 .min_inner_size(320.0, 240.0)
                 .prevent_overflow()
                 .center()
@@ -121,6 +122,11 @@ pub fn open(app: &AppHandle, args: &[Value], explicit: bool) -> Result<Value, St
                 .build();
         state.creating.store(false, Ordering::Release);
         let preview = result.map_err(|_| "无法打开独立预览。")?;
+        #[cfg(windows)]
+        if crate::window_memory::place_preview(&preview).is_err() {
+            let _ = preview.destroy();
+            return Err("无法显示独立预览。".into());
+        }
         let handle = app.clone();
         preview.on_window_event(move |event| {
             if matches!(event, WindowEvent::Destroyed) {

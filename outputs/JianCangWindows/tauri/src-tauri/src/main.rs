@@ -778,11 +778,11 @@ fn main() {
         .manage(reference::ReferenceWindows::default())
         .manage(desktop_preview::Preview::default())
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            window_memory::observe(window, event);
             if window.label() != "main" {
                 return;
             }
-            #[cfg(windows)]
-            window_memory::observe(window, event);
             #[cfg(windows)]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window_shell::ask_close(window) {

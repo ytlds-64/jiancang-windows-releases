@@ -3,7 +3,7 @@
 (() => {
   const counts = new Intl.NumberFormat('zh-CN');
   const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
-  const platforms = new Map([['windows', 'Windows 端'], ['iphone', 'iPhone 端'], ['ipad', 'iPad 端']]);
+  const platforms = new Map([['windows', 'Windows 端'], ['iphone', 'iPhone 端'], ['ipad', 'iPad 端'], ['mac', 'Mac 端']]);
 
   function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -64,6 +64,11 @@
       color.style.backgroundColor = '#' + candidate.value;
       value.prepend(color);
     }
+    if (candidate.choiceId === 'merge-notes') {
+      body.append(element('strong', '', '合并备注'), value, element('span', 'sync-candidate-origin', '相同版本只保留一份，段落间留空行'));
+      row.append(body);
+      return row;
+    }
     const platform = platforms.get(candidate.device?.platform);
     const source = platform
       ? [...new Set([platform, candidate.device.model, candidate.device.name].filter(Boolean))].join(' · ')
@@ -73,7 +78,7 @@
       [platform && `设备 ${candidate.deviceId.slice(-8)}`, `记录 ${counts.format(candidate.counter)}`].filter(Boolean).join(' · '));
     record.title = `设备 ${candidate.deviceId}\n操作 ${candidate.operationId}`;
     body.append(value, origin, record);
-    if (candidate.valueTruncated) body.append(element('span', 'sync-candidate-origin', '仅显示前 2048 个字符'));
+    if (candidate.valueTruncated) body.append(element('span', 'sync-candidate-origin', '仅展示部分内容'));
     row.append(body);
     return row;
   }
@@ -169,7 +174,7 @@
         status.textContent = outcome?.status === 'pending' ? '等待写入'
           : outcome?.status === 'resolved' ? '已处理'
             : outcome?.status === 'failed' ? '提交失败'
-              : checkbox.checked ? candidate
+              : chosen === 'merge-notes' ? '合并备注' : checkbox.checked ? candidate
                 ? chosen === conflict.winnerId ? '保留当前值' : `采用 · ${valueText(conflict, candidate)}`
                 : conflict.moveToRoot ? '移至顶层' : '确认已查看' : '';
         status.hidden = !status.textContent;
@@ -284,6 +289,11 @@
         const result = await bridge.listSyncConflicts(entry.id);
         if (ownRequest !== request || !dialog.open) return;
         if (result?.ok === false || !Array.isArray(result?.conflicts)) throw new Error(result?.message || '无法读取同步冲突。');
+        for (const conflict of result.conflicts) {
+          if (conflict.field === 'note' && conflict.mergedNote && conflict.resolvable) {
+            conflict.candidates.push({ choiceId: 'merge-notes', value: conflict.mergedNote, selectable: true });
+          }
+        }
         view = result;
         active = view.conflicts.find(conflict => conflict.signature === previous?.signature) ?? view.conflicts[0];
         const available = new Map(view.conflicts.map(conflict => [conflict.signature, conflict]));
