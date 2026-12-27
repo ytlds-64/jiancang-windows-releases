@@ -115,14 +115,16 @@
             <button type="button" role="slider" class="video-trim-playhead" data-trim="head" aria-label="拖动播放位置"><span></span></button>
           </div>
         </div>
+        <div class="video-trim-matches" role="group" aria-label="命中镜头，点击替换当前选段，按 Shift 点击添加" hidden></div>
         <div class="video-trim-times">
           <label>入点 <input type="text" class="video-trim-time-input" name="start" inputmode="decimal" spellcheck="false" aria-label="入点时间"></label>
           <label>出点 <input type="text" class="video-trim-time-input" name="end" inputmode="decimal" spellcheck="false" aria-label="出点时间"></label>
           <span class="video-trim-length">选段 <output aria-label="选段时长">00:00.000</output></span>
-          <span class="video-trim-hint">拖动两端调整长度，拖动中间移动整段</span>
+          <span class="video-trim-hint">I 设入点　O 设出点　拖动中间移动整段</span>
         </div>
         <section class="video-trim-segments" aria-label="导出片段顺序">
           <div class="video-trim-segments-head">
+            <button type="button" class="outline-button" data-trim="share-segments" hidden>共享选段</button>
             <button type="button" class="outline-button" data-trim="add-segment" title="从播放位置添加片段">＋ 添加片段</button>
             <output aria-label="合并时长" hidden></output>
           </div>
@@ -161,6 +163,7 @@
     const stage = find('.video-trim-stage');
     const axis = find('.video-trim-axis');
     const ruler = find('.video-trim-ruler');
+    const matches = find('.video-trim-matches');
     const strip = find('.video-trim-filmstrip');
     const canvas = strip.querySelector('canvas');
     const message = find('.video-trim-message');
@@ -258,6 +261,7 @@
       const multiple = count > 1;
       segmentList.hidden = mergedLength.hidden = !multiple;
       mergedLength.value = `合并顺序 · ${count} 段 · ${timecode(length)}${length > maximumDuration ? '（超过 24 小时）' : ''}`;
+      buttons['share-segments'].disabled = locked || !state.metadataReady;
       buttons['add-segment'].disabled = locked || !state.metadataReady || count >= state.maximumSegments;
       buttons['add-segment'].title = count >= state.maximumSegments ? `最多 ${state.maximumSegments} 个片段` : '从播放位置添加片段';
       if (!multiple) return;
@@ -456,6 +460,38 @@
       buttons['notes-csv'].disabled = buttons['notes-srt'].disabled = noNotesToExport;
     }
 
+    function renderMatches(state) {
+      matches.replaceChildren();
+      const duration = state.duration;
+      for (const scene of state.scenes) {
+        if (!duration || scene.start >= duration) continue;
+        const mark = document.createElement('button');
+        const start = clamp(scene.start, 0, duration - minimum(state));
+        const end = clamp(scene.end, start + minimum(state), duration);
+        mark.type = 'button';
+        mark.title = timecode(start) + ' – ' + timecode(end) + ' · 点击替换当前选段，Shift 点击添加';
+        mark.setAttribute('aria-label', mark.title);
+        mark.style.left = percentage(start, duration);
+        mark.style.width = percentage(end - start, duration);
+        mark.onclick = event => {
+          if (state !== current || editingLocked(state)) return;
+          if (event.shiftKey) {
+            if (buttons['add-segment'].disabled) { status('当前无法新增片段。', true); return; }
+            state.segments.push({ start, end });
+            pickSegment(state, state.segments.length - 1);
+          } else {
+            pause();
+            state.start = start;
+            state.end = end;
+            render(state);
+            seekTo(state, start);
+          }
+        };
+        matches.append(mark);
+      }
+      matches.hidden = !matches.childElementCount;
+    }
+
     function activateDuration(state, value, authoritative = false) {
       if (!(value > 0 && Number.isFinite(value)) || (state.durationProbed && !authoritative)) return;
       const previous = state.duration;
@@ -467,11 +503,15 @@
       state.position = clamp(state.position, 0, value);
       if (state.initialPosition !== null) {
         state.position = clamp(state.initialPosition, 0, value);
+        if (state.initialEnd > state.initialPosition && state.initialPosition < value) {
+          state.start = clamp(state.initialPosition, 0, value - minimum(state));
+          state.end = clamp(state.initialEnd, state.start + minimum(state), value);
+        }
         state.pendingSeek = state.position;
         state.initialPosition = null;
       }
       setTicks(value);
-      if (value !== previous) renderNotes(state);
+      if (value !== previous) { renderNotes(state); renderMatches(state); }
       render(state);
     }
 
@@ -801,16 +841,19 @@
       if (sessionId && bridge.releaseTrimVideo) void Promise.resolve(bridge.releaseTrimVideo(sessionId)).catch(() => {});
     }
 
-    async function open(asset, { startAt, notes = [] } = {}) {
+    async function open(asset, { startAt, endAt, scenes = [], notes = [] } = {}) {
       if (!asset || (current && editingLocked(current))) return;
       dispose();
-      const state = { abort: new AbortController(), reference: { id: asset.sourceAssetId, registrationId: asset.sourceLibraryId,
+      buttons['share-segments'].hidden = asset.sourceKind !== 'jiancang' || !window.shareJianCangSegments;
+      const state = { projectName: asset.name, abort: new AbortController(), reference: { id: asset.sourceAssetId, registrationId: asset.sourceLibraryId,
         revision: asset.sourceRevision }, duration: 0, position: 0, frameRate: 0, pendingSeek: null,
         segments: [{ start: 0, end: 0 }], segmentIndex: 0, maximumSegments: 1,
         get start() { return this.segments[this.segmentIndex].start; },
         set start(value) { this.segments[this.segmentIndex].start = value; },
         get end() { return this.segments[this.segmentIndex].end; },
         set end(value) { this.segments[this.segmentIndex].end = value; },
+        initialEnd: Number.isFinite(endAt) ? endAt : null,
+        scenes: scenes.filter(s => Number.isFinite(s?.start) && Number.isFinite(s.end) && s.start >= 0 && s.end > s.start),
         initialPosition: Number.isFinite(startAt) ? Math.max(0, startAt) : null,
         previewReady: false, saving: false, cancelling: false, metadataReady: false,
         notes: [...notes].sort((a, b) => a.seconds - b.seconds), savingNotes: false };
@@ -832,6 +875,7 @@
       previewStatus('正在读取视频…');
       progressRow.hidden = true;
       setTicks(0);
+      renderMatches(state);
       setNotesOpen(false);
       renderNotes(state);
       if (!dialog.open) dialog.showModal();
@@ -899,12 +943,31 @@
       releaseVideo(video);
     }
 
+    dialog.addEventListener('keydown', event => {
+      if (!current?.duration || editingLocked(current) || drag || event.defaultPrevented ||
+        event.metaKey || event.ctrlKey || event.altKey || event.isComposing ||
+        event.target.closest('input, select, textarea, [contenteditable]')) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'i' && key !== 'o') return;
+      event.preventDefault();
+      event.stopPropagation();
+      pause();
+      changeRange(current, key === 'i' ? 'start' : 'end', current.position);
+    });
     dialog.addEventListener('cancel', event => {
       if (current && editingLocked(current)) event.preventDefault();
     });
     dialog.addEventListener('close', () => { if (!dialog.open) dispose(); });
     buttons.close.addEventListener('click', () => dialog.close());
     buttons.reset.addEventListener('click', reset);
+    buttons['share-segments'].addEventListener('click',async () => {
+      if (!current?.metadataReady || editingLocked(current)) return;
+      const item = current;
+      buttons['share-segments'].disabled = true;
+      try { await window.shareJianCangSegments(item.reference,item.projectName,item.segments,item.notes); }
+      catch (error) { notify(error.message); }
+      finally { if (current === item) buttons['share-segments'].disabled = false; }
+    });
     buttons['add-segment'].addEventListener('click', addSegment);
     segmentList.addEventListener('click', changeSegments);
     buttons['toggle-notes'].addEventListener('click', () => setNotesOpen(notesPanel.hidden));

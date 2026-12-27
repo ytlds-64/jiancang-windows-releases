@@ -616,6 +616,48 @@
     return false;
   }
 
+  // Resolve an unquoted word once per query. Ordinary text, quoted phrases
+  // and explicit field searches stay on the text index.
+  const visualWords = new Map();
+  for (const [category, values] of Object.entries(facets)) {
+    const family = new Set();
+    for (const value of values) {
+      const aliases = [...new Set([...terms.get(value), ...(searchNames.get(value) || [])])];
+      for (const alias of aliases) {
+        family.add(alias);
+        visualWords.set(alias, { aliases });
+      }
+    }
+    visualWords.set(category, { aliases: [...family] });
+  }
+  for (const [color, zh] of Object.entries(colorNames)) {
+    for (const word of [color, zh]) visualWords.set(word, { aliases: [color, zh], color });
+  }
+  const visualLexicon = [...visualWords.keys()].sort((a,b) => b.length - a.length);
+  function directMatcher(word) {
+    if (!word || word.length > 120) return null;
+    const parts = [];
+    let rest = word;
+    while (rest) {
+      const token = visualWords.has(rest) ? rest : visualLexicon.find(value =>
+        !/[a-z]/i.test(value) && rest.startsWith(value));
+      if (!token) return null;
+      parts.push(visualWords.get(token));
+      rest = rest.slice(token.length).replace(/^[的与和、]/u, '');
+    }
+    return (asset, record) => {
+      if (asset.kind && asset.kind !== 'image' && asset.extension !== 'livp' && asset.kind !== 'video') return false;
+      const description = [asset.name, asset.note, ...(asset.tags || []), record?.title, record?.topic,
+        record?.reason, ...(record?.tags || []), record?.text].join(' ').normalize('NFKC').toLowerCase();
+      return parts.every(({ color, aliases }) => {
+        if (color && record && (dominant(record) === colorNames[color] ||
+          colorCoverage(record, { color }) >= 5 ||
+          (!record.paletteWeights?.length && record.palette?.some(hex => shadeOf(hex) === color)))) return true;
+        return aliases.some(alias => phraseIn(description, alias));
+      });
+    };
+  }
+
   function localMatcher(query) {
     const conditions = [];
     let rest = query.slice(0, 240).normalize('NFKC').trim().toLowerCase(), exclude = false, unknown = '';
@@ -716,7 +758,43 @@
     return false;
   }
 
-  const api = { copyAdvice, shadeOf, colorCoverage, localCaption, facets, reviewGroup, reviewQuery, selectable, selectionState, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
+  // Area-weighted colour overlap. Cache compact numeric palettes per
+  // revision. A changed pose need not have a close perceptual hash.
+  const samples = new WeakMap();
+  function weightedColors(record) {
+    if (samples.has(record)) return samples.get(record);
+    const weights = [...record.paletteWeights, ...(record.colorTail || []).map(pair => pair[1])];
+    const entries = record.colors.map(([r,g,b],i) => [r,g,b,weights[i]]).filter(x => x[3] > 0);
+    samples.set(record, entries);
+    return entries;
+  }
+  function covered(a, b) {
+    let sum = 0;
+    for (const [r,g,blue,weight] of a) {
+      let matched = 0;
+      for (const target of b) {
+        const delta = (r-target[0])**2 + (g-target[1])**2 + (blue-target[2])**2;
+        if (delta < 18000) matched += target[3] * Math.exp(-delta / 1800);
+        if (matched >= weight) break;
+      }
+      sum += Math.min(weight, matched);
+    }
+    return sum;
+  }
+  function visualSimilarity(q,r,d,mode) {
+    const left = weightedColors(q), right = weightedColors(r);
+    const palette = (covered(left,right) + covered(right,left)) / 2;
+    let layout = .5;
+    if (q.regions?.length === 16 && r.regions?.length === 16) {
+      layout = 1;
+      for (let i=0; i<16; ++i) layout -= Math.abs(q.regions[i]-r.regions[i]) / 4080;
+    }
+    const score = .64 * palette + .20 * layout + .16 * (1 - d/64);
+    if (d <= 6 && layout >= .88 && palette > .33) return Math.max(.86, Math.min(.99,score));
+    return score >= (mode === 'series' ? .77 : .69) ? Math.min(.99,score) : 0;
+  }
+
+  const api = { weightedColors, visualSimilarity, directMatcher, copyAdvice, shadeOf, colorCoverage, localCaption, facets, reviewGroup, reviewQuery, selectable, selectionState, selectMatching, localMatcher, parseRule, analysisTargets, normalize, matches, merges, recommendations, assisted, hasSimilar };
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.jianCangCuration = api;
 })();

@@ -1107,61 +1107,14 @@
     // Bounded session history. Never store reference images or file paths.
     const trail = [];
     const recentColors = [];
-    function resetTrail() { similar = null; trail.length = 0; }
-    let seed = null;
+    function resetTrail() { ++decodeRequest; similar = null; trail.length = 0; }
     let job = null;
     let followUp = null;
     let untilStarted = false;
 
-
-    let comparing = false;
     let decodeRequest = 0;
     let dialogSession = 0;
-
-
-    const trigger = button('智能查找', 'tool-button visual-trigger');
-    trigger.id = 'visual-search-button';
-    const dialog = element('dialog', { class: 'local-intake-dialog visual-tools-dialog visual-lookup', 'aria-labelledby': 'visual-dialog-title' });
-    const header = element('div', { class: 'dialog-head' });
-    const heading = element('h2', { id: 'visual-dialog-title' });
-    const title = document.createTextNode('智能查找');
-    const total = element('span', { class: 'visual-total' });
-    heading.append(glyph('search'), title);
-    const dismiss = button('×', 'icon-button visual-close');
-    dismiss.setAttribute('aria-label', '关闭智能查找');
-    const body = element('div', { class: 'local-intake-body visual-body' });
-    const scope = element('p', { class: 'visual-scope' });
-    const status = element('p', { class: 'visual-job-label', role: 'status' });
-    const progress = element('progress', { class: 'visual-progress', max: '1', 'aria-label': '识别与分析进度', hidden: '' });
-    const issue = element('p', { class: 'local-intake-error', role: 'status', hidden: '' });
-    const ocrFields = element('div', { class: 'visual-text-fields' });
-    const ocrMode = choice('匹配方式', textModes, 'visual-ocr-mode');
-    const ocrLabel = element('label', { class: 'intake-field' }, '要查找的文字');
-    const ocr = element('input', { type: 'search', autocomplete: 'off', maxlength: '256', placeholder: '输入图片中出现的文字' });
-    const actions = element('div', { class: 'local-intake-actions visual-actions' });
-    const scan = button('分析图片');
-    const scanText = button('识别图中文字');
-    const stop = button('暂停分析');
-    const apply = button('应用筛选', 'primary-button');
-    const clear = button('清除', 'status-button');
-    const retryComparison = button('重新查找', 'primary-button');
     const chips = element('div', { class: 'visual-filter-chips', hidden: '' });
-
-    function section(icon, label, hint, action) {
-      const container = element('section', { class: 'visual-section' });
-      const row = element('div', { class: 'visual-section-head' });
-      const name = element('h3');
-      name.append(glyph(icon), label);
-      if (hint) name.append(element('small', {}, hint));
-      const count = element('span');
-      row.append(name, count, action);
-      container.append(row);
-      return { container, count };
-    }
-    const colors = section('image', '图片索引', '', scan);
-    const text = section('textScan', '图中文字', '', scanText);
-    ocrLabel.append(ocr);
-    ocrFields.append(ocrMode.label, ocrLabel);
     function rememberColor(value) {
       const color = hexColor(value);
       if (!color) return;
@@ -1170,23 +1123,6 @@
       recentColors.unshift(color);
       if (recentColors.length > 8) recentColors.pop();
     }
-    text.container.append(ocrFields);
-    header.append(heading, total, dismiss);
-    const combine = button('组合查询', 'outline-button');
-    combine.id = 'visual-combined-query';
-    combine.onclick = () => {
-      const criteria = readSelection();
-      dialog.close();
-      options.openCombined(criteria);
-    };
-    actions.append(clear, stop, combine, apply, retryComparison);
-    const facetGroup = element('div', { class: 'visual-section curation-facets', role: 'group',
-      'aria-label': '同时匹配名称、标签和备注的条件' });
-    const selectors = Object.entries(smart?.facets || {}).map(([key, values], index) => {
-      const control = choice(key, [['', '不限'], ...values.map(value => [value, value])], 'photo-facet-' + index);
-      facetGroup.append(control.label);
-      return [key, control.select];
-    });
     const toggle = element('input', { type: 'checkbox' });
     const setting = 'jiancang.curation.analyzeImports.v1';
     toggle.checked = true;
@@ -1200,7 +1136,6 @@
     settingLabel.append(toggle, document.createTextNode('后台补全本机图片索引，导入相似图片时提醒'));
     const openCuration = createCuration(options, settingLabel);
     const portion = choice('参考区域', [['full','完整画面'],['center','中心'],['left','左侧'],['right','右侧'],['top','上方'],['bottom','下方']], 'visual-portion');
-    body.append(scope, status, progress, facetGroup, text.container, colors.container, issue);
 
     async function compareFiles(files, onPreview) {
       const fail = notify;
@@ -1214,9 +1149,6 @@
       const session = dialogSession;
       const request = ++decodeRequest;
       const current = () => request === decodeRequest && session === dialogSession;
-      comparing = true;
-      showState();
-      errors('');
       try {
         const previews = [];
         let thumbnail;
@@ -1242,26 +1174,11 @@
           } finally { image.close(); }
         }
         const name = files.length === 1 ? files[0].name : files.length + ' 张参考图';
-        await open({ previewPNG: previews[0], previews, thumbnail, name: name + (region === 'full' ? '' : ' · ' + portion.select.selectedOptions[0].textContent) });
+        await instant({ previewPNG: previews[0], previews, thumbnail, name: name + (region === 'full' ? '' : ' · ' + portion.select.selectedOptions[0].textContent) });
       } catch {
         if (current()) fail('图片无法解码，请尝试其他参考图。');
-      } finally {
-        if (request === decodeRequest) { comparing = false; showState(); }
       }
     }
-    dialog.append(header, body, actions);
-    document.body.append(dialog);
-    let transferredQuery = '';
-    trigger.setAttribute('aria-haspopup', 'dialog');
-    trigger.title = '画面条件与文字识别';
-    trigger.addEventListener('click', () => void open());
-    dismiss.addEventListener('click', () => dialog.close());
-
-    function errors(message) {
-      issue.textContent = message || '';
-      issue.hidden = !message;
-    }
-
     function usableAssets() { return getAssets().filter(asset => asset.kind === 'image' || asset.extension === 'livp'); }
 
     function canAnalyze(asset) { return asset.available || asset.thumbnailAvailable; }
@@ -1284,41 +1201,38 @@
       });
     }
 
+    const matchMode = choice('查找', [['similar','画面相似'],['series','同系列'],['strict','近似副本']], 'visual-mode');
+    const combineMode = choice('多张参考', [['any','任意一张'],['all','同时相似']], 'visual-combine');
+    for (const item of [matchMode, combineMode]) item.select.onchange = () => {
+      if (similar) void instant(similar.current, similar.references);
+    };
     function showState() {
-      if (!dialog.open) return;
-      const assets = usableAssets();
-      const available = assets.filter(canAnalyze).length;
-      const indexed = assets.filter(asset => hasResult(asset, false)).length;
-      const recognized = assets.filter(asset => hasResult(asset, true)).length;
-      title.textContent = seed ? '查找相似图片' : '画面条件';
-      total.textContent = `当前范围 ${assets.length} 张图片`;
-      scope.hidden = !seed;
-      combine.hidden = !!seed || !options.openCombined;
-      scope.textContent = seed ? `参考图片「${seed.name}」` : '';
-      colors.count.textContent = `已分析 ${indexed} / ${assets.length}`;
-      text.count.textContent = `已识别 ${recognized} / ${assets.length}`;
-      const indexing = job?.status === 'running' || untilStarted;
-      const running = indexing || comparing;
-      progress.hidden = !running;
-      const count = job?.processed || 0;
-      if (!indexing || untilStarted) progress.removeAttribute('value');
-      else progress.value = job?.total ? count / job.total : 0;
-      const failed = job?.failed || job?.ocrFailed ? `，${(job.failed || 0) + (job.ocrFailed || 0)} 张未完成` : '';
-      status.textContent = comparing ? '正在比较图片…' :
-
-        indexing ? `已处理 ${count} / ${job?.total || available} 张${failed}` :
-        job?.status === 'cancelled' ? '已停止。已完成的结果会保留。' :
-          job?.status === 'completed' ? `分析完成${failed}。` : job?.status === 'failed' ? '分析未完成，请重试。' : '';
-      scan.disabled = scanText.disabled = running || available === 0;
-      apply.disabled = running;
-      ocrLabel.hidden = ['present', 'absent'].includes(ocrMode.select.value);
-      stop.textContent = seed ? '取消查找' : '停止分析';
-      stop.hidden = !running || (!seed && untilStarted);
-      clear.hidden = apply.hidden = text.container.hidden = !!seed;
-      colors.container.hidden = !!seed || (available === indexed && available > 0 && !failed && !running);
-      scanText.hidden = available === recognized && available > 0 && !failed;
-      retryComparison.hidden = !seed || running;
-      facetGroup.hidden = !!seed || !selectors.length;
+      const control = document.getElementById?.('search-index-text');
+      if (!control || control.closest('[popover]')?.matches(':popover-open') === false) return;
+      if (job?.status === 'running') {
+        control.textContent = '暂停识别 · ' + (job.processed || 0) + ' / ' + job.total;
+        control.disabled = !!runningBatch;
+        return;
+      }
+      const assets = usableAssets().filter(canAnalyze);
+      const done = assets.filter(asset => hasResult(asset,true)).length;
+      control.textContent = (untilStarted ? '准备识别' : done === assets.length ? '图中文字' : '识别图中文字') + ' · ' + done + ' / ' + assets.length;
+      control.disabled = untilStarted || done === assets.length;
+    }
+    async function indexText(automatic = false) {
+      if (automatic && !toggle.checked) return;
+      await waitForRecords();
+      if (untilStarted || runningBatch || similar?.pending) return;
+      if (job?.status === 'running') {
+        if (!automatic) await bridge.cancelVisual(job.jobId);
+        return;
+      }
+      const items = missingRecords(usableAssets(),true,!automatic).filter(asset => !automatic ||
+        (asset.available && ['local','jiancang'].includes(asset.sourceKind) && asset.thumbnailAvailable));
+      // Keep a normal search responsive. Explicit scans also work with
+      // cached thumbnails and retry failures; neither path uses the AI API.
+      if (items.length) await analyze(true, { only:items.slice(0, automatic ? 32 : 10000), retryFailures:!automatic });
+      showState();
     }
 
     let activeScan, sweepUntil = 0, sweepTimeout;
@@ -1344,7 +1258,6 @@
       const field=document.getElementById?.('search-input');
       if(field) {
         syncScan(field.closest?.('#search-shell'));
-        trigger.classList.toggle('search-active',!!textLabel(filter) || !!Object.keys(filter.facets || {}).length);
         let sample=document.getElementById('query-sample');
         if(!similar?.sample)sample?.remove();
         else if(sample!==similar.sample){
@@ -1364,6 +1277,8 @@
         back.onclick = () => {
           if (!trail.length) return;
           similar = trail.pop(); similar.pending=false;
+          matchMode.select.value = similar.mode;
+          combineMode.select.value = similar.combine;
           renderChips();
           onChange();
         };
@@ -1428,7 +1343,7 @@
     async function analyzeImports() {
       await waitForRecords();
       if (!toggle.checked || !importQueue.size || backgroundJob) return;
-      if (dialog.open || runningBatch || similar?.pending || untilStarted || job?.status === 'running') { scheduleAnalysis(); return; }
+      if (runningBatch || similar?.pending || untilStarted || job?.status === 'running') { scheduleAnalysis(); return; }
       const batch = [];
       for (const [id, asset] of importQueue) {
         importQueue.delete(id);
@@ -1489,11 +1404,15 @@
       n = (n & 0x33333333) + ((n >>> 2) & 0x33333333);
       return (((n + (n >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
     }
-    function affinity(q,r,external) {
+    function affinity(q,r,external,mode,ranked) {
       if (!q || !r || !q.visualHash || !r.visualHash) return 0;
       if ((q.contentHash && q.contentHash === r.contentHash) || (q.previewHash && q.previewHash === r.previewHash)) return 1;
       const d=bits(q.hi ^ r.hi)+bits(q.lo ^ r.lo);
-      if (d > (external ? 20 : 12) || q.flat !== r.flat) return 0;
+      if (q.flat !== r.flat) return 0;
+      if (mode !== 'strict' && !q.flat && q.paletteWeights?.length && r.paletteWeights?.length) {
+        return Number.isFinite(ranked) ? ranked : smart.visualSimilarity(q, r, d, mode);
+      }
+      if (d > (external ? 20 : 12)) return 0;
       const ratio=Math.abs(Math.log((q.aspect||1)/(r.aspect||1)));
       if (ratio>.5) return 0;
       const a=q.colors[0], b=r.colors[0];
@@ -1538,11 +1457,13 @@
       ++dialogSession;
       const interrupted = similar?.pending;
       if (similar) similar.pending=false;
-      if(dialog.open) dialog.close();
-      if(similar && !interrupted && (current.previewPNG || current.id!==similar.id)) {
+      if(similar && !interrupted && (current !== similar.current || similar.mode !== matchMode.select.value || similar.combine !== combineMode.select.value)) {
         trail.push(similar); if(trail.length>6)trail.shift();
       }
-      const result={name:references.length > 1 ? references.length + ' 张参考图' : current.name,id:current.id,ranks:new Map(),scores:new Map(),pending:true};
+      const mode = matchMode.select.value || 'similar', combine = combineMode.select.value || 'any';
+      const excluded = new Set(references.map(asset => asset.id).filter(Boolean));
+      const posts = references.map(asset => window.jianCangPostKey?.(asset.sourceURL));
+      const result={current, references, mode, combine, name:references.length > 1 ? references.length + ' 张参考图' : current.name,id:current.id,ranks:new Map(),scores:new Map(),pending:true};
       // Opening the inline filter editor must not cancel pending reference batches.
       const alive=()=>similar===result;
       result.sample=current.thumbnail;
@@ -1584,18 +1505,40 @@
           last=performance.now(); dirty=false;
           renderChips();onChange({refresh:true});
         }
-        function match(a) {
+        function match(a, scores) {
+          if (excluded.has(a.id)) return true;
           const row=cachedRecord(a);
           if(!row) return false;
-          let score=0;
-          for(const q of queries) score+=affinity(q,row,!!current.previewPNG);
-          if(score>0) { result.scores.set(a.id,score/queries.length); dirty=true; }
+          let score = combine === 'all' ? 1 : 0;
+          const post = mode === 'series' && window.jianCangPostKey?.(a.sourceURL);
+          for (const [i,q] of queries.entries()) {
+            const value = post && post === posts[i] ? .99 : affinity(q,row,!!current.previewPNG,mode,scores?.[i]);
+            score = combine === 'all' ? Math.min(score, value) : Math.max(score, value);
+          }
+          if(score>0) { result.scores.set(a.id,score); dirty=true; }
           return true;
         }
+        function packed(row) {
+          return !row || row.flat || !row.paletteWeights?.length ? null :
+            [row.visualHash,row.regions,smart.weightedColors(row)];
+        }
+        const seeds=queries.map(packed);
+        let useNative=mode!=='strict' && assets.length>=128 && seeds.some(Boolean) && !!bridge.findSimilar;
         let deadline=performance.now()+9;
-        for(const a of assets) {
-          if(!match(a)&&canAnalyze(a)&&failedRecords.get(a.id)!==refFor(a).revision) missing.push(a);
-          if(performance.now()>deadline) {show();await pause(0);if(!alive())return;deadline=performance.now()+9;}
+        for(let offset=0;offset<assets.length;offset+=128) {
+          const chunk=assets.slice(offset,offset+128);
+          let scores;
+          if(useNative) {
+            try {
+              scores=await bridge.findSimilar(seeds,chunk.map(a=>packed(cachedRecord(a))),{rank:true,series:mode==='series'});
+              useNative=Array.isArray(scores) && scores.length===chunk.length;
+            } catch { useNative=false; }
+            if(!alive())return;
+          }
+          for (const [index,a] of chunk.entries()) {
+            if(!match(a,useNative?scores[index]:null)&&canAnalyze(a)&&failedRecords.get(a.id)!==refFor(a).revision) missing.push(a);
+            if(performance.now()>deadline) {show();await pause(0);if(!alive())return;deadline=performance.now()+9;}
+          }
         }
         show();
         for(let i=0;i<missing.length;) {
@@ -1606,11 +1549,11 @@
           const todo=missingRecords(batch);
           if(todo.length) await indexBatch(todo,alive);
           if(!alive())return;
-          batch.forEach(match);show();
+          batch.forEach(asset => match(asset));show();
         }
         if (!alive()) return;
         show(true);
-        if(!result.ranks.size) notify('当前范围没有匹配图片');
+        if(!result.ranks.size) notify('未找到其他相似图片，可更换参考图或查找范围');
       } catch(error) {
         if(alive()) {result.pending=false; renderChips(); notify(error.message || '找图失败，请重试');}
       }
@@ -1618,18 +1561,17 @@
     async function analyze(withText, { only = null, complete = null, retryFailures = true } = {}) {
       const session = dialogSession;
       await waitForRecords();
-      if (!dialog.open || dialogSession !== session) return;
+      if (dialogSession !== session) return;
       if (untilStarted || job?.status === 'running') return;
       const assets = usableAssets();
       const source = only ?? missingRecords(assets, withText, retryFailures);
-      if (source.length > 10_000) { errors('当前范围超过 10,000 张，请进入较小的素材库或集合再分析。'); return; }
+      if (source.length > 10_000) { notify('当前范围超过 10,000 张，请进入较小的素材库或集合再分析。'); return; }
       const list = source.map(refFor);
       if (!list.length) {
         if (assets.some(canAnalyze)) notify(withText ? '当前可读取的图片已完成文字识别。' : '当前可读取的图片已完成分析。');
-        else errors('当前范围没有可分析的图片。');
+        else notify('当前范围没有可分析的图片。');
         return;
       }
-      errors('');
       untilStarted = true;
       showState();
       try {
@@ -1638,7 +1580,7 @@
         if (complete) followUp = { jobId: started.jobId, complete };
         await consume(await bridge.visualStatus() || started);
       } catch (error) {
-        if (dialog.open && dialogSession === session) errors(error.message);
+        notify(error.message);
       }
       finally { untilStarted = false; showState(); scheduleAnalysis(); }
     }
@@ -1655,7 +1597,10 @@
       const imported = backgroundJob?.id === next.jobId ? backgroundJob.batch : null;
       if (imported) backgroundJob = null;
       if (runningBatch && !pending && !imported) return;
-      if(imported) await fetchBatch(imported).catch(()=>{});
+      if (imported) {
+        await fetchBatch(imported).catch(()=>{});
+        if (options.searchQuery?.() || colorTest) onChange({ refresh:true });
+      }
       else if (changed || pending) await refresh(getAllAssets());
       if (imported && toggle.checked && next.status === 'completed') {
         const incoming = new Set(imported.map(cachedRecord).filter(Boolean));
@@ -1666,32 +1611,6 @@
       scheduleAnalysis();
       if (next.status === 'completed' && pending) await pending.complete(next);
       scheduleAnalysis();
-    }
-
-    async function open(asset = null, sourceColor = '', query = '') {
-      if(asset) return instant(asset);
-      const session = ++dialogSession;
-      transferredQuery = query;
-
-      comparing = false;
-      seed = asset;
-      if (!dialog.open) window.showJianCangSearchTool(dialog, trigger);
-      errors('');
-      ocrMode.select.value = filter.ocrMode || 'phrase';
-      ocr.value = filter.ocr;
-      for (const [key, control] of selectors) control.value = filter.facets?.[key] || '';
-      showState();
-
-      try {
-        const latest = await bridge.visualStatus();
-        if (!dialog.open || dialogSession !== session) return;
-        if (latest?.ok === false) errors(latest.message);
-        else if (latest) await consume(latest);
-        await waitForRecords();
-
-      } catch {
-        if (dialog.open && dialogSession === session) errors('无法读取分析状态，请重试。');
-      }
     }
 
     function updateFilters(value, notifyChange = true) {
@@ -1705,11 +1624,6 @@
     function restore(value, notifyChange = true) {
       resetTrail();
       updateFilters(value, notifyChange);
-    }
-
-    function readSelection() {
-      const facets = Object.fromEntries(selectors.map(([key, control]) => [key, control.value]));
-      return normalizeFilters({ ...filter, facets, ocr: ocr.value, ocrMode: ocrMode.select.value });
     }
 
     function compileColorTest(rule) {
@@ -1742,57 +1656,11 @@
       };
     }
 
-    scan.addEventListener('click', () => void analyze(false));
-    scanText.addEventListener('click', () => void analyze(true));
-    retryComparison.addEventListener('click', () => seed && instant(seed));
-    stop.addEventListener('click', () => {
-      if (seed) dialog.close();
-      else if (job?.jobId) void bridge.cancelVisual(job.jobId);
-    });
-    clear.addEventListener('click', () => { dialog.close(); updateFilters({...filter, ocr:'', ocrMode:'phrase', facets:{}}); });
-    async function applySelection() {
-      const session = dialogSession;
-      await waitForRecords();
-      if (!dialog.open || dialogSession !== session) return;
-      if (untilStarted || job?.status === 'running') return;
-      const selected = readSelection();
-      const expected = JSON.stringify(selected);
-      const needsText = !!textLabel(selected);
-      const needsAnalysis = !!selected.color || needsText || !!Object.keys(selected.facets || {}).length;
-      const applyResult = () => {
-        if (!dialog.open || dialogSession !== session || JSON.stringify(readSelection()) !== expected) return;
-        const scoped = usableAssets();
-        const incomplete = needsAnalysis ? scoped.filter(asset => !hasResult(asset, needsText)).length : 0;
-        if (needsAnalysis && incomplete === scoped.length) {
-          errors(!scoped.some(canAnalyze) ? '当前范围没有可读取的图片。请取回原件后再试。'
-            : needsText ? '当前范围暂无文字识别结果。可以点击「识别图中文字」重试。'
-              : '当前范围暂无图片分析结果。可以点击「分析图片」重试。');
-          return;
-        }
-        dialog.close();
-        options.consumeQuery?.(transferredQuery);
-        updateFilters(selected);
-        if (incomplete) notify(`已用 ${scoped.length - incomplete} 张图片的已有结果筛选，${incomplete} 张暂无${needsText ? '文字识别' : '分析'}结果。`);
-      };
-      const scoped = usableAssets();
-      if (!needsAnalysis || scoped.some(asset => hasResult(asset, needsText))) {
-        applyResult();
-        return;
-      }
-      const missing = missingRecords(scoped, needsText);
-      if (missing.length) await analyze(needsText, { only: missing, complete: applyResult, retryFailures: false });
-      else applyResult();
-    }
-    ocr.addEventListener('input', () => { errors(''); showState(); });
-    ocrMode.select.addEventListener('change', () => { errors(''); showState(); });
-    apply.addEventListener('click', () => void applySelection());
-    ocr.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !event.isComposing && !apply.disabled) { event.preventDefault(); void applySelection(); }
-    });
     bridge.onVisualChange?.(next => void consume(next));
 
     return {
-      element: trigger, chips, open, openCuration, refresh, restore,
+      chips, open: instant, openCuration, refresh, restore, indexText, indexStatus: showState,
+      matchControls: [matchMode.label, combineMode.label],
       referenceRegion: portion.label,
       async dropImages(files, onPreview) {
         return compareFiles(files,onPreview);
@@ -1802,6 +1670,29 @@
           notify('请选择 1–4 张图片作为参考图。'); return;
         }
         return instant(assets[0], assets);
+      },
+      async refine(asset, positive) {
+        const prior = similar, seed = cachedRecord(asset);
+        if (!prior || prior.pending || !seed) return;
+        const scores = new Map();
+        let deadline = performance.now()+8;
+        for (const item of usableAssets()) {
+          const old = prior.scores.get(item.id);
+          if (!old || (!positive && item.id === asset.id)) continue;
+          const near = affinity(seed,cachedRecord(item),false,'similar');
+          scores.set(item.id, positive ? old*.7 + near*.3 : old*(1-near*.45));
+          if (performance.now()>deadline) {
+            await pause(0);
+            if (similar!==prior) return;
+            deadline=performance.now()+8;
+          }
+        }
+        if (similar!==prior) return;
+        trail.push(prior);
+        if (trail.length>6) trail.shift();
+        const ranks = new Map([...scores].sort((a,b)=>b[1]-a[1]).map(([id],i)=>[id,i]));
+        similar = {...prior,ranks,scores};
+        renderChips();onChange();
       },
       recentColors: () => [...recentColors],
       setPalette(value) {
@@ -1819,8 +1710,8 @@
       },
       openAnalysis: async selection => {
         const prior = filter;
-        await open();
-        if (dialog.open) await analyze(false, { only: usableAssets().filter(asset =>
+        await waitForRecords();
+        await analyze(false, { only: usableAssets().filter(asset =>
           canAnalyze(asset) && !cachedRecord(asset)?.paletteWeights?.length), complete: () => {
             // Do not re-apply a superseded colour after a background scan.
             if (prior !== filter || !selection || !usableAssets().some(a => cachedRecord(a)?.paletteWeights?.length)) return;

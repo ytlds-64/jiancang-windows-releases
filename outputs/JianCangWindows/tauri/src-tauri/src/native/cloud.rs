@@ -64,6 +64,22 @@ pub fn start(c: &Context) {
         }
     });
 }
+// Publish read progress in memory. Persist only queue transitions so a large
+// library isn't rewritten to disk for every block of a large download.
+fn progress(c: &Context, reg: &str, lib: &Value, key: &Value, bytes: u64) -> Result<(), String> {
+    let _g = c.cloud_lock.lock().map_err(|_| ERR)?;
+    let mut cache = c.cache.lock().map_err(|_| ERR)?;
+    let q = cache
+        .get_mut("cloud")
+        .and_then(|db| db.get_mut(reg))
+        .ok_or(ERR)?;
+    let (list, index) = running_task(q, lib, key).ok_or(ERR)?;
+    list[index]["downloadedBytes"] = json!(bytes);
+    cache
+        .entry("cloudRevisions".into())
+        .or_insert_with(|| json!({}))[reg] = json!(id());
+    Ok(())
+}
 fn take_one(c: &Context) -> Result<bool, String> {
     let (reg, lib, task) = {
         let _g = c.cloud_lock.lock().map_err(|_| ERR)?;
@@ -100,6 +116,8 @@ fn take_one(c: &Context) -> Result<bool, String> {
         };
         let mut problem = "未找到原件，请刷新并检查云盘状态。".to_string();
         for p in paths {
+            progress(c, &reg, &lib, &task["id"], 0)?;
+            let mut last = std::time::Instant::now();
             let verify = (|| -> Result<(), String> {
                 let mut f = fs::File::open(p).map_err(|e| e.to_string())?;
                 let mut buf = vec![0u8; 512 * 1024];
@@ -114,6 +132,10 @@ fn take_one(c: &Context) -> Result<bool, String> {
                         break;
                     }
                     len += n as u64;
+                    if last.elapsed() >= Duration::from_millis(500) {
+                        progress(c, &reg, &lib, &task["id"], len)?;
+                        last = std::time::Instant::now();
+                    }
                     if sha {
                         digest.update(&buf[..n])
                     }
@@ -143,6 +165,7 @@ fn take_one(c: &Context) -> Result<bool, String> {
         return Ok(false);
     };
     let t = &mut list[index];
+    t["downloadedBytes"] = json!(0);
     match result {
         Ok(()) => {
             t["status"] = json!("done");
@@ -193,7 +216,11 @@ fn status(q: &Value, opts: &Value) -> Value {
                 counts[0] += 1;
                 downloaded = downloaded.saturating_add(n);
             }
-            "running" => counts[1] += 1,
+            "running" => {
+                counts[1] += 1;
+                downloaded =
+                    downloaded.saturating_add(t["downloadedBytes"].as_u64().unwrap_or(0).min(n));
+            }
             "pending" => counts[2] += 1,
             "failed" => counts[3] += 1,
             _ => {}
@@ -226,6 +253,11 @@ fn status(q: &Value, opts: &Value) -> Value {
             let mut row = t.clone();
             row["downloadedBytes"] = if row["status"] == "done" {
                 row["byteCount"].clone()
+            } else if row["status"] == "running" {
+                json!(row["downloadedBytes"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    .min(row["byteCount"].as_u64().unwrap_or(0)))
             } else {
                 json!(0)
             };
@@ -474,6 +506,9 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
             for t in tasks {
                 if t["status"] == "failed" && (!y["id"].is_string() || t["id"] == y["id"]) {
                     t["status"] = json!("pending");
+                    t["downloadedBytes"] = json!(0);
+                    t["code"] = Value::Null;
+                    t["message"] = Value::Null;
                     n += 1
                 }
             }
@@ -585,6 +620,24 @@ fn removed_cloud_task_cannot_complete_its_replacement() {
     queue["tasks"][0]["status"] = json!("running");
     assert!(running_task(&mut queue, &json!("two"), &json!("a")).is_none());
     assert!(running_task(&mut queue, &json!("one"), &json!("a")).is_some());
+}
+#[test]
+fn cloud_progress_includes_only_current_download_and_completed_items() {
+    let q = json!({"tasks":[
+        {"id":"a","status":"done","byteCount":100},
+        {"id":"b","status":"running","byteCount":200,"downloadedBytes":120},
+        {"id":"c","status":"failed","byteCount":50,"downloadedBytes":40}
+    ]});
+    let result = status(&q, &Value::Null);
+    assert_eq!(result["downloadedBytes"], 220);
+    assert_eq!(result["tasks"][1]["downloadedBytes"], 120);
+    assert_eq!(result["tasks"][2]["downloadedBytes"], 0);
+    assert_eq!(result["totalBytes"], 350);
+    assert_eq!(result["done"], 1);
+    assert_eq!(
+        status(&q, &json!({"includeTasks":false}))["downloadedBytes"],
+        220
+    );
 }
 #[test]
 fn large_cloud_status_preserves_totals_and_clamps_filtered_page() {

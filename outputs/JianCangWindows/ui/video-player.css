@@ -503,3 +503,5 @@
 .scene-shelf { font-size: 13px; color: var(--muted); }
 .scene-shelf summary { cursor: pointer; }
 .scene-list { max-height: min(23vh,182px); overflow-y: auto; }
+.scene-line .scene-memo { flex: 0 1 36%; min-width: 54px; font-size: 12px; padding: 3px 5px; }
+.scene-detail { font-size: 12px; color: var(--muted); }

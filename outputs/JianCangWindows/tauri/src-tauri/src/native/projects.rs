@@ -19,6 +19,7 @@ const STALE: &str = "原件路径或素材库已变化，请刷新";
 const RETAIN: &str = "无法设置离线标记，请检查云盘支持情况";
 const SIZE: &str = "原件大小与记录不符，请检查同步进度";
 const READ: &str = "无法读取，请检查文件夹权限";
+const PLACEHOLDER: &str = "云端原件尚未下载完成，请检查网络和云盘登录状态";
 const NOT_LOCAL: u32 = 0x441000;
 const PINNED: u32 = 0x80000;
 const CLOUD: u32 = 0x400 | PINNED | 0x100000 | NOT_LOCAL;
@@ -120,7 +121,9 @@ fn rows(c: &Context, boards: &Value, pins: &Records) -> Result<(Vec<Project>, Re
                     next = parent;
                 }
             }
-            items.insert(key,json!({"name":item["name"],"available":item["available"],"byteCount":item["byteCount"]}));
+            items.insert(key,json!({"name":item["name"],"available":item["available"],
+                "byteCount":item["byteCount"],"cloud":item["originalHealth"] == "cloud",
+                "preview":item["syncPreview"] == "present" || item["thumbnailAvailable"] == true}));
         }
         if e["kind"] != "jiancang" {
             continue;
@@ -240,6 +243,20 @@ impl Offline {
             &json!({"version":1,"pins":entries(&self.pins),"receipts":entries(&self.receipts)}),
         )
     }
+    fn active_keys(&self) -> BTreeSet<String> {
+        self.projects.iter().filter(|p| self.pins.contains_key(&p.key))
+            .flat_map(|p| p.refs.iter().cloned()).collect()
+    }
+    // A retry is scoped to a previous failure that still belongs to a pinned
+    // project. Never accept a path or a new asset out of the request body.
+    fn retry_keys(&self, key: Option<&str>) -> Result<BTreeSet<String>, String> {
+        let mut keys = self.active_keys();
+        keys.retain(|k| self.errors.contains_key(k) && key.is_none_or(|target| target == k));
+        if keys.is_empty() {
+            return Err("该项已处理或已移出离线项目，请重新检查。".into());
+        }
+        Ok(keys)
+    }
     fn snapshot(&self, busy: bool) -> Value {
         let mut retained = totals();
         let mut issues = vec![];
@@ -256,6 +273,7 @@ impl Offline {
                 let size = count(&item["byteCount"]);
                 let error = self.errors.get(k);
                 let ready = error.is_none() && self.checked.contains_key(k);
+                let placeholder = !ready && (item["cloud"] == true || error.is_some_and(|e| e == PLACEHOLDER));
                 let update = |v: &mut Value| {
                     inc(v, "bytes", size);
                     if error.is_some() {
@@ -263,7 +281,12 @@ impl Offline {
                     }
                     if ready {
                         inc(v, "ready", 1)
-                    } else if item["available"] != true {
+                    } else if placeholder || item["available"] != true {
+                        if placeholder {
+                            inc(v, "cloud", 1)
+                        } else if item["preview"] == true {
+                            inc(v, "previewOnly", 1)
+                        }
                         inc(v, "needed", size);
                         inc(v, "pending", 1)
                     }
@@ -273,7 +296,8 @@ impl Offline {
                     inc(&mut retained, "total", 1);
                     update(&mut retained);
                     if let Some(err) = error.filter(|_| issues.len() < 50) {
-                        issues.push(json!({"title":p.title,"name":item["name"],"reason":err}));
+                        issues.push(json!({"key":k,"title":p.title,"name":item["name"],
+                            "bytes":size,"cloud":placeholder,"reason":err}));
                     }
                 }
             }
@@ -281,19 +305,13 @@ impl Offline {
         }
         json!({"ok":true,"rows":rows,"retained":retained,"issues":issues,"busy":busy,"progress":if busy{"正在检查离线项目"}else{""},"issue":self.issue,"copies":self.receipts.len()})
     }
-    fn process(&mut self, c: &Context, release: bool) -> Result<(), String> {
-        let mut keys = BTreeSet::new();
-        for row in self
-            .projects
-            .iter()
-            .filter(|row| self.pins.contains_key(&row.key))
-        {
-            if release && row.missing != 0 {
-                self.issue = "有离线项目尚未同步，已保留全部副本。".into();
-                return Ok(());
-            }
-            keys.extend(row.refs.iter().cloned());
+    fn process(&mut self, c: &Context, release: bool, targets: Option<BTreeSet<String>>) -> Result<(), String> {
+        if release && self.projects.iter().any(|p| self.pins.contains_key(&p.key) && p.missing != 0) {
+            self.issue = "有离线项目尚未同步，已保留全部副本。".into();
+            return Ok(());
         }
+        let retry = targets.is_some();
+        let keys = targets.unwrap_or_else(|| self.active_keys());
         let mut touched = HashSet::new();
         for (i, key) in keys.iter().enumerate() {
             if c.stopped() || c.get("offline-stop") == true {
@@ -307,6 +325,7 @@ impl Offline {
             }
             match verify(c, key, release) {
                 Ok((file, stamp, pinned, refresh)) => {
+                    self.errors.remove(key);
                     if pinned {
                         self.receipts
                             .insert(key.clone(), json!({"file":file,"stamp":stamp}));
@@ -315,7 +334,11 @@ impl Offline {
                     if let Some(r) = refresh {
                         touched.insert(r);
                     }
-                    self.checked.insert(key.clone(), stamp);
+                    if pinned && file.symlink_metadata().is_ok_and(|md| attributes(&md) & NOT_LOCAL != 0) {
+                        self.errors.insert(key.clone(), json!(PLACEHOLDER));
+                    } else {
+                        self.checked.insert(key.clone(), stamp);
+                    }
                 }
                 Err(e) => {
                     self.errors.insert(key.clone(), json!(e));
@@ -324,6 +347,10 @@ impl Offline {
         }
         for r in touched {
             let _ = c.library()?.handle("library:refresh", &[json!(r)]);
+        }
+        if retry {
+            let failed = keys.iter().filter(|k| self.errors.contains_key(*k)).count();
+            self.issue = format!("重试完成，已核对 {} 项，仍有 {} 项失败。", keys.len() - failed, failed);
         }
         if !release {
             return Ok(());
@@ -493,22 +520,33 @@ fn verify(
     if release && flags & NOT_LOCAL != 0 {
         return Err(MISSING.into());
     }
-    let mut file = File::open(path).map_err(|_| READ)?;
+    let cloud = flags & NOT_LOCAL != 0;
+    let read_error = if cloud { PLACEHOLDER } else { READ };
+    if cloud {
+        c.set("offline-progress", json!("正在请求云盘下载占位原件…"));
+    }
+    let mut file = File::open(path).map_err(|_| read_error)?;
     let fingerprint = stamp(&file)?;
     let cache = format!("offline-verified:{key}");
     if c.get(&cache) != fingerprint || flags & NOT_LOCAL != 0 {
         let mut hash = Sha256::new();
         let mut total = 0;
         let mut buf = vec![0; 512 * 1024];
+        let mut last_progress = std::time::Instant::now();
         loop {
-            if c.stopped() {
-                return Err(READ.into());
+            if c.stopped() || c.get("offline-stop") == true {
+                return Err("本次核对已中止。".into());
             }
-            let n = file.read(&mut buf).map_err(|_| READ)?;
+            let n = file.read(&mut buf).map_err(|_| read_error)?;
             if n == 0 {
                 break;
             }
             total += n as u64;
+            if cloud && last_progress.elapsed() >= Duration::from_millis(300) {
+                let percent = total.saturating_mul(100) / spec.size.max(1);
+                c.set("offline-progress", json!(format!("正在下载并核对云端原件 {}%", percent.min(100))));
+                last_progress = std::time::Instant::now();
+            }
             if total > spec.size {
                 return Err(SIZE.into());
             }
@@ -526,6 +564,9 @@ fn verify(
             return Err(STALE.into());
         }
         c.set(&cache, json!(fingerprint));
+    }
+    if cloud && flags & PINNED != 0 && attributes(&path.symlink_metadata().map_err(|_| MISSING)?) & NOT_LOCAL != 0 {
+        return Err(PLACEHOLDER.into());
     }
     let pinned = !release
         && flags & CLOUD != 0
@@ -577,10 +618,14 @@ fn offline(c: &Context, action: &str, detail: &Value) -> Answer {
     if action == "status" {
         return Ok(status(c));
     }
-    if !matches!(action, "refresh" | "tick" | "toggle" | "release") {
+    let retry = matches!(action, "retry" | "retry-failed");
+    if !retry && !matches!(action, "refresh" | "tick" | "toggle" | "release") {
         return Err("未知离线操作。".into());
     }
     if status(c)["busy"] == true {
+        if retry {
+            return Err("正在核对离线项目，请稍后重试。".into());
+        }
         if action != "toggle" {
             return Ok(status(c));
         }
@@ -612,15 +657,31 @@ fn offline(c: &Context, action: &str, detail: &Value) -> Answer {
         }
         state.save(c)?;
     }
+    let targets = if retry {
+        let previous = c.get("offline-failures");
+        for key in state.active_keys() {
+            if let Some(error) = previous.get(&key).filter(|v| v.is_string()) {
+                state.errors.insert(key, error.clone());
+            } else if let Some(stamp) = c.get(&format!("offline-verified:{key}")).as_str() {
+                if state.items[&key]["available"] == true && state.items[&key]["cloud"] != true {
+                    state.checked.insert(key, stamp.into());
+                }
+            }
+        }
+        Some(state.retry_keys((action == "retry").then(|| s(&detail["key"])))?)
+    } else {
+        None
+    };
     let release = action == "release";
     let result = state.snapshot(true);
     c.set("offline-status", result.clone());
     c.take("offline-progress");
     let ctx = c.clone();
     std::thread::spawn(move || {
-        if state.process(&ctx, release).is_err() {
+        if state.process(&ctx, release, targets).is_err() {
             state.issue = "暂时无法完成离线检查，请稍后重试。".into()
         }
+        ctx.set("offline-failures", json!(&state.errors));
         ctx.set("offline-status", state.snapshot(false));
     });
     Ok(result)
@@ -1018,6 +1079,34 @@ mod tests {
         assert_eq!(v["rows"][1]["total"], 1);
     }
     #[test]
+    fn targeted_retry_excludes_unpinned_and_healthy_files() {
+        let mut state = Offline::default();
+        let mut project = project(json!(["folder", 1]), "集合", "素材", "同步库");
+        for id in ["waiting", "local", "missing"] {
+            project.refs.insert(id.to_string());
+            state.items.insert(id.to_string(), json!({"available":id!="missing",
+                "byteCount":100,"cloud":id=="waiting","preview":true}));
+        }
+        state.checked.insert("local".into(), "ok".into());
+        for id in ["waiting", "missing", "removed"] {
+            state.errors.insert(id.into(), json!("unavailable"));
+        }
+        state.pins.insert(project.key.clone(), json!("素材"));
+        state.projects.push(project);
+        let result = state.snapshot(false);
+        assert_eq!(result["retained"]["ready"], 1);
+        assert_eq!(result["retained"]["needed"], 200);
+        assert_eq!(result["retained"]["cloud"], 1);
+        assert_eq!(result["retained"]["previewOnly"], 1);
+        assert_eq!(result["issues"].as_array().unwrap().len(), 2);
+        assert_eq!(state.retry_keys(None).unwrap().len(), 2);
+        assert_eq!(state.retry_keys(Some("waiting")).unwrap(), BTreeSet::from(["waiting".into()]));
+        assert!(state.retry_keys(Some("local")).is_err());
+        assert!(state.retry_keys(Some("removed")).is_err());
+        state.pins.clear();
+        assert!(state.retry_keys(None).is_err());
+    }
+    #[test]
     fn strict_previews() {
         let mut bytes = vec![
             255, 216, 255, 192, 0, 11, 8, 0, 2, 0, 1, 1, 0, 0, 0, 255, 218, 0, 2, 77, 255, 217,
@@ -1070,7 +1159,7 @@ fn sync_jobs_and_offline_references() {
     let mut state = Offline::load(&c, &json!([])).unwrap();
     let key = state.projects[0].key.clone();
     state.pins.insert(key, json!("视频"));
-    state.process(&c, false).unwrap();
+    state.process(&c, false, None).unwrap();
     assert_eq!(state.snapshot(false)["retained"]["ready"], 1);
     assert_eq!(backfill(&c, "start", r).unwrap()["job"]["active"], true);
     next_batch(&c).unwrap();

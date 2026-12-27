@@ -526,8 +526,8 @@ fn start(ctx: &Context, refs: &V, ocr: bool, retry: bool) -> Res {
     });
     Ok(result)
 }
-fn video_frames(ctx: &Context, path: &Path, duration: Option<f64>) -> Res {
-    let (shots, mut partial) = super::super::media::scenes::sample(ctx, path, duration)?;
+fn video_frames(ctx: &Context, path: &Path, duration: Option<f64>, detailed: bool) -> Res {
+    let (shots, mut partial) = super::super::media::scenes::sample(ctx, path, duration, detailed)?;
     let mut frames = Vec::new();
     let mut lines = Vec::new();
     let began = Instant::now();
@@ -535,7 +535,7 @@ fn video_frames(ctx: &Context, path: &Path, duration: Option<f64>) -> Res {
         if ctx.stopped() {
             return Err("任务已取消。".into());
         }
-        if began.elapsed() > Duration::from_secs(45) {
+        if began.elapsed() > Duration::from_secs(if detailed { 90 } else { 45 }) {
             partial = true;
             break;
         }
@@ -570,16 +570,34 @@ fn video_frames(ctx: &Context, path: &Path, duration: Option<f64>) -> Res {
 fn video(ctx: &Context, r: &V) -> Res {
     const VIDEO: &str = "video-shots-rust-v2";
     let a = current(ctx, r)?;
-    if a["kind"] != "video" {
-        return Err("请选择视频。".into());
+    let live = a["extension"] == "livp";
+    if a["kind"] != "video" && !live {
+        return Err("请选择视频或实况。".into());
     }
-    let k = key(r);
+    let detailed = r["detailed"] == true;
+    let k = if detailed {
+        format!("detailed:{}", key(r))
+    } else {
+        key(r)
+    };
     if let Some(mut res) = saved(ctx, VIDEO, &k).filter(|v| !list(&v["frames"]).is_empty()) {
         res["cached"] = json!(true);
         return Ok(res);
     }
     let path = ctx.library()?.original(reg(r), id(r))?;
-    let result = video_frames(ctx, &path, a["duration"].as_f64())?;
+    let result = if live {
+        // Reuse playback's validated pair reader. Never extract archive paths.
+        let (_, motion) = super::super::media::live(&path, true)?;
+        let mut file = tempfile::Builder::new()
+            .suffix(".mov")
+            .tempfile()
+            .map_err(|_| "无法临时读取实况。")?;
+        file.write_all(&motion).map_err(|_| "无法临时读取实况。")?;
+        drop(motion);
+        video_frames(ctx, file.path(), None, detailed)?
+    } else {
+        video_frames(ctx, &path, a["duration"].as_f64(), detailed)?
+    };
     current(ctx, r)?;
     save(ctx, VIDEO, &k, &result)?;
     Ok(result)
@@ -655,6 +673,114 @@ fn similar(ctx: &Context, source: &V, refs: &V, exact_only: bool) -> Res {
     out.truncate(200);
     Ok(json!(out))
 }
+// Compact in-memory rows from visual:lookup. No disk reads, OCR text or
+// paths cross the bridge during ranking. Keep each request bounded so a
+// new query only has to wait for the current chunk.
+struct Sample {
+    palette: Vec<([f64; 3], f64)>,
+    regions: [u8; 16],
+    hash: u64,
+}
+
+impl Sample {
+    fn read(v: &V) -> Option<Self> {
+        let mut regions = [0; 16];
+        if list(&v[1]).len() != 16 || !(1..=64).contains(&list(&v[2]).len()) {
+            return None;
+        }
+        for (i, x) in list(&v[1]).iter().enumerate() {
+            regions[i] = u8::try_from(x.as_u64()?).ok()?;
+        }
+        let mut palette = Vec::new();
+        for row in list(&v[2]) {
+            let mut color = [0.; 3];
+            for (i, c) in color.iter_mut().enumerate() {
+                *c = u8::try_from(row[i].as_u64()?).ok()? as f64;
+            }
+            palette.push((color, row[3].as_f64()?.clamp(0., 1.)));
+        }
+        Some(Self {
+            palette,
+            regions,
+            hash: u64::from_str_radix(s(&v[0]), 16).ok()?,
+        })
+    }
+
+    fn covered(&self, other: &Self) -> f64 {
+        let mut result = 0.;
+        for (a, part) in &self.palette {
+            let mut amount = 0.;
+            for (b, weight) in &other.palette {
+                let d = (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+                if d < 18000. {
+                    amount += weight * (-d / 1800.).exp();
+                }
+                if amount >= *part {
+                    break;
+                }
+            }
+            result += amount.min(*part);
+        }
+        result
+    }
+
+    fn score(&self, other: &Self, series: bool) -> f64 {
+        let d = (self.hash ^ other.hash).count_ones();
+        let layout = 1.
+            - self
+                .regions
+                .iter()
+                .zip(other.regions)
+                .map(|(a, b)| a.abs_diff(b) as f64)
+                .sum::<f64>()
+                / 4080.;
+        let palette = (self.covered(other) + other.covered(self)) * 0.5;
+        let value = (0.64 * palette + 0.20 * layout + 0.16 * (1. - f64::from(d) / 64.)).min(0.99);
+        if d <= 6 && layout >= 0.88 && palette > 0.33 {
+            value.max(0.86)
+        } else if value >= if series { 0.77 } else { 0.69 } {
+            value
+        } else {
+            0.
+        }
+    }
+}
+
+fn rank_samples(queries: &V, rows: &V, series: bool) -> Res {
+    if !(1..=4).contains(&list(queries).len()) || list(rows).len() > 256 {
+        return Err("参考图或候选图片数量超限".into());
+    }
+    let refs: Vec<_> = list(queries).iter().map(Sample::read).collect();
+    Ok(V::Array(
+        list(rows)
+            .iter()
+            .map(|row| {
+                let Some(item) = Sample::read(row) else {
+                    return V::Null;
+                };
+                V::Array(
+                    refs.iter()
+                        .map(|q| json!(q.as_ref().map(|seed| seed.score(&item, series))))
+                        .collect(),
+                )
+            })
+            .collect(),
+    ))
+}
+
+#[test]
+fn ranking_allows_changed_pose_but_rejects_unrelated_colours() {
+    let layout = vec![122; 16];
+    let q = json!([["0000000000000000", layout, [[225, 210, 200, 1.0]]]]);
+    let shifted = json!(["ffffffff00000000", layout, [[221, 211, 201, 1.0]]]);
+    let blue = json!(["0000000000000000", layout, [[2, 6, 240, 1.0]]]);
+    let scored = rank_samples(&q, &json!([shifted, blue, null]), false).unwrap();
+    assert!(scored[0][0].as_f64().unwrap() > 0.8);
+    assert_eq!(scored[1][0], 0.);
+    assert!(scored[2].is_null());
+    assert!(rank_samples(&q, &json!(vec![0; 257]), false).is_err());
+}
+
 pub(super) fn handle(ctx: &Context, name: &str, args: &[V]) -> Res {
     let (a, b, c) = (arg(args, 0), arg(args, 1), arg(args, 2));
     if matches!(name, "visual:start" | "visual:lookup" | "visual:similar")
@@ -685,6 +811,7 @@ pub(super) fn handle(ctx: &Context, name: &str, args: &[V]) -> Res {
         "visual:cancel" => Ok(cancel(ctx, STATUS, a)),
         "visual:status" => Ok(get(ctx, STATUS)),
         "visual:video-text" => video(ctx, a),
+        "visual:similar" if c["rank"] == true => rank_samples(a, b, c["series"] == true),
         "visual:similar" if c["describe"] == true => {
             let raw = s(&a["previewPNG"]);
             if raw.len() > 400000 {
@@ -754,7 +881,7 @@ mod tests {
             .status()
             .unwrap();
         assert!(ok.success());
-        let v = video_frames(&ctx, &path, Some(6.)).unwrap();
+        let v = video_frames(&ctx, &path, Some(6.), false).unwrap();
         let frames = list(&v["frames"]);
         assert_eq!(frames.len(), 3);
         assert_eq!(frames[1]["seconds"], 3.);

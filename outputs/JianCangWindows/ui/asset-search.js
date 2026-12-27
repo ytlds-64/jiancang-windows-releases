@@ -30,7 +30,7 @@
     const tokens = /(?:^|\s)(-?)(?:"([^"]*)(?:"(?=\s|$)|$)|“([^”]*)(?:”(?=\s|$)|$)|(\S+))/gu;
     return Array.from(canonicalQuery(query).matchAll(tokens), ([, operator, phrase, chinesePhrase, word]) => ({
       text: (phrase ?? chinesePhrase ?? word).trim(),
-      excluded: operator === '-',
+      excluded: operator === '-', ...(word === undefined ? { literal: true } : {}),
     })).filter(term => term.text);
   }
 
@@ -57,7 +57,7 @@
 
   window.jiancangSearchField = validField;
   window.jiancangSourceSite = sourceSite;
-  window.createJianCangAssetSearch = ({ input, shell, onChange, recognizedText, pdfMatch }) => {
+  window.createJianCangAssetSearch = ({ input, shell, onChange, recognizedText, visualRecord, pdfMatch }) => {
     const trigger = shell.querySelector('#search-options-button');
     const triggerLabel = shell.querySelector('#search-field-label');
     const panel = shell.querySelector('#search-options');
@@ -80,7 +80,8 @@
     // Only build excerpts for mounted cards. Search and match offsets use
     // the same normalized string, never indices into a different original.
     function excerpt(asset) {
-      const term = searchTerms(input.value).find(t => !t.excluded)?.text;
+      const token = searchTerms(input.value).find(t => !t.excluded);
+      const term = token?.text;
       if (!term) return null;
       const rows = [['name', asset.name], ['tags', ...(asset.tags ?? []), window.tagMemory?.searchText(asset, asset.sourceLibraryId)],
         ['note', asset.note], ['source', asset.sourceURL], ['site', sourceSite(asset.sourceURL)],
@@ -96,6 +97,9 @@
             before: (i > prefix.length ? '…' : '') + prefix, hit: term,
             after: Array.from(text.slice(i + term.length, i + term.length + 80)).slice(0, 34).join('') };
         }
+      }
+      if (field === 'all' && !token.literal && window.jianCangCuration?.directMatcher?.(term)?.(asset, visualRecord?.(asset))) {
+        return { label: '画面', before: '', hit: term, after: '' };
       }
       const pdf = pdfMatch?.(asset);
       return (field === 'pdf' || field === 'all') && pdf?.hits?.has(term)
@@ -287,7 +291,8 @@
         const terms = searchTerms(input.value);
         if (!terms.length) return null;
         const scope = field;
-        const indexed = scope === 'all' && native?.prepare(terms);
+        const criteria = terms.map(term => scope === 'all' && !term.literal && window.jianCangCuration?.directMatcher?.(term.text));
+        const indexed = scope === 'all' && !criteria.some(Boolean) && native?.prepare(terms);
         return asset => {
           const pdf = scope === 'pdf' || scope === 'all' ? pdfMatch?.(asset) : undefined;
           if (scope === 'pdf' && !pdf?.hasText) return false;
@@ -296,7 +301,8 @@
             const hit = indexed(asset, text);
             if (hit !== undefined) return hit;
           }
-          return terms.every(term => (text.includes(term.text) || pdf?.hits.has(term.text) === true) !== term.excluded);
+          return terms.every((term, i) => (text.includes(term.text) || pdf?.hits.has(term.text) === true ||
+            Boolean(criteria[i] && criteria[i](asset, visualRecord?.(asset)))) !== term.excluded);
         };
       },
     };

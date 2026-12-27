@@ -100,7 +100,30 @@
     };
   }
 
-  const utilities = { isID: value => typeof value === 'string' && uuid.test(value), readBoard, readFilter, prepareFilter, ruleFields };
+  // A shared project carries content identifiers, never local paths or
+  // a device's layout. Map Apple-local identifiers through pickHashes.
+  function readWorkspace(payload) {
+    const doc = typeof payload === 'string' ? JSON.parse(payload) : payload;
+    const validId = value => typeof value === 'string' && value.length > 0 &&
+      new TextEncoder().encode(value).length <= 160 && !/[\\/\p{Cc}]/u.test(value);
+    const fail = () => { throw Error('项目格式不支持或数据不完整'); };
+    if (doc?.version !== 1 || typeof doc.name !== 'string' || !doc.name.trim() ||
+        [...doc.name].length > 80 || !Array.isArray(doc.picks) || !Array.isArray(doc.clips) ||
+        doc.picks.length > 500 || doc.clips.length > 500 || !doc.picks.every(validId) ||
+        new Set(doc.picks).size !== doc.picks.length || (doc.pickHashes != null &&
+          (!Array.isArray(doc.pickHashes) || doc.pickHashes.length !== doc.picks.length ||
+          !doc.pickHashes.every(key => key === '' || typeof key === 'string' && hash.test(key))))) fail();
+    const picks = doc.picks.map((key,i) => doc.pickHashes?.[i] || (hash.test(key) ? key : null));
+    const clips = doc.clips.map(({assetID,sha256,start,end,note}) => {
+      if (!validId(assetID) || typeof sha256 !== 'string' || !hash.test(sha256) ||
+          !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start ||
+          end > 31536000 || typeof note !== 'string' || [...note].length > 240) fail();
+      return {assetID,sha256,start,end,note};
+    });
+    return {name:doc.name.trim(),picks,clips};
+  }
+
+  const utilities = { readWorkspace, isID: value => typeof value === 'string' && uuid.test(value), readBoard, readFilter, prepareFilter, ruleFields };
   if (typeof module !== 'undefined' && module.exports) module.exports = utilities;
   else window.jiancangStudioDocuments = utilities;
 })();

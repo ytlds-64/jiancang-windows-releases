@@ -22,6 +22,51 @@
     return response;
   }
 
+  // Keep the native request bound and its profile check for every group.
+  // Only the exact references frozen before confirmation may enter this queue.
+  async function searchBatches(bridge, text, references, profile, run, publish,
+    wait = () => new Promise(resolve => setTimeout(resolve, 400))) {
+    const total = references.length;
+    const groups = Math.ceil(total / maximumImages);
+    let done = { id: 'search-' + Date.now(), query: text, total, groups, phase: 'preparing',
+      processed: 0, ranked: 0, skipped: 0, cached: 0, results: [] };
+    let snapshot = done;
+    const emit = value => { snapshot = value; publish(value); };
+    try {
+      for (let i = 0; i < total; i += maximumImages) {
+        if (run.cancelled) break;
+        const group = 1 + Math.floor(i / maximumImages);
+        emit({ ...done, group, phase: 'preparing' });
+        const batch = references.slice(i, i + maximumImages);
+        let part = checked(await bridge.startNaturalSearch(text, batch, profile));
+        if (!part?.id) throw new Error('无法创建找图任务，请重试。');
+        run.currentId = part.id;
+        for (;;) {
+          if (part?.id !== run.currentId) throw new Error('找图任务已切换，剩余图片未发送。');
+          const phase = part.phase === 'completed' && group < groups ? 'preparing' : part.phase;
+          emit({ ...done, group, phase, error: part.error,
+            processed: done.processed + part.processed, ranked: done.ranked + part.ranked,
+            skipped: done.skipped + part.skipped, cached: done.cached + part.cached,
+            results: part.results.length ? [...done.results, ...part.results].sort((a,b) => b.score - a.score) : done.results });
+          if (!active(part) || run.cancelled) break;
+          await wait();
+          if (run.cancelled) break;
+          part = checked(await bridge.naturalSearchStatus());
+        }
+        if (run.cancelled && active(part)) checked(await bridge.cancelNaturalSearch(run.currentId));
+        run.currentId = null;
+        if (run.cancelled || part.phase !== 'completed') break;
+        done = snapshot;
+      }
+      if (run.cancelled) emit({ ...snapshot, phase: 'cancelled' });
+    } catch (err) {
+      if (run.currentId) {
+        try { await bridge.cancelNaturalSearch(run.currentId); } catch { /* retain first error */ }
+      }
+      emit({ ...snapshot, phase: 'failed', error: err.message || '任务中断，已停止发送后续图片。' });
+    } finally { run.currentId = null; }
+  }
+
   const fold = value => String(value || '').normalize('NFKC').trim().toLowerCase();
   function combinedMatcher({ name, tags }) {
     const terms = value => fold(value).split(/\s+/u).filter(Boolean);
@@ -82,11 +127,11 @@
   }
 
   if (typeof window === 'undefined') {
-    if (typeof module !== 'undefined') module.exports = { combinedMatcher, explain, sceneKey, validScene, timecode, sceneMatches, relevance };
+    if (typeof module !== 'undefined') module.exports = { searchBatches, combinedMatcher, explain, sceneKey, validScene, timecode, sceneMatches, relevance };
     return;
   }
 
-  window.createJianCangNaturalImageSearch = ({ bridge, scope, refFor, getAsset, getImage, openAsset, openSettings, visual }) => {
+  window.createJianCangNaturalImageSearch = ({ bridge, scope, refFor, getAsset, getImage, openAsset, openSettings, trimScene, visual }) => {
     const trigger = button('按描述找图', 'tool-button visual-trigger');
     trigger.id = 'natural-search-button';
     trigger.setAttribute('aria-haspopup', 'dialog');
@@ -116,7 +161,7 @@
     const mainInput = document.getElementById('search-input');
     queryLabel.hidden = true;
     mainInput.addEventListener('input', e => {
-      if (dialog.open && !e.isComposing && localRun) { localRun = null; starting = false; query.disabled = false; }
+      if (dialog.open && !e.isComposing && localRun) { localRun.resume?.(); localRun = null; starting = false; query.disabled = false; }
       if (dialog.open && !e.isComposing && !query.disabled) {
         query.value = mainInput.value.slice(0, query.maxLength);
         changed();
@@ -142,6 +187,12 @@
     const actions = node('div', 'local-intake-actions visual-actions');
     const setup = button('AI 服务设置');
     const stop = button('停止找图');
+    const pause = button('暂停扫描');
+    const detail = node('label', 'scene-detail');
+    const dense = node('input');
+    dense.type = 'checkbox';
+    detail.append(dense, ' 加密取样');
+    detail.title = '长视频最多抽取 24 个镜头，耗时更长。';
     const local = button('本机匹配');
     local.id = 'natural-local-search';
     local.title = '仅通过名称、标签、备注和当前模型已有的智能整理缓存匹配，不上传图片。';
@@ -158,7 +209,7 @@
     document.body.append(consent);
     cancel.onclick = () => consent.close('cancel');
     confirm.onclick = () => consent.close('send');
-    actions.append(setup, stop, local, apply);
+    actions.append(setup, detail, pause, stop, local, apply);
     const more = button('再显示 60 项');
     let pageSize = 60;
     more.addEventListener('click', () => { pageSize += 60; renderResults(); });
@@ -246,6 +297,7 @@
     let profile = null;
     let loading = false;
     let localRun = null;
+    let remoteRun = null;
     let starting = false;
     let stopping = false;
     let opening = 0;
@@ -273,6 +325,19 @@
       error = '请回到这份素材所在的库或集合，再打开预览。';
       render();
     }
+    function appendTrim(line, asset, scene, source) {
+      if (!trimScene || asset.kind !== 'video' || asset.extension === 'livp') return;
+      const cut = button('✂', 'status-button');
+      cut.title = '裁剪命中片段 · ' + timecode(scene.start) + ' – ' + timecode(scene.end);
+      cut.setAttribute('aria-label', cut.title);
+      cut.onclick = () => {
+        const key = sceneKey(refFor(asset));
+        const matches = source().filter(item => validScene(item.scene) && sceneKey(item.reference) === key)
+          .map(item => item.scene).sort((a,b) => a.start - b.start);
+        trimScene(asset, scene, matches);
+      };
+      line.append(cut);
+    }
     function renderScenes() {
       collection.hidden = true;
       if (!scopes.has('videos')) return;
@@ -281,7 +346,7 @@
       if (!entries.size) return;
       const inScope = new Set(scopes.get('videos').map(asset => asset.id));
       const rows = [];
-      for (const { reference, scene } of entries.values()) {
+      for (const { reference, scene, note } of entries.values()) {
         const asset = getAsset(reference);
         if (!asset || !inScope.has(asset.id) || refFor(asset).revision !== reference.revision) continue;
         const row = node('div', 'scene-line');
@@ -292,7 +357,23 @@
         remove.title = '取消片段收藏';
         remove.setAttribute('aria-label', remove.title);
         remove.onclick = () => toggleScene(reference, scene, false);
-        row.append(open, remove);
+        row.append(open);
+        appendTrim(row, asset, scene, () => [...entries.values()]);
+        const memo = node('input', 'scene-memo');
+        memo.value = note || '';
+        memo.maxLength = 240;
+        memo.placeholder = '片段备注';
+        memo.setAttribute('aria-label', '片段备注 ' + asset.name + ' ' + timecode(scene.seconds));
+        memo.onchange = () => {
+          try {
+            const saved = readScenes();
+            const item = saved.get(sceneKey(reference, scene));
+            if (!item) throw new Error();
+            item.note = memo.value.trim();
+            localStorage.setItem(clipKey, JSON.stringify([...saved.values()]));
+          } catch { error = '片段备注未保存，请检查本机存储。'; render(); }
+        };
+        row.append(memo, remove);
         rows.push(row);
       }
       collection.hidden = !rows.length;
@@ -369,7 +450,9 @@
             if (!starred) { try { starred = readScenes(); } catch { starred = new Map(); } }
             setStar(star, starred.has(key));
             star.onclick = () => toggleScene(reference, scene, star.getAttribute('aria-pressed') !== 'true');
-            line.append(stamp, star);
+            line.append(stamp);
+            appendTrim(line, asset, scene, () => job?.results || []);
+            line.append(star);
             container.append(card, line);
             card = container;
           }
@@ -398,6 +481,12 @@
       const invalid = criteria.color && !/^#?[\da-f]{6}$/iu.test(criteria.color);
       for (const field of Object.values(controls)) field.disabled = busy;
       const isVideo = range.value === 'videos';
+      detail.hidden = !isVideo || !window.jiancangTauriPlatform;
+      dense.disabled = busy;
+      pause.hidden = !localRun || !isVideo;
+      pause.textContent = localRun?.paused ? '继续扫描' : '暂停扫描';
+      setup.hidden = isVideo;
+      local.hidden = running || !!localRun;
       summary.textContent = '组合查询与常用' + (details.length ? ' · ' + details.length + ' 个条件' : '');
       rules.textContent = invalid ? '请输入六位 HEX 色值' : details.join(' · ');
       rules.hidden = !rules.textContent;
@@ -407,23 +496,21 @@
       remove.disabled = busy || saved.value === '';
       local.disabled = busy || invalid || !photos.length || (!isVideo && !criteria.query && !details.length && !visual.comparison);
       local.textContent = localRun ? '本机匹配中…' : isVideo ? '查找镜头' : '本机匹配';
-      // Extra selectors stay local. No remote summary should include unrelated results.
-      apply.hidden = running || isVideo || details.length > 0 || !!visual.comparison;
-      apply.disabled = details.length > 0 || range.value === "videos" || range.value.endsWith(":all") || busy || loading || !profile?.configured || !query.value.trim() || !photos.length || photos.length > maximumImages;
-      apply.textContent = job?.phase === 'failed' || job?.phase === 'cancelled' || job?.skipped ? '重新 AI 找图' : 'AI 找图';
-      if (range.value === 'videos') disclosure.textContent = '每条视频取样最多 12 个镜头，长视频分段抽样。点时间码定位，☆ 收藏到本机。';
-      else if (range.value.endsWith(':all')) disclosure.textContent = '在本机分批匹配全部结果和已有摘要。使用 AI 找图时请切换到最多 120 张的小组。';
+      apply.hidden = running || isVideo;
+      apply.disabled = busy || loading;
+      apply.textContent = !loading && !profile?.configured ? '设置 AI 找图' :
+        job?.phase === 'failed' || job?.phase === 'cancelled' || job?.skipped ? '重新 AI 找图' : 'AI 找图';
+      if (isVideo) disclosure.textContent = '本机抽取视频和实况镜头。点时间码预览，☆ 收藏，剪刀选段。';
       else if (loading) disclosure.textContent = '正在读取 AI 服务设置…';
-      else if (!profile?.configured) disclosure.textContent = '本机匹配会查找名称、标签、备注以及已索引的主色和图中文字，不上传图片。如需 AI 找图，请先配置支持图片输入的服务。';
       else if (!photos.length) disclosure.textContent = '此范围没有可搜索的图片。';
-      else {
-        const host = new URL(profile.endpoint).hostname;
-        const recipient = ['127.0.0.1', '[::1]'].includes(host) ? profile.label : `外部服务 ${profile.label}`;
-        disclosure.textContent = `本机匹配检查名称、标签、备注、主色、图中文字和已有的智能整理缓存。点击「AI 找图」会向 ${recipient}（${profile.model}）发送查找描述、画面摘要（可复用该模型生成的标题、标签和备注），以及本组最多 ${photos.length} 张尚无摘要的缩略图。摘要保存在本机供下次使用。`;
-      }
+      else if (!profile?.configured) disclosure.textContent = '本机匹配无需联网。AI 找图需要先设置支持图片输入的服务。';
+      else disclosure.textContent = '本机匹配不上传图片。AI 找图需确认后发送，' +
+        (photos.length > maximumImages ? '每批最多 ' + maximumImages + ' 张，可随时停止。' : '可复用已分析的摘要。');
       progress.hidden = !running;
       progress.max = job?.total || 1;
-      progress.value = job?.phase === 'ranking' ? Math.min(progress.max, job.ranked + job.skipped) : job?.processed || 0;
+      if (job?.groups) progress.max *= 2;
+      progress.value = job?.groups ? job.processed + job.ranked + job.skipped :
+        job?.phase === 'ranking' ? Math.min(progress.max, job.ranked + job.skipped) : job?.processed || 0;
       const count = job?.results.length || 0;
       const cache = job?.cached ? `，复用 ${job.cached} 张摘要` : '';
       const skipped = job?.skipped ? `，跳过 ${job.skipped} 张` : '';
@@ -438,8 +525,10 @@
       feedback.textContent = job?.local ? '本机匹配「' + job.query + '」 · ' + count + ' 张' + cache +
         (job.indexed ? ' · 主色索引 ' + job.indexed + '/' + job.total : '') +
         (job.skipped ? ' · 部分缓存不可用，已按素材信息匹配' : '') : messages[job?.phase] || '';
+      if (running && job.groups > 1) feedback.textContent = '第 ' + job.group + '/' + job.groups + ' 批 · ' + feedback.textContent;
       if (job?.video) feedback.textContent = [
         job.phase === 'cancelled' && '已停止',
+        localRun?.paused && '已暂停',
         '视频 ' + job.scanned + '/' + job.total, '命中 ' + job.count + ' 项',
         job.cached && '复用 ' + job.cached + ' 项',
         job.partial && job.partial + ' 项分段取样',
@@ -455,6 +544,7 @@
     async function refreshProfile() {
       const attempt = ++opening;
       loading = true;
+      profile = null;
       render();
       try {
         const config = checked(await bridge.suggestionSettings());
@@ -485,6 +575,7 @@
       } catch { presets = []; }
       options();
       if (!active(job) && !starting && (initialFilter || !sameScope || queryText !== query.value || JSON.stringify(extra) !== JSON.stringify(visual.snapshot()))) {
+        if (job?.groups) setJob(null);
         for (const control of Object.values(controls)) control.value = '';
         extra = initialFilter || visual.snapshot();
         combined.open = !!initialFilter;
@@ -498,7 +589,7 @@
       for (const [key, label, assets] of [['current', folderName ? '当前集合 · ' + folderName : '当前范围（不含搜索词和画面筛选）', current], ['selected', '所选图片', selected]]) {
         if (!assets) continue;
         if (assets.length > maximumImages) {
-          range.add(new Option(label + ' · 全部 ' + assets.length + ' 张（本机）', key + ':all'));
+          range.add(new Option(label + ' · 全部 ' + assets.length + ' 张', key + ':all'));
           scopes.set(key + ':all', assets);
         }
         for (let offset = 0; offset < Math.max(1, assets.length); offset += maximumImages) {
@@ -510,7 +601,7 @@
         }
       }
       if (videos?.length && bridge.videoText) {
-        range.add(new Option('视频关键帧 · ' + videos.length + ' 项（本机）', 'videos'));
+        range.add(new Option('视频与实况镜头 · ' + videos.length + ' 项（本机）', 'videos'));
         scopes.set('videos', videos);
         if (!current.length) range.value = 'videos';
       }
@@ -521,9 +612,9 @@
       window.showJianCangSearchTool(dialog, trigger);
       if (!query.disabled) mainInput.focus({preventScroll:true});
       void bridge.naturalSearchStatus().then(snapshot => {
-        if (session !== context || !dialog.open || starting || job?.local && !active(snapshot) || snapshot?.ok === false) return;
+        if (session !== context || !dialog.open || starting || remoteRun || job?.groups || job?.local && !active(snapshot) || snapshot?.ok === false) return;
         if (!active(snapshot) && (!sameScope || detailsOf(read()).length || queryText && snapshot?.query !== query.value)) { setJob(null); return; }
-        if (snapshot && !query.value) query.value = snapshot.query;
+        if (snapshot && !active(snapshot) && query.value !== snapshot.query) return;
         setJob(snapshot);
       }).catch(() => {});
     });
@@ -544,10 +635,11 @@
       };
       snapshot(false);
       for (const asset of photos) {
+        if (run.paused && localRun === run) await new Promise(resolve => { run.resume = resolve; });
         if (localRun !== run) return;
         const reference = refFor(asset);
         let data;
-        try { data = checked(await bridge.videoText(reference)); }
+        try { data = checked(await bridge.videoText(dense.checked ? { ...reference, detailed: true } : reference)); }
         catch { missed++; }
         if (localRun !== run) return;
         if (data?.cached) reused++;
@@ -569,19 +661,24 @@
       snapshot(true);
     }
     const evidence = asset => visual?.record(asset);
-    local.addEventListener('click', async () => {
-      if (local.disabled || active(job)) return;
-      const run = localRun = {};
-      const text = query.value.trim();
-      const criteria = read(), reasons = detailsOf(criteria);
+    function filteredPhotos(criteria) {
       const metadata = combinedMatcher(criteria);
       const base = visual?.compileSearch(extra);
       const explicit = visual?.compileSearch({ ocr: criteria.ocr, ocrMode: 'terms', color: criteria.color });
       const videoMode = range.value === 'videos';
       const comparison = videoMode ? null : visual.comparison;
-      const photos = scopes.get(range.value).filter(asset => metadata(asset) &&
+      return (scopes.get(range.value) || []).filter(asset => metadata(asset) &&
         (videoMode ? !extra.facets || window.jianCangCuration.matches(asset, extra.facets) :
           (!comparison || comparison.ranks.has(asset.id)) && (!base || base(asset)) && (!explicit || explicit(asset))));
+    }
+    local.addEventListener('click', async () => {
+      if (local.disabled || active(job)) return;
+      const run = localRun = {};
+      const text = query.value.trim();
+      const criteria = read(), reasons = detailsOf(criteria);
+      const videoMode = range.value === 'videos';
+      const comparison = videoMode ? null : visual.comparison;
+      const photos = filteredPhotos(criteria);
       const groups = new Map(), captions = new Map();
       let skipped = false;
       error = '';
@@ -634,13 +731,13 @@
           total: photos.length, indexed, cached: captions.size, skipped });
       } catch (caught) { if (localRun === run) error = caught.message || '本机匹配失败。'; }
       finally {
-        if (localRun === run) { localRun = null; starting = false; render(); }
+        if (localRun === run) { localRun.resume?.(); localRun = null; starting = false; render(); }
       }
     });
     dialog.addEventListener('close', () => {
       ++context;
       if (consent.open) consent.close('cancel');
-      if (localRun) { localRun = null; starting = false; }
+      if (localRun) { localRun.resume?.(); localRun = null; starting = false; }
       if (job?.local) { job = null; displayed.clear(); results.replaceChildren(); }
     });
     close.addEventListener('click', () => dialog.close());
@@ -656,11 +753,24 @@
     }
     range.addEventListener('change', changed);
     query.addEventListener('input', changed);
+    pause.onclick = () => {
+      if (!localRun) return;
+      localRun.paused = !localRun.paused;
+      if (!localRun.paused) localRun.resume?.();
+      render();
+    };
     stop.addEventListener('click', async () => {
       if (localRun) {
+        localRun.resume?.();
         localRun = null;
         starting = false;
         if (job?.video) job.phase = 'cancelled';
+        render();
+        return;
+      }
+      if (remoteRun) {
+        remoteRun.cancelled = true;
+        stopping = true;
         render();
         return;
       }
@@ -683,32 +793,50 @@
     apply.addEventListener('click', async () => {
       if (apply.disabled || active(job) || consent.open || !dialog.open) return;
       const session = context;
-      const text = query.value.trim();
-      const photos = scopes.get(range.value);
+      if (!profile?.configured) { setup.click(); return; }
+      const text = mainInput.value.trim();
+      if (!text || [...text].length > query.maxLength) {
+        error = '请在顶部搜索框输入 1 至 240 个字符的画面描述。';
+        mainInput.focus({ preventScroll: true });
+        render();
+        return;
+      }
+      query.value = text;
       const { provider, endpoint, model } = profile;
       starting = true;
       error = '';
       render();
       try {
+        const criteria = read();
+        if (criteria.color && !/^#?[\da-f]{6}$/iu.test(criteria.color)) throw new Error('请输入六位 HEX 色值。');
+        const refs = filteredPhotos(criteria).map(refFor);
+        if (!refs.length) throw new Error('目前范围和筛选条件下没有图片，请调整条件。');
         const host = new URL(endpoint).host;
+        const groups = Math.ceil(refs.length / maximumImages);
         consentDetails.textContent = '服务 ' + host + ' · ' + model + '\n描述「' + text + '」\n' +
-          '会发送此范围内 ' + photos.length + ' 张图片的画面摘要，其中可能含模型生成的标题、标签和备注。' +
-          '尚无摘要时还会发送对应缩略图。仅在本机查找可取消后改用「本机匹配」。';
+          '将发送 ' + refs.length + ' 张图片的画面摘要，可能含模型生成的标题、标签和备注。' +
+          '尚无摘要时还会发送对应缩略图。' +
+          (groups > 1 ? '将连续处理 ' + groups + ' 批，可能产生费用。关闭面板后仍会执行，可重新打开并停止。' : '') +
+          '仅在本机查找可取消后改用「本机匹配」。';
         consent.returnValue = '';
         const answer = new Promise(resolve => consent.addEventListener('close', () => resolve(consent.returnValue), { once: true }));
         consent.showModal();
         cancel.focus();
         if (await answer !== 'send' || !dialog.open || context !== session || active(job)) return;
-        const snapshot = checked(await bridge.startNaturalSearch(text, photos.map(refFor), { provider, endpoint, model }));
-        // Progress can arrive before the response to start the job.
-        if (job?.id !== snapshot.id) setJob(snapshot);
+        remoteRun = {};
+        await searchBatches(bridge, text, refs, { provider, endpoint, model }, remoteRun, setJob);
       } catch (caught) { error = caught.message; }
-      finally { starting = false; render(); }
+      finally {
+        remoteRun = null;
+        stopping = starting = false;
+        query.value = mainInput.value.trim().slice(0, query.maxLength);
+        render();
+      }
     });
     bridge.onNaturalSearchChange(snapshot => {
       // The first desktop poll can replay an empty or completed AI search
       // after a user has already started a local query.
-      if (localRun || (job?.local && !active(snapshot))) return;
+      if (remoteRun || localRun || ((job?.groups || job?.local) && !active(snapshot))) return;
       setJob(snapshot);
     });
     return trigger;

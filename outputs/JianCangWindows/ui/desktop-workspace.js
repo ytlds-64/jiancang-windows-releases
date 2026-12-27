@@ -293,6 +293,108 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     activateLayout('project');
   };
 
+  // Manual snapshots are append-only and scoped to one registered library.
+  const exchange = node('dialog','local-intake-dialog workspace-exchange');
+  exchange.setAttribute('aria-label','接续选片与片段');
+  const library = node('select'), records = node('div','workspace-records');
+  library.setAttribute('aria-label','同步库');
+  const heading = node('div','dialog-head');
+  heading.append(node('h2','','接续选片与片段'),makeButton('×',null,'icon-button',()=>exchange.close()));
+  const shareName = node('input');
+  shareName.placeholder = '项目名称';
+  shareName.maxLength = 80;
+  shareName.setAttribute('aria-label','项目名称');
+  const bar = node('div','workspace-share');
+  const info = node('p'), help = node('p');
+  let exchangeTicket = 0;
+  const picks = () => [...currentSelectionIds()].map(id=>assetById.get(id)).filter(a=>a && !a.trashed);
+  function optionsFor(asset) {
+    return window.readJianCangVideoNotes(asset.id);
+  }
+  async function sendSnapshot(id, name, hashes, clips) {
+    const target = state.libraries.find(item=>item.id===id && item.kind==='jiancang' && isWritable(item));
+    if (!target) throw Error('请使用可写的同步库');
+    const value = {version:1,name,picks:hashes,pickHashes:hashes,clips};
+    window.jiancangStudioDocuments.readWorkspace(value);
+    await bridge.studioWrite(id,'workspace-project',null,crypto.randomUUID(),JSON.stringify(value),null);
+    showToast('已共享项目「'+name+'」');
+  }
+  window.shareJianCangSegments = async (ref,name,segments,notes) => {
+    const clips = segments.map(({start,end})=>({ start,end,assetID:ref.id,sha256:ref.id,
+      note:Array.from(notes.filter(n=>n.seconds>=start && n.seconds<=end).map(n=>n.text).join(' · ')).slice(0,240).join('') }));
+    await sendSnapshot(ref.registrationId,Array.from(name).slice(0,80).join(''),[ref.id],clips);
+  };
+  const share = makeButton('共享选片',null,'primary-button',async()=>{
+    const chosen = picks(), id=library.value, name=shareName.value.trim();
+    if (!name) { shareName.focus(); return; }
+    if (!chosen.length || chosen.length>500 || chosen.some(asset=>asset.sourceLibraryId!==id)) {
+      showToast('请在同一个同步库选择 1–500 份素材'); return;
+    }
+    share.disabled=true;
+    try {
+      await sendSnapshot(id,name,chosen.map(asset=>asset.sourceAssetId),[]);
+      if (exchange.open && id===library.value) await loadShared();
+    } catch (error) { showToast(error.message); }
+    finally { share.disabled=false; }
+  });
+  bar.append(shareName,share);
+  exchange.append(heading,library,bar,help,records,info);
+  document.body.append(exchange);
+  async function loadShared() {
+    const ticket=++exchangeTicket, id=library.value;
+    records.replaceChildren();
+    const selected=picks().length;
+    help.textContent='已选 '+selected+' 份 · 仅共享清单和片段信息，原文件留在同步库。';
+    info.textContent=id?'读取中…':'请先连接支持项目接续的同步库';
+    share.hidden=!id;
+    if (!id) return;
+    try {
+      const rows=await bridge.studioList(id,'workspace-project');
+      if (ticket!==exchangeTicket || !exchange.open) return;
+      let failed=0;
+      const find=key=>key && boardAsset({registrationId:id,id:key});
+      for (const row of rows) {
+        if (!row.payload) continue;
+        let doc;
+        try { doc=window.jiancangStudioDocuments.readWorkspace(row.payload); }
+        catch { failed++;continue; }
+        const block=node('details');
+        const assets=doc.picks.map(find).filter(Boolean);
+        const missing=doc.picks.length-assets.length+doc.clips.filter(c=>!find(c.sha256)).length;
+        const label=doc.name+' · '+assets.length+' 份 · '+doc.clips.length+' 段'+(missing?' · 缺少 '+missing+' 项':'');
+        block.append(node('summary','',label));
+        if (assets.length) block.append(makeButton('查看选片',null,'outline-button',()=>{
+          exchange.close();
+          pickingShortlists.open(assets);
+        }),makeButton('导出选片',null,'outline-button',()=>{
+          exchange.close();exportTools.open(assets);
+        }));
+        for (const clip of doc.clips) {
+          const asset=find(clip.sha256);
+          const button=makeButton((asset?.name || '缺少视频')+' · '+clip.start.toFixed(1)+'–'+clip.end.toFixed(1)+' 秒 '+clip.note,null,'status-button',()=>{
+            exchange.close();
+            void videoTrim.open(asset,{startAt:clip.start,endAt:clip.end,notes:optionsFor(asset)});
+          });
+          button.disabled=!asset?.available || (asset.kind!=='video' && asset.extension!=='livp');
+          block.append(button);
+        }
+        records.append(block);
+      }
+      info.textContent=failed?failed+' 个项目格式不兼容':records.children.length?'':'还没有共享项目';
+    } catch (error) { if (ticket===exchangeTicket) info.textContent=error.message; }
+  }
+  library.onchange=loadShared;
+  byId('shared-project-open').onclick=()=>{
+    byId('a2-display').hidePopover();
+    const sources=state.libraries.filter(entry=>entry.kind==='jiancang' && entry.status==='available' && entry.format===6);
+    library.replaceChildren(...sources.map(entry=>new Option(libraryName(entry),entry.id)));
+    const source=picks()[0]?.sourceLibraryId;
+    if (sources.some(entry=>entry.id===source)) library.value=source;
+    shareName.value=list.value;
+    exchange.showModal();
+    void loadShared();
+  };
+
   const commands = {
     browseLayout:['快速浏览','Ctrl+Shift+1',() => activateLayout('browse')],
     reviewLayout:['大图审片','Ctrl+Shift+2',() => activateLayout('review')],

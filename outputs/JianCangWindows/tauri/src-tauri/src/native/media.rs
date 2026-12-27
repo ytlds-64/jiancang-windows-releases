@@ -262,7 +262,7 @@ fn text_preview(path: &Path, asset: &Value) -> Res<Value> {
 
 // Never extract a ZIP path to disk. Read just the requested part, checking
 // compressed/uncompressed bounds and stream CRC through the ZIP reader.
-fn live(path: &Path, motion: bool) -> Res<(String, Vec<u8>)> {
+pub(super) fn live(path: &Path, motion: bool) -> Res<(String, Vec<u8>)> {
     let file = unique_file(path)?;
     if file.metadata().map_err(|_| UNAVAILABLE)?.len() > 513 * MIB {
         return Err(UNAVAILABLE.into());

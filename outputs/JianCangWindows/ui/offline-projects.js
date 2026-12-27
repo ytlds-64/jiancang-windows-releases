@@ -10,7 +10,7 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
   head.append(element('h2', '', '项目离线'), close);
 
   const body = element('div', 'storage-body');
-  const note = element('p', 'storage-detail', '见藏运行时自动补齐新增原件，集合包含子集合。取消后保留现有文件，释放只撤销见藏添加的离线标记，空间由 Windows 按需回收。');
+  const note = element('p', 'storage-detail', '保留项目会同时下载子集合中的原件，恢复联网后自动继续。取消保留不会删除文件，释放闲置副本仅撤销见藏添加的离线标记。');
   const search = element('input', '');
   search.type = 'search';
   search.placeholder = '搜索集合、选片清单或灵感板';
@@ -21,7 +21,8 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
   const failures = element('details');
   const heading = element('summary', 'storage-error');
   const reasons = element('ul', 'storage-library-list');
-  failures.append(heading, reasons);
+  const retryFailed = button('重试全部失败项', 'outline-button', () => request('retry-failed'));
+  failures.append(heading, reasons, retryFailed);
   const filter = element('label', 'storage-detail');
   const pending = element('input');
   pending.type = 'checkbox';
@@ -34,7 +35,7 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
   body.append(note, actions, info, totals, failures, search, filter, list);
   dialog.append(head, body);
   document.body.append(dialog);
-  let state, timer, generation = 0;
+  let state, timer, generation = 0, requesting = false;
 
   function localBoards() {
     try {
@@ -47,7 +48,9 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
 
   function stats(item) {
     const parts = [];
-    if (item.pending) parts.push('预计下载 ' + item.pending + ' 项，约 ' + formatBytes(item.needed));
+    if (item.pending) parts.push('待补齐 ' + item.pending + ' 项，约 ' + formatBytes(item.needed));
+    if (item.cloud) parts.push('云端占位 ' + item.cloud + ' 项');
+    if (item.previewOnly) parts.push('仅缩略图 ' + item.previewOnly + ' 项');
     if (item.missing) parts.push('待同步引用 ' + item.missing + ' 项');
     if (item.failed) parts.push('核对失败 ' + item.failed + ' 项');
     return parts;
@@ -68,9 +71,29 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
     const issues = state.issues || [];
     failures.hidden = !issues.length;
     if (issues.length) {
-      heading.textContent = '查看失败原因' + (retained.failed > issues.length ? '（前 ' + issues.length + ' 项）' : '');
-      reasons.replaceChildren(...issues.map(({ title, name, reason }) =>
-        element('li', 'storage-detail', [title, name, reason].join(' · '))));
+      const count = retained?.failed || issues.length;
+      heading.textContent = '失败详情 · ' + count + ' 项' + (count > issues.length ? '（显示前 ' + issues.length + ' 项）' : '');
+      retryFailed.hidden = count < 2 || !issues.some(issue => issue.key);
+      retryFailed.disabled = state.busy || requesting;
+      const focus = document.activeElement?.dataset?.retry;
+      reasons.replaceChildren(...issues.map(({ title, name, reason, key, cloud, bytes }) => {
+        const row = element('li', 'storage-library-row');
+        const label = element('div', 'storage-library-label');
+        const filename = element('strong', '', name || title);
+        filename.title = name || title;
+        const details = [title, cloud && '云端占位', bytes && formatBytes(bytes), reason].filter(Boolean);
+        label.append(filename, element('p', 'storage-detail', details.join(' · ')));
+        row.append(label);
+        if (key) {
+          const retry = button('重试', 'outline-button', () => request('retry', key));
+          retry.dataset.retry = key;
+          retry.disabled = state.busy || requesting;
+          retry.setAttribute('aria-label', '仅重试 ' + (name || title));
+          row.append(retry);
+        }
+        return row;
+      }));
+      if (focus) [...reasons.querySelectorAll('button')].find(item => item.dataset.retry === focus)?.focus({ preventScroll: true });
     }
     const query = search.value.trim().toLowerCase();
     const rows = state.rows.filter(item => (item.active || item.total || item.missing) &&
@@ -98,23 +121,36 @@ window.createOfflineProjects = ({ bridge, element, button, formatBytes }) => {
   }
 
   async function request(action, key) {
+    if (requesting) return;
+    requesting = true;
     clearTimeout(timer);
+    if (action === 'retry' || action === 'retry-failed') {
+      retryFailed.disabled = true;
+      for (const retry of reasons.querySelectorAll('button')) retry.disabled = true;
+      info.textContent = action === 'retry' ? '正在重试所选原件…' : '正在重试失败的原件…';
+    }
     const current = ++generation;
     try {
       const response = await bridge.offlineProjects(action, action === 'status' ? {} : { key, boards: localBoards() });
       if (current !== generation || !dialog.open) return;
+      requesting = false;
       if (!response?.ok) throw new Error(response?.message || '无法读取离线项目。');
       state = response;
       render();
       if (state.busy) timer = setTimeout(() => request('status'), 750);
     } catch (error) {
-      if (current === generation) info.textContent = error.message || '项目暂不可用，请稍后重试。';
+      if (current === generation) {
+        requesting = false;
+        render();
+        info.textContent = error.message || '项目暂不可用，请稍后重试。';
+        if (state?.busy) timer = setTimeout(() => request('status'), 2500);
+      }
     }
   }
 
   search.addEventListener('input', render);
   pending.addEventListener('change', render);
-  dialog.addEventListener('close', () => { generation++; clearTimeout(timer); });
+  dialog.addEventListener('close', () => { if (!dialog.open) { generation++; requesting = false; clearTimeout(timer); } });
   const tick = () => {
     if (dialog.open) {
       if (!state?.busy) request('refresh');

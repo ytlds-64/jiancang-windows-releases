@@ -61,6 +61,7 @@ pub(super) fn command(
         "board"
             | "filter"
             | "shortlist"
+            | "workspace-project"
             | "video-note"
             | "continuity"
             | "picking-progress"

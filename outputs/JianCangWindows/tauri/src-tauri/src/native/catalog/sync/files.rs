@@ -205,11 +205,17 @@ pub(super) fn locate(root: &Path, store: &Store, rows: &mut [Value], snap: &mut 
                 {
                     continue;
                 }
-                if !paths_seen.insert(p.clone())
-                    || inside(root, p, false).is_err()
-                    || p.metadata().ok().map(|m| m.len()) != row["byteCount"].as_u64()
-                {
+                if !paths_seen.insert(p.clone()) || inside(root, p, false).is_err() {
                     continue;
+                }
+                let Ok(meta) = p.metadata() else { continue };
+                if Some(meta.len()) != row["byteCount"].as_u64() {
+                    continue;
+                }
+                // A mapped placeholder has a path and logical size, but no local bytes.
+                // Use the same metadata lookup as size validation; never open it here.
+                if !snap.originals.contains_key(&key) && cloud(&meta) {
+                    row["originalHealth"] = json!("cloud");
                 }
                 mapped.insert(p.clone());
                 snap.candidates

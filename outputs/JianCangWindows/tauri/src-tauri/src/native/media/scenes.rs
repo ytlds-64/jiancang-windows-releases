@@ -125,7 +125,12 @@ fn sample_unknown(ctx: &Context, path: &Path) -> Res<(Vec<Shot>, bool)> {
     Ok((segments(&samples, 0., span, MAX_SHOTS), true))
 }
 
-pub(crate) fn sample(ctx: &Context, path: &Path, length: Option<f64>) -> Res<(Vec<Shot>, bool)> {
+pub(crate) fn sample(
+    ctx: &Context,
+    path: &Path,
+    length: Option<f64>,
+    detailed: bool,
+) -> Res<(Vec<Shot>, bool)> {
     let duration = length
         .filter(|d| d.is_finite() && *d > 0.)
         .or_else(|| {
@@ -139,10 +144,18 @@ pub(crate) fn sample(ctx: &Context, path: &Path, length: Option<f64>) -> Res<(Ve
     }
     // Long clips are sampled across their entire timeline without decoding
     // hours of footage. Mark them as sampled in the UI, including fallbacks.
-    let mut partial = duration > WINDOW;
-    let count = if partial { 6 } else { 1 };
+    let multiplier = if detailed { 2 } else { 1 };
+    let budget = WINDOW * multiplier as f64;
+    let mut partial = duration > budget;
+    let count = if partial {
+        6 * multiplier
+    } else if duration > WINDOW {
+        2
+    } else {
+        1
+    };
     let period = duration / count as f64;
-    let span = period.min(WINDOW / count as f64);
+    let span = period.min(WINDOW).min(budget / count as f64);
     let mut shots = vec![];
     for i in 0..count {
         if ctx.stopped() {
@@ -161,7 +174,7 @@ pub(crate) fn sample(ctx: &Context, path: &Path, length: Option<f64>) -> Res<(Ve
                 shots.push(shot(offset, offset + span));
             }
         } else {
-            shots.extend(segments(&samples, offset, span, MAX_SHOTS / count));
+            shots.extend(segments(&samples, offset, span, MAX_SHOTS * multiplier / count));
         }
     }
     Ok((shots, partial))
@@ -209,7 +222,7 @@ mod tests {
         ])
         .arg(&path);
         run_tool(cmd, 10, MIB, || false).unwrap();
-        let (shots, partial) = sample(&ctx, &path, None).unwrap();
+        let (shots, partial) = sample(&ctx, &path, None, false).unwrap();
         assert!(!partial);
         assert_eq!(shots.len(), 2);
         assert!((shots[1].start - 2.).abs() < 0.26);

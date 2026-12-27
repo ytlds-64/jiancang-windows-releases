@@ -410,13 +410,14 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
   },
 });
 const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: visualReference, visual,
+  trimScene: (asset, scene, matches) => videoTrim.open(asset, { startAt: scene.start, endAt: scene.end, notes: window.readJianCangVideoNotes(asset.id), scenes: matches }),
   scope() {
     const selection = currentSelectionIds();
     // A sentence in the search box is a draft, not a prerequisite for visual matching.
     const scope = browseCatalog ? browseAssets({ withoutSearch: true }) : [];
     const current = scope.filter(asset => !asset.trashed && (asset.kind === 'image' || asset.extension === 'livp'));
     const selected = current.filter(asset => selection.has(asset.id));
-    const videos = scope.filter(asset => !asset.trashed && asset.kind === 'video');
+    const videos = scope.filter(asset => !asset.trashed && (asset.kind === 'video' || asset.extension === 'livp'));
     return { current, videos, contextKey: JSON.stringify([typeof scopeId === 'string' ? scopeId : null, section, collectionId]),
       folderName: section === 'collection' ? directories.get(collectionId)?.name : '',
       queryText: searchInput.value.trim(), ...(selected.length > 0 && { selected }) };
@@ -438,7 +439,8 @@ const naturalSearch = window.createJianCangNaturalImageSearch({ bridge, refFor: 
     }
     dialog.close();
     if (batchMode) selectAsset(asset.id);
-    if (asset.kind === 'video' && Number.isFinite(seconds)) window.seekJianCangVideoMatch(asset.id, seconds);
+    if (asset.extension === 'livp' && Number.isFinite(seconds)) pendingLiveMatch = {id:asset.id,seconds};
+    else if (asset.kind === 'video' && Number.isFinite(seconds)) window.seekJianCangVideoMatch(asset.id, seconds);
     openViewer(asset, continuous.renderedCard(asset.id));
     return true;
   },
@@ -454,7 +456,7 @@ const pdfTextIndex = window.createJianCangPdfTextIndex({
   onChange: () => renderGallery({ animate: false, preserveViewport: true }),
 });
 const assetSearch = window.createJianCangAssetSearch({ input: searchInput, shell: byId('search-shell'),
-  onChange: resetSearchGallery, recognizedText: asset => visual.record(asset)?.text, pdfMatch: asset => pdfTextIndex.match(asset) });
+  onChange: resetSearchGallery, visualRecord: visual.record, recognizedText: asset => visual.record(asset)?.text, pdfMatch: asset => pdfTextIndex.match(asset) });
 const smart = window.createJianCangSmartCollections({ list: byId('smart-collection-list'),
   capture: captureView, apply: applySmartCollection, describe: describeSmartCollection,
   onChange: () => { renderNavigation(); renderGallery({ animate: false }); },
@@ -2423,7 +2425,7 @@ async function showAssetMenu(asset, card, media, event) {
     const player = media && livePhotoPlayers.get(media);
     const live = player?.assetId === asset.id ? player : null;
     const action = await bridge.assetMenu(asset.sourceAssetId, asset.sourceLibraryId, {
-      anchor, stack: photoStacks.menuStatus(asset.id), ...(live && { liveLoop: livePhotoLoops.has(asset.id) }),
+      canRefine: !!visual.comparison && !visual.comparison.pending, anchor, stack: photoStacks.menuStatus(asset.id), ...(live && { liveLoop: livePhotoLoops.has(asset.id) }),
       ...(asset.trashed && { purgeBusy: trashActionBusy() || trashWriteInProgress(asset.sourceLibraryId) }),
       ...(!asset.trashed && { stash: selectionStash.has(asset.id) ? 'remove' : 'add' }),
     });
@@ -2453,6 +2455,7 @@ async function showAssetMenu(asset, card, media, event) {
     if (action === 'image-tools' && canEditImage(current)) void imageTools.open(current);
     if (action === 'video-trim') openVideoTrim(current);
     if (action === 'board-add') boards.add([current]);
+    if (action === 'prefer-similar' || action === 'avoid-similar') visual.refine(current, action === 'prefer-similar');
     if (action === 'find-similar') void visual.open(current);
     if (action === 'find-source-site') findSourceSite(current);
     if (action === 'suggest-asset') suggestionTools.open([current]);
@@ -4014,6 +4017,7 @@ function canPreview(asset) {
     (asset.available && (['video', 'audio', 'pdf'].includes(asset.kind) || window.canJianCangPreviewText(asset)));
 }
 
+let pendingLiveMatch;
 function mountLivePhoto(element, asset, onMediaChange, ticket) {
   const frame = node('div', 'live-photo');
   const still = makePhoto(asset.name);
@@ -4116,6 +4120,13 @@ function mountLivePhoto(element, asset, onMediaChange, ticket) {
     active.addEventListener('error', fail, { once: true });
     active.addEventListener('ended', () => { if (movie === active) stop(); }, { once: true });
     frame.append(active);
+    if (element === viewerMedia && pendingLiveMatch?.id === asset.id) {
+      const {seconds} = pendingLiveMatch;
+      pendingLiveMatch = null;
+      active.addEventListener('loadedmetadata', () => {
+        if (movie === active && Number.isFinite(active.duration)) active.currentTime = Math.max(0,Math.min(active.duration-.05,seconds));
+      }, {once:true});
+    }
     active.src = assetURL('live-motion', asset);
     syncControl();
     void active.play().catch(fail);
@@ -4137,6 +4148,7 @@ function mountLivePhoto(element, asset, onMediaChange, ticket) {
   frame.append(cover, unavailable, play, status);
   element.replaceChildren(frame);
   if (cover !== still) onMediaChange?.(cover);
+  if (element === viewerMedia && pendingLiveMatch?.id === asset.id) start();
 }
 
 function makePhoto(name) {
@@ -7621,7 +7633,7 @@ byId('advanced-filter-slot').append(assetFilters.element);
 // Conditions stay in the search control. Nothing is inserted into the grid toolbar.
 searchInput.after(visual.chips);
 visual.chips.classList.add('search-tokens');
-for (const [control, icon, label] of [[visual.element, 'adjust', '画面条件与文字识别'], [naturalSearch, 'sparkle', '按描述找图与视频']]) {
+for (const [control, icon, label] of [[naturalSearch, 'sparkle', '按描述找图与视频']]) {
   control.className = 'icon-button search-image-drop';
   control.replaceChildren(glyph(icon));
   control.setAttribute('aria-label', label);
@@ -7632,6 +7644,16 @@ const a2 = createA2Workspace();
 desktopWorkspace = window.createDesktopWorkspace();
 smart.render();
 const searchShell = byId('search-shell');
+const indexText = byId('search-index-text');
+indexText.onclick = () => visual.indexText();
+byId('search-options').addEventListener('toggle', () => visual.indexStatus());
+let searchIndexTimer;
+searchInput.addEventListener('input', event => {
+  clearTimeout(searchIndexTimer);
+  if (!event.isComposing) searchIndexTimer = setTimeout(() => {
+    if (['all','ocr'].includes(assetSearch.field) && searchInput.value.trim().length >= 2) visual.indexText(true);
+  }, 700);
+});
 const referencePicker = node('input');
 referencePicker.type='file';
 referencePicker.multiple=true;
@@ -7655,7 +7677,7 @@ imageOptions.id = 'image-options';
 pickImageButton.popoverTargetElement = imageOptions;
 pickImageButton.setAttribute('aria-controls',imageOptions.id);
 const chooseImages = makeButton('选择 1–4 张图片', 'image', 'outline-button', () => referencePicker.click());
-imageOptions.append(visual.referenceRegion,chooseImages);
+imageOptions.append(visual.referenceRegion,...visual.matchControls,chooseImages);
 imageOptions.addEventListener('beforetoggle',e=>{
   const opening = e.newState === 'open';
   pickImageButton.setAttribute('aria-expanded',String(opening));
@@ -7705,7 +7727,7 @@ window.showJianCangSearchTool = (panel, button) => {
   placeSearchTool();
   motion(panel, [{ opacity:0, transform:'translateY(-4px)' }, { opacity:1, transform:'none' }],145);
 };
-for (const control of [visual.element,naturalSearch]) control.addEventListener('click', event => {
+for (const control of [naturalSearch]) control.addEventListener('click', event => {
   if (activeSearchTool?.button === control) { event.stopImmediatePropagation(); closeSearchTool(); }
 }, true);
 window.addEventListener('resize', placeSearchTool);

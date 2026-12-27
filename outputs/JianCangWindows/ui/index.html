@@ -121,6 +121,7 @@
               <button type="button" data-search-field="ocr" aria-pressed="false">图片文字</button>
               <button type="button" data-search-field="pdf" aria-pressed="false">PDF 正文</button>
             </div>
+            <button id="search-index-text" class="search-option-action" type="button">识别图中文字</button>
             <p class="search-syntax-hint"><kbd>"海边 日落"</kbd> 匹配短语　<kbd>-草稿</kbd> 排除词</p>
           </section>
           <section class="recent-search-section" aria-labelledby="recent-searches-title">
@@ -253,6 +254,9 @@
               <button type="button" id="project-open" title="恢复项目" aria-label="恢复项目">↗</button>
               <button type="button" id="project-new" title="保存当前项目" aria-label="保存当前项目">＋</button>
               <button type="button" id="project-remove" title="移除项目" aria-label="移除项目">−</button>
+            </div>
+            <div class="a2-row">
+              <button type="button" id="shared-project-open" class="status-button">接续选片与片段</button>
             </div>
             <form id="project-save" class="a2-row" hidden>
               <input id="project-title" maxlength="40" required placeholder="本机项目名称" aria-label="项目名称">

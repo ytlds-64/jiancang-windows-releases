@@ -452,6 +452,7 @@
       ...(!trashed && hasURL ? [menuItem('查找同来源网站', 'find-source-site')] : []),
       ...(image && !trashed ? [
         null, menuItem('加入灵感板…', 'board-add'), menuItem('查找相似图片', 'find-similar', available),
+        ...(options.canRefine ? [menuItem('更多像这张', 'prefer-similar'), menuItem('减少这类结果', 'avoid-similar')] : []),
         menuItem('AI 整理建议…', 'suggest-asset', available),
       ] : []),
       ...(copyToLocal || destinations.length ? [
