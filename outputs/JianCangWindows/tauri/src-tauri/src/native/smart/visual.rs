@@ -182,8 +182,13 @@ fn analyse(buf: &[u8], max: u32) -> Res {
         low = low.min(grid[i]);
         high = high.max(grid[i]);
     }
+    let mut regions = [0u32; 16];
+    for (i, value) in grid.iter().enumerate() {
+        regions[i / 256 * 4 + (i % 32) / 8] += value.round() as u32;
+    }
+    let regions = regions.map(|n| n / 64);
     Ok(
-        json!({"palette":palette,"primaryColor":palette.first(),"flat":high-low<12.,"visualHash":hash(&grid),"previewHash":sha256(buf),"aspect":w as f64/h as f64,"ocrStatus":"none","text":""}),
+        json!({"regions":regions,"palette":palette,"primaryColor":palette.first(),"flat":high-low<12.,"visualHash":hash(&grid),"previewHash":sha256(buf),"aspect":w as f64/h as f64,"ocrStatus":"none","text":""}),
     )
 }
 fn run(ctx: &Context, input: &Path, side: u32, at: Option<f64>) -> Res<Vec<u8>> {
@@ -619,6 +624,13 @@ pub(super) fn handle(ctx: &Context, name: &str, args: &[V]) -> Res {
         "visual:cancel" => Ok(cancel(ctx, STATUS, a)),
         "visual:status" => Ok(get(ctx, STATUS)),
         "visual:video-text" => video(ctx, a),
+        "visual:similar" if c["describe"] == true => {
+            let raw = s(&a["previewPNG"]);
+            if raw.len() > 400000 {
+                return Err("图片过大".into());
+            }
+            analyse(&B64.decode(raw).map_err(|_| "预览图无效")?, 256)
+        }
         "visual:similar" => similar(ctx, a, b, c["exactOnly"] == true),
         _ => Err("图片分析操作无效。".into()),
     }
@@ -635,6 +647,7 @@ mod tests {
         assert_eq!(v["primaryColor"], "#0077ff");
         assert_eq!(v["visualHash"], "0000000000000000");
         assert_eq!(v["flat"], true);
+        assert_eq!(v["regions"].as_array().unwrap().len(), 16);
         assert!(analyse(&bytes, 64).is_err());
     }
     #[test]

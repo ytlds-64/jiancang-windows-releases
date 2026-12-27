@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.71.0', title: '图库与预览', items: [
+      '精简图库与属性栏，优化预览翻页。',
+      '改善图片搜索与交互连续性。',
+    ] },
     { version: '0.70.1', title: '浏览器图片自动命名', items: [
       '右键、拖拽和批量采集可读取图片说明与网页标题，批量图片保留序号。',
       '请同步更新浏览器扩展到 1.4.9。已有素材名称不变。',

@@ -30,7 +30,7 @@
     const tiles = new Map();
     const lanes = [];
     const rows = [];
-    const labelHeight = preferences.captions ? captionHeight : 0;
+    const labelHeight = preferences.captions ? (preferences.compact ? 24 : captionHeight) : 0;
     let height = 0;
 
     function ratioOf(asset) {
@@ -136,7 +136,7 @@
     // identity checks prevent stale labels, ordering and source revisions.
     let currentGeometry, previousGeometry, currentKey;
     function resolveLayout() {
-      const key = [width, options.layout, options.tileSize, options.gap, options.captions].join('/');
+      const key = [width, options.layout, options.tileSize, options.gap, options.captions, options.compact].join('/');
       currentKey = key;
       const cached = previousGeometry;
       previousGeometry = currentGeometry;
@@ -383,6 +383,7 @@
       layout = resolveLayout();
       scroller.dataset.layout = options.layout;
       if (listHeader) listHeader.hidden = !layout.isList;
+      gallery.classList.toggle('compact-captions', !!options.compact);
       gallery.classList.toggle('hide-captions', !options.captions);
       gallery.style.height = `${layout.height}px`;
       for (const anchor of anchors) {
@@ -527,9 +528,9 @@
       render(nextAssets, nextOptions = {}) {
         const { animate = false, preserveViewport = false, stackCovers, ...rest } = nextOptions;
         const sameItems = assets === nextAssets;
-        const sameLayout = !dirtyLayout && currentKey === [width, rest.layout ?? options.layout, rest.tileSize ?? options.tileSize, rest.gap ?? options.gap, rest.captions ?? options.captions].join("/") && width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&
+        const sameLayout = !dirtyLayout && currentKey === [width, rest.layout ?? options.layout, rest.tileSize ?? options.tileSize, rest.gap ?? options.gap, rest.captions ?? options.captions, rest.compact ?? options.compact].join("/") && width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&
           (rest.layout ?? options.layout) === options.layout && (rest.tileSize ?? options.tileSize) === options.tileSize &&
-          (rest.gap ?? options.gap) === options.gap && (rest.captions ?? options.captions) === options.captions && assets.length === nextAssets.length &&
+          (rest.gap ?? options.gap) === options.gap && (rest.compact ?? options.compact) === options.compact && (rest.captions ?? options.captions) === options.captions && assets.length === nextAssets.length &&
           nextAssets.every((asset, index) => {
             const previous = assets[index];
             return previous.id === asset.id && previous.width === asset.width && previous.height === asset.height &&

@@ -245,9 +245,9 @@ function createA2Workspace() {
     form.querySelector('.inspector-collection-label').prepend(glyph('folder'));
     note.after(palette);
     const histogram = body.querySelector('.tone-histogram');
-    if (histogram) metrics.after(histogram);
+    if (histogram) palette.after(histogram);
     const study = body.querySelector('.studio-open');
-    if (study) name.after(study);
+    if (study) header.querySelector('.preview-head-actions')?.prepend(study);
     if (form.dataset.readonly === 'false') {
       const pencil = makeButton('', 'edit', 'icon-button a2-edit-note', () => {
         const input = note.querySelector('textarea');
@@ -271,6 +271,7 @@ function createA2Workspace() {
         rating.remove();
       }
       palette.after(line);
+      if (histogram) line.after(histogram);
     }
     const info = body.querySelector('.info');
     if (info) info.querySelector('h3').textContent = '更多信息';

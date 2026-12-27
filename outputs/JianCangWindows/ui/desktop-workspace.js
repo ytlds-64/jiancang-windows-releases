@@ -248,6 +248,13 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
         player.addEventListener('playing', () => { player.hidden = false; }, {once:true});
         player.hidden = true;
       }
+      if (animation) {
+        player.hidden=true;
+        player.addEventListener('load',async()=>{
+          try { await player.decode(); if(media===player)player.hidden=false; }
+          catch { if(media===player)stopHover(); }
+        },{once:true});
+      }
       card.querySelector('.asset-picture').append(player);
       player.src = assetURL(animation ? 'original' : live ? 'live-motion' : 'video',asset,{playback:true});
       if (!animation) void player.play().catch(() => { if (media === player) stopHover(); });

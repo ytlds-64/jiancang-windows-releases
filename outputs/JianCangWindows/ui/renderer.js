@@ -360,6 +360,7 @@ async function applyCuration(rows) {
   return { count: result.count, batchId: result.journalID || result.undoRevision };
 }
 
+let similarityOrigin=null;
 const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visualScopeAssets, getTagManager: () => tags,
   getAllAssets: () => browseCatalog?.assets || [], refFor: visualReference, notify: showToast,
   searchQuery: () => searchInput.value.trim(),
@@ -381,9 +382,16 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
     }
     return result;
   },
-  onChange({ refresh = false } = {}) {
+  onChange({ refresh = false, startSimilarity = false, endSimilarity = false } = {}) {
+    if(startSimilarity && similarityOrigin==null) similarityOrigin=scrollingGallery.scrollTop;
+    const restoreTop=endSimilarity ? similarityOrigin : null;
+    if(!visual.comparison)similarityOrigin=null;
+    if(startSimilarity && viewer)closeViewer({restore:false});
     selectionKey = '';
-    if (!refresh) resetGallery();
+    if (!refresh) {
+      resetGallery();
+      if(restoreTop!=null) scrollingGallery.scrollTop=restoreTop;
+    }
     else if (visual.active || searchInput.value.trim()) renderGallery({ animate: false, preserveViewport: true });
     else renderInspector();
   },
@@ -550,6 +558,7 @@ function loadPreferences() {
     layout: ['rows', 'list', 'grid'].includes(saved.layout) ? saved.layout : 'masonry',
     tileSize: clamp(Number(saved.tileSize) || 162, 108, 310),
     captions: saved.captions === true,
+    compact: saved.compact === true,
     filmstrip: saved.filmstrip !== false,
     railHidden: saved.railHidden === true,
     inspector: saved.inspector !== false,
@@ -575,7 +584,7 @@ function collectionLayoutKey() {
 }
 
 function galleryLayout() {
-  return collectionLayouts.read(collectionLayoutKey(), preferences);
+  return {...collectionLayouts.read(collectionLayoutKey(), preferences),compact:preferences.compact && !searchInput.value.trim()};
 }
 
 function syncGalleryLayout(layout = galleryLayout()) {
@@ -585,6 +594,7 @@ function syncGalleryLayout(layout = galleryLayout()) {
   byId('tile-gap').value = layout.gap;
   byId('gap-value').value = layout.gap;
   byId('spacing-row').hidden = layout.layout === 'list';
+  byId('card-density').value=!layout.captions?'none':preferences.compact?'compact':'detail';
   byId('toggle-captions').setAttribute('aria-pressed', String(layout.captions));
   byId('gallery-use-default').hidden = !collectionLayouts.has(key);
   layoutSelect.title = key ? '当前集合的显示设置' : '默认图库显示设置';
@@ -3107,6 +3117,13 @@ function updateCard(button, asset) {
     }
   }
   const picture = button.querySelector('.asset-picture');
+  const score=visual.comparison?.scores?.get(asset.id);
+  let match=picture?.querySelector('.visual-percent');
+  if(score && picture){
+    if(!match){match=node('span','visual-percent');picture.append(match);}
+    match.textContent=Math.round(score*100)+'%';
+    match.title='本机视觉匹配评分';
+  }else match?.remove();
   const count = photoStacks.badges.get(asset.id);
   let stack = picture?.querySelector('.post-stack-count');
   if (picture && count && !stack) {
@@ -3125,13 +3142,23 @@ function updateCard(button, asset) {
     stack.title = count > 0 ? '展开这组' : '收起这组';
     stack.setAttribute('aria-label', stack.title + '，' + Math.abs(count) + ' 份素材');
   }
-  const badge = picture?.querySelector('.asset-favorite');
-  if (!favoriteValue(asset)) { badge?.remove(); return; }
-  if (!picture || badge) return;
-  const favorite = node('span', 'asset-favorite');
-  favorite.setAttribute('aria-label', '已收藏');
-  favorite.append(glyph('star'));
-  picture.append(favorite);
+  if(!picture)return;
+  const active=favoriteValue(asset),editable=writableAsset(asset)&&!asset.trashed;
+  let favorite=picture.querySelector('.asset-favorite');
+  if(!active&&!editable){favorite?.remove();return;}
+  if(!favorite) {
+    favorite=node('span','asset-favorite');
+    favorite.append(glyph('heart'));
+    for(const type of ['pointerdown','dblclick','click'])favorite.addEventListener(type,event=>{
+      event.stopPropagation();
+      const item=assetById.get(asset.id);
+      if(type==='click' && item && !batchMode)void toggleFavoriteAsset(item);
+    });
+    picture.append(favorite);
+  }
+  favorite.classList.toggle('unmarked',!active);
+  favorite.title=active?'取消收藏':'收藏';
+  favorite.setAttribute('aria-label',favorite.title);
 }
 
 function makeCard(asset, isList) {
@@ -4076,7 +4103,14 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
   image.dataset.previewPhotoId = asset.id;
   const isViewer = element === viewerMedia;
   const changingPage = isViewer && viewer?.pageDirection;
-  const seed = displayed?.dataset.previewPhotoId === asset.id ? displayed : photoSeed(asset, isViewer) || displayed;
+  const warmed = changingPage && (warmPhotos.get(originalURL) || warmPhotos.get(thumbnailURL));
+  const ready = warmed?.complete && warmed.naturalWidth && warmed.dataset.decoded;
+  if(ready) {
+    warmPhotos.delete(warmed.src===originalURL?originalURL:thumbnailURL);
+    warmed.dataset.previewPhotoId=asset.id;
+    warmed.alt=asset.name;warmed.draggable=false;
+  }
+  const seed = ready ? warmed : displayed?.dataset.previewPhotoId === asset.id ? displayed : photoSeed(asset, isViewer) || displayed;
   const loadingPrevious = seed && seed.dataset.previewPhotoId !== asset.id;
   const underlay = isViewer ? 'viewer-photo-underlay' : 'inspector-photo-underlay';
   const loading = loadingPrevious ? node('div', 'inspector-photo-loading', '正在读取图片…') : null;
@@ -4093,6 +4127,7 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
     element.append(loading);
   }
   if (seed) onMediaChange?.(seed);
+  if(ready && warmed.src===originalURL)return;
   loadImageSources(image, [originalURL, thumbnailURL], {
     decoded: true,
     loaded: () => {
@@ -4103,7 +4138,7 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
       }
       ticket.loadingPrevious = false;
       loading?.remove();
-      if (seed && !reduceMotion.matches) {
+      if (seed && !changingPage && !reduceMotion.matches) {
         seed.classList.add(underlay);
         image.style.opacity = '0';
         element.prepend(image);
@@ -4306,6 +4341,7 @@ function cancelViewerMotion() {
 
 function cancelViewerPageMotion() {
   if (!viewer) return;
+  viewer.queuedPage=null;
   viewer.pageDirection = 0;
   viewer.pageMotion?.cancel();
   viewer.pageMotion = null;
@@ -4324,15 +4360,16 @@ function prepareViewerPageMotion(delta) {
   if (!bounds.width || !bounds.height) return;
   const layer = node('div','viewer-old-page');
   layer.setAttribute('aria-hidden','true');
-  const copy = source.tagName==='IMG' ? new Image() : node('canvas');
-  if(copy.tagName==='IMG') copy.src = source.currentSrc || source.src;
-  else {
+  // Keep the already decoded bitmap, including canvas preview seeds.
+  const copy = source.tagName==='VIDEO' ? node('canvas') : source;
+  if(copy!==source) {
     copy.width = Math.min(2560, source.videoWidth||source.width||0);
     copy.height = Math.min(2560, source.videoHeight||source.height||0);
     if(!copy.width||!copy.height)return;
     try{copy.getContext('2d').drawImage(source,0,0,copy.width,copy.height);}catch{return;}
   }
-  Object.assign(copy.style,{position:'absolute',objectFit:'contain',left:(bounds.left-box.left)+'px',top:(bounds.top-box.top)+'px',width:bounds.width+'px',height:bounds.height+'px'});
+  copy.classList.remove('viewer-image','viewer-photo-underlay');
+  Object.assign(copy.style,{transform:'none',opacity:'1',position:'absolute',objectFit:'contain',left:(bounds.left-box.left)+'px',top:(bounds.top-box.top)+'px',width:bounds.width+'px',height:bounds.height+'px'});
   layer.append(copy);
   viewerViewport.insertBefore(layer,viewerMedia.nextSibling);
   viewer.oldPage=layer;
@@ -4345,13 +4382,20 @@ function animateViewerPage() {
   const out=current.oldPage,offset=current.pageDirection*(viewerViewport.clientWidth+16);
   current.pageDirection=0;
   clearTimeout(current.pageDeadline);
-  const timing={duration:310,easing:'cubic-bezier(.22,.74,.2,1)',fill:'both'};
+  const now=performance.now();
+  const timing={duration:now-(current.lastSlide||-1000)<430?215:350,easing:'cubic-bezier(.32,.02,.24,1)',fill:'both'};
+  current.lastSlide=now;
   const move=(el,x,y)=>el.animate([{transform:'translate3d('+x+'px,0,0)'},{transform:'translate3d('+y+'px,0,0)'}],timing);
   const enter=move(viewerMedia,offset,0);
   const leave=out&&move(out,0,-offset);
-  const pair={cancel(){enter.cancel();leave?.cancel();out?.remove();}};
+  const pair={accelerate(){enter.playbackRate=1.75;if(leave)leave.playbackRate=1.75;},cancel(){enter.cancel();leave?.cancel();out?.remove();}};
   current.pageMotion=pair;
-  const done=()=>{if(current.pageMotion===pair){current.pageMotion=null;current.oldPage=null;pair.cancel();}};
+  const done=()=>{if(current.pageMotion===pair){current.pageMotion=null;current.oldPage=null;pair.cancel();
+    const queued=current.queuedPage;current.queuedPage=null;
+    if(queued && viewer===current && !current.closing) {
+      const target=assetById.get(queued);
+      if(target && previewIndices.has(queued) && queued!==current.assetId) showViewerAsset(target,previewIndices.get(queued)-previewIndices.get(current.assetId));
+    }}};
   void enter.finished.then(done,done);
 }
 
@@ -4458,11 +4502,12 @@ function warmViewer(index) {
       const image = new Image();
       image.decoding = 'async';
       image.fetchPriority = 'low';
+      if(window.jiancangTauriPlatform)image.crossOrigin='anonymous';
       image.src = url;
       warmPhotos.set(url, image);
-      image.decode().catch(() => { if (warmPhotos.get(url) === image) warmPhotos.delete(url); });
+      image.decode().then(()=>{image.dataset.decoded="1"}).catch(() => { if (warmPhotos.get(url) === image) warmPhotos.delete(url); });
     }
-  }, 140);
+  }, 35);
 }
 function closeViewer({ restore = true } = {}) {
   clearTimeout(warmTimer);
@@ -4581,8 +4626,13 @@ function updateViewer() {
 
 function moveViewer(delta) {
   if (!viewer || viewer.closing) return;
-  const index = previewIndices.get(viewer.assetId);
+  const index = previewIndices.get(viewer.queuedPage || viewer.assetId);
   const asset = previewableAssets[index + delta];
+  if(viewer.pageMotion && asset) {
+    viewer.queuedPage=asset.id;
+    viewer.pageMotion.accelerate();
+    return;
+  }
   if (asset) showViewerAsset(asset, delta);
 }
 
@@ -4758,9 +4808,24 @@ function toggleViewerFocus() {
 }
 
 new ResizeObserver(updateViewerGeometry).observe(viewerViewport);
+let swipeX=0, swipeAt=0, swipeSent=false;
+let chromeIdle;
+function wakeControls(){
+  viewerViewport.classList.remove('idle');
+  clearTimeout(chromeIdle);
+  chromeIdle=setTimeout(()=>viewerViewport.classList.add('idle'),2000);
+}
+viewerViewport.addEventListener('pointermove',wakeControls,{passive:true});
 viewerViewport.addEventListener('wheel', event => {
   if (!viewer?.geometry || viewer.closing || event.target.closest('button, video, audio')) return;
   event.preventDefault();
+  if(!event.ctrlKey && viewer.mode==='fit' && Math.abs(event.deltaX)>Math.abs(event.deltaY)) {
+    const now=performance.now();
+    if(now-swipeAt>155){swipeX=0;swipeSent=false;}
+    swipeAt=now;swipeX+=event.deltaX;
+    if(!swipeSent && Math.abs(swipeX)>48){moveViewer(Math.sign(swipeX));swipeSent=true;}
+    return;
+  }
   const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 90 : 1);
   setViewerScale(viewer.scale * Math.exp(-delta * 0.0025), event);
 }, { passive: false });
@@ -4822,6 +4887,7 @@ async function setAssetRating(asset, value, { field, onSaved } = {}) {
 
 function inspectorRating(asset) {
   const field = node('dd', 'inspector-rating');
+  field.dataset.value=String(asset.rating||0);
   field.setAttribute('role', 'group');
   field.setAttribute('aria-label', '评分');
   const setRating = value => setAssetRating(asset, value, { field });
@@ -5003,7 +5069,6 @@ async function saveInspectorDraft(editor) {
     if (editor.queued) reconcileInspectorWrites();
     updateInspectorDraft(editor);
     if (mountedInspectorEditor?.editor === editor && !editor.composing.size) {
-      selectionKey = '';
       renderInspector();
     }
     scheduleInspectorSave(editor);
@@ -5273,7 +5338,7 @@ function openStudio(initial){
   });
   dialog.append(head,filters,refs,status,strip,results,options);
   dialog.onclose=()=>{run++;signalOwner.abort();dialog.remove();};document.body.append(dialog);dialog.showModal();
-  picks=initial.filter(a=>pool.includes(a)).slice(0,60).map(a=>({a,t:0}));
+  picks=initial.map(a=>assetById.get(a.id)).filter(a=>pool.includes(a)).slice(0,60).map(a=>({a,t:0}));
   for(const r of picks.slice(0,4))addRef(r);
   hits=pool.slice(0,48).map(a=>({a,t:0}));render();
   status.textContent='拖动参考图框选 · 每次分析当前范围 200 项 · 视频按时长取三帧';
@@ -5343,7 +5408,10 @@ function inspectorHistogram(asset) {
       loading = false;
     }
   };
-  panel.open = true;
+  let expanded=true;
+  try { expanded=localStorage.getItem('jc.histogram')!=='closed'; }catch{}
+  panel.open=expanded;
+  panel.addEventListener('toggle',()=>{if(panel.isConnected)try{localStorage.setItem('jc.histogram',panel.open?'open':'closed')}catch{}});
   return panel;
 }
 
@@ -5824,6 +5892,21 @@ function inspectorEditor(asset, collections, gate, previousCollections) {
   addField('来源网址', 'sourceURL', link, { placeholder: gate ? '未设置网址' : 'https://',
     limit: asset.sourceKind === 'eagle' ? 4096 : 16384, parse: value => value.trim() });
 
+  const linkTools=node('div','source-tools');
+  const copy=makeButton('复制',null,'',async()=>{
+    try {await navigator.clipboard.writeText(link.value.trim());showToast('网址已复制');}
+    catch {link.focus();link.select();showToast('已选中网址，可按 Ctrl+C 复制');}
+  });
+  const visit=makeButton('打开',null,'',()=>void perform('openLink',assetById.get(asset.id)||asset,'已打开来源'));
+  function sourceTools(){
+    const url=link.value.trim();
+    linkTools.hidden=!url;
+    visit.disabled=!validInspectorURL(url)||url!==(assetById.get(asset.id)||asset).sourceURL;
+  }
+  linkTools.append(copy,visit); link.parentElement.append(linkTools);
+  link.addEventListener('input',sourceTools);
+  link.refreshTools=sourceTools;
+  sourceTools();
   const details = node('details', 'inspector-collections');
   const summary = node('summary');
   summary.dataset.quickAction = 'collections';
@@ -5888,7 +5971,6 @@ function inspectorEditor(asset, collections, gate, previousCollections) {
     scheduleInspectorSave(editor, true);
     setTimeout(() => {
       if (mountedInspectorEditor?.form !== form || form.contains(document.activeElement) || editor.composing.size) return;
-      selectionKey = '';
       renderInspector();
     }, 0);
   });
@@ -6364,6 +6446,7 @@ function fitInspectorPreview(stage, media) {
   else stage.style.setProperty('--preview-ratio', ratio);
 }
 
+let inspectorStructure;
 function renderInspector() {
   const asset = assetById.get(viewer?.assetId ?? selectedId);
   updateInspectorVisibility();
@@ -6410,12 +6493,36 @@ function renderInspector() {
   const matchedPdfPage = pdfTextIndex.match(asset)?.page;
   const key = JSON.stringify([metadata, memberships, collections, stageKey, matchedPdfPage, scopeId === null, gate?.text, gate?.label]);
   if (key === selectionKey) {
+    mountedInspectorEditor?.form.elements.namedItem("sourceURL")?.refreshTools?.();
     updateInspectorVideoMetadata();
     return;
   }
   const editing = mountedInspectorEditor?.form;
   if (mountedInspectorEditor?.editor.asset.id === asset.id &&
       editing.dataset.readonly === String(Boolean(gate)) && editing.contains(document.activeElement)) return;
+  // A successful autosave must not unmount the editor or repaint the media.
+  const structure=JSON.stringify([stageKey,asset.tags,memberships,collections,matchedPdfPage,scopeId===null,gate?.text,gate?.label,asset.trashed,asset.sourceKind,asset.duration,asset.frameRate,visual.record(asset)?.primaryColor,visual.record(asset)?.text]);
+  if(!gate && structure===inspectorStructure && editing?.isConnected &&
+     mountedInspectorEditor.editor.asset.id===asset.id && preview.dataset.inspectedAsset===asset.id) {
+    const editor=mountedInspectorEditor.editor;
+    const base=inspectorValues(asset);
+    editor.asset=asset;
+    for(const field of ['name','note','sourceURL']) {
+      const input=editing.elements.namedItem(field);
+      if(!input || editor.composing.has(field) || field in editor.fields || field in (editor.submitted || {}) || field in (editor.queued || {})) continue;
+      editor.base[field]=base[field];
+      if(input.value!==base[field] && document.activeElement!==input)input.value=base[field];
+    }
+    editing.elements.namedItem('sourceURL')?.refreshTools?.();
+    const fav=editing.querySelector('#inspector-quick-favorite');
+    if(fav)updateFavoriteButton(fav,asset);
+    const rating=editing.querySelector('.inspector-rating');
+    if(rating && Number(rating.dataset.value)!==Number(asset.rating||0))rating.replaceWith(inspectorRating(asset));
+    selectionKey=key;
+    updateInspectorVideoMetadata();
+    return;
+  }
+  inspectorStructure=structure;
   const previousStage = preview.querySelector('.preview-stage');
   const previousMedia = mediaLoads.get(previousStage);
   const sameStageKey = previousStage?.dataset.previewKey === stageKey;
@@ -6442,7 +6549,7 @@ function renderInspector() {
   close.setAttribute('aria-label', '收起详情栏');
   const headerActions = node('div', 'preview-head-actions');
   if (canQuickEdit && asset.sourceKind !== 'eagle') {
-    const favorite = makeButton('', 'star', 'icon-button quick-favorite', () => toggleFavoriteAsset(asset));
+    const favorite = makeButton('', 'star', 'icon-button quick-favorite', () => toggleFavoriteAsset(assetById.get(asset.id) || asset));
     favorite.id = 'inspector-quick-favorite';
     favorite.dataset.quickAction = 'favorite';
     favorite.setAttribute('aria-label', '收藏');
@@ -7364,6 +7471,11 @@ listHeader.addEventListener('click', event => {
   sortSelect.value = field;
   renderGallery({ animate: false });
 });
+byId('card-density').onchange=e=>{
+  preferences.compact=e.target.value==='compact';
+  applyGalleryLayout({captions:e.target.value!=='none'});
+  savePreferences();
+};
 const captionsButton = byId('toggle-captions');
 syncGalleryLayout();
 captionsButton.addEventListener('click', () => applyGalleryLayout({ captions: !galleryLayout().captions }));
