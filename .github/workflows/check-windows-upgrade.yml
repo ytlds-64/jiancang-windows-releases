@@ -1,0 +1,148 @@
+name: WebView2 gallery regression
+on:
+  push:
+    branches: ['qa/windows-upgrade-*']
+permissions:
+  contents: read
+jobs:
+  gallery:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - name: Download the signed-off candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.71.0 -R ytlds-64/jiancang-windows-releases -p 'JianCang-Windows-0.71.0-x64-Setup.exe' -O setup.exe
+          if ($LASTEXITCODE -or (Get-FileHash setup.exe).Hash -ne '8bd59ceb0b5e7a876d608d9930939d8a5944d0f9489bd3b2388353e4700bc611') { throw 'Wrong installer' }
+      - name: Exercise the installed gallery with synthetic PNGs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $target="$env:LOCALAPPDATA\Programs\JianCang-WebView2"
+          if(Test-Path $target){throw 'Need clean machine'}
+          $p=Start-Process .\setup.exe -ArgumentList '/S' -PassThru
+          if (!$p.WaitForExit(120000) -or $p.ExitCode -ne 0) { throw 'Setup failed' }
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9228 --remote-debugging-address=127.0.0.1 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows'
+          $process=Start-Process "$target\jiancang-tauri.exe" -PassThru
+          @'
+          import {writeFile,mkdir} from 'node:fs/promises';
+          import {setTimeout as wait} from 'node:timers/promises';
+          const deadline=Date.now()+90000;
+          let tab;
+          while(!tab && Date.now()<deadline){
+            try{const tabs=await (await fetch('http://127.0.0.1:9228/json/list')).json();
+              tab=tabs.find(t=>t.type==='page' && t.url.includes('tauri.localhost'))}catch{}
+            if(!tab)await wait(500);
+          }
+          if(!tab)throw Error('WebView2 target not ready');
+          const socket=new WebSocket(tab.webSocketDebuggerUrl);
+          await new Promise((ok,no)=>{socket.onopen=ok;socket.onerror=no});
+          const requests=new Map();let serial=0;
+          socket.onmessage=e=>{
+           const v=JSON.parse(e.data);const r=requests.get(v.id);if(!r)return;
+           requests.delete(v.id);if(v.error)r.no(Error(v.error.message));else r.ok(v.result);
+          };
+          const call=(method,params={})=>new Promise((ok,no)=>{const id=++serial;requests.set(id,{ok,no});socket.send(JSON.stringify({id,method,params}))});
+          async function run(fn,...args){
+           const out=await call('Runtime.evaluate',{expression:'('+fn.toString()+')(...'+JSON.stringify(args)+')',awaitPromise:true,returnByValue:true});
+           if(out.exceptionDetails)throw Error(out.exceptionDetails.exception?.description || out.exceptionDetails.text);
+           return out.result.value;
+          }
+          await mkdir('proof',{recursive:true});
+          async function screen(name){
+           const {data}=await call('Page.captureScreenshot',{format:'png',fromSurface:true});
+           await writeFile('proof/'+name+'.png',Buffer.from(data,'base64'));
+          }
+          try{
+           await wait(2200);
+           console.log('Engine',await run(()=>navigator.userAgent));
+           console.log('Import',await run(async()=>{
+             const status=await window.jiancang.getState(),id=status.activeLibraryId||status.libraries[0]?.id;
+             if(!id)throw Error('Missing clean runner library');
+             const files=[];
+             for(let i=0;i<12;i++){
+               const c=document.createElement('canvas');c.width=720;c.height=i%2?840:480;
+               const g=c.getContext('2d');g.fillStyle='hsl('+i*29+' 65% 40%)';g.fillRect(0,0,c.width,c.height);
+               g.fillStyle='#fff';g.font='128px sans-serif';g.fillText('QA '+i,60,300);
+               files.push(new File([await new Promise(r=>c.toBlob(r))],'QA-'+i+'.png',{type:'image/png'}));
+             }
+             window.qaFiles=files;
+             const receipt=await window.jiancang.dropWebImages(id,null,files,{});
+             return [receipt.ok,receipt.queued,receipt.message];
+           }));
+           await wait(4500);
+           console.log('Library',await run(async()=>{
+             const state=await window.jiancang.getState();setState(state);
+             return [visibleAssets.length,document.querySelectorAll('dialog[open]').length];
+           }));
+           await wait(800);
+           await screen('grid');
+           const points=await run(()=>[...document.querySelectorAll('#gallery-scroll .asset-card')].map(el=>{let b=el.getBoundingClientRect();return [b.x+b.width/2,b.y+40]}).filter(p=>p[1]<innerHeight-30));
+           if(points.length<2)throw Error('Need visible thumbnails');
+           await run(()=>{window.qaImages=[...document.querySelectorAll('.asset-card .asset-picture img')];window.qaStable=true;});
+           for(let i=0;i<500;i++){
+             const [x,y]=points[i%points.length];await call('Input.dispatchMouseEvent',{type:'mouseMoved',x,y});
+             if(i%25===24 && !await run(()=>qaImages.length>0 && qaImages.every(i=>i.isConnected && i.complete && i.naturalWidth>0 && getComputedStyle(i.parentElement).transform==='none')))throw Error('Hover thumbnail changed');
+           }
+           console.log('PASS hover x500');
+           await run(()=>{const a=visibleAssets[0];openViewer(a,continuous.focus(a.id));});
+           await wait(1100);
+           await screen('preview');
+           console.log('Motion preference',await run(()=>reduceMotion.matches));
+           await call('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+           await wait(300);
+           await run(()=>document.querySelector('#viewer-next').click());
+           await wait(118);
+           await screen('slide');
+           await wait(520);
+           const paging=await run(async()=>{
+             let frames=0,paired=0,blank=0;const times=[];
+             const frame=()=>new Promise(r=>requestAnimationFrame(r));
+             for(let i=0;i<100;i++){
+               let prev=viewer.assetId,started=performance.now(),dual=false;
+               moveViewer(i%2?1:-1);
+               do{
+                 const t=await frame();frames++;
+                 const layers=[viewerMedia,viewer.oldPage].filter(Boolean);
+                 if(layers.length===2 && viewer.pageMotion)dual=true;
+                 if(!layers.some(el=>[...el.querySelectorAll('canvas,img')].some(pic=>!pic.hidden && (pic.naturalWidth || pic.width && pic.tagName==='CANVAS'))))blank++;
+                 if(t-started>2600)throw Error('paging timeout');
+               }while(viewer.pageMotion || viewer.pageDirection);
+               if(prev===viewer.assetId)throw Error('page did not change');
+               if(dual)paired++;
+               times.push(Math.round(performance.now()-started));
+             }
+             return {frames,paired,blank,median:times.sort((a,b)=>a-b)[50]};
+           });
+           console.log('Paging',paging);
+           if(paging.paired<100||paging.blank)throw Error('Page continuity failed');
+           await run(()=>closeViewer({restore:false}));await wait(450);
+           const drops=await run(async()=>{
+             const t=[];
+             for(let i=0;i<30;i++){
+               const f=qaFiles[i%12],dt=new DataTransfer();dt.items.add(f);let start=performance.now();
+               document.querySelector('#search-input').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));
+               while(visual.comparison?.name!==f.name || !visual.comparison.ranks.size){
+                 if(document.querySelector('.visual-lookup[open]'))throw Error('Blocking search');
+                 if(performance.now()-start>18000)throw Error('Search timeout '+i);
+                 await new Promise(r=>requestAnimationFrame(r));
+               }
+               t.push(Math.round(performance.now()-start));
+             }
+             return t;
+           });
+           console.log('PASS drops x30',JSON.stringify(drops));
+           await wait(500);await screen('search');
+           console.log('PASS native WebView2');
+          } catch(e) {await screen('failure').catch(()=>{});throw e}finally{socket.close()}
+          '@ | Set-Content webview.mjs -Encoding utf8
+          node webview.mjs
+          if ($LASTEXITCODE) {throw 'WebView2 failed'}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gallery
+          path: proof/*.png
+          retention-days: 3
