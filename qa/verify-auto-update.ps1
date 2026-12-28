@@ -2,12 +2,12 @@
 # The only setup command below installs the previous version. The app performs the update.
 $ErrorActionPreference = 'Stop'
 $repo = 'ytlds-64/jiancang-windows-releases'
-$oldVersion = '0.90.0'
-$newVersion = '0.95.0'
-$oldSetupHash = 'd731b3f014712b8ff32ca16c1cda565e00d54e16ec7d42990b6576b84138ee4d'
-$oldAppHash = 'ff6697932f3981db266c6816d0caac6f007378719e3a0deea993136d0fc959f7'
-$newSetupHash = '2ba1b072b130154bfef10d700684e1eb3d85852571a3062e08369b4ecfc47398'
-$newAppHash = 'd41ec98606253f05f157a3019d35aeb46a972d7042e88d358fdc9a9e2c79256c'
+$oldVersion = '0.95.0'
+$newVersion = '0.95.1'
+$oldSetupHash = '2ba1b072b130154bfef10d700684e1eb3d85852571a3062e08369b4ecfc47398'
+$oldAppHash = 'd41ec98606253f05f157a3019d35aeb46a972d7042e88d358fdc9a9e2c79256c'
+$newSetupHash = 'e1d434411caf2417f60a561a5895612e7d7da7356639304c92d46dfd477e5fd5'
+$newAppHash = 'd07da8cae34601fb0ca59ba68016425c1895a9991a8b37b8b7e7983642e276dd'
 if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitOperatingSystem) { throw 'Requires a clean Windows x64 desktop' }
 $target = "$env:LOCALAPPDATA\Programs\JianCang-WebView2"
 $exe = "$target\jiancang-tauri.exe"
@@ -31,6 +31,17 @@ try {
   $feed = Get-Content "$tmp\online.json" -Raw -Encoding UTF8 | ConvertFrom-Json
   if ($feed.version -cne $newVersion -or $feed.file -cne $newName -or $feed.sha256 -notmatch '^[a-f0-9]{64}$' -or !$feed.signature) { throw 'Wrong or incomplete public update manifest' }
   if ($newSetupHash -and $feed.sha256 -ne $newSetupHash) { throw 'Published digest differs from verified setup' }
+  # Exercise the fallback anonymously from the same Windows desktop before updating.
+  $api = "https://api.github.com/repos/$repo/releases"
+  $headers = @{ 'User-Agent' = 'JianCang-Upgrade-QA' }
+  $rolling = Invoke-RestMethod -Uri "$api/tags/tauri-windows-x64" -Headers $headers -TimeoutSec 30 -MaximumRetryCount 2
+  $latest = Invoke-RestMethod -Uri "$api/latest" -Headers $headers -TimeoutSec 30 -MaximumRetryCount 2
+  if (!$rolling.id -or $rolling.id -ne $latest.id -or $rolling.prerelease -or $rolling.draft) { throw 'Unexpected public update route' }
+  $assets = @($rolling.assets | Where-Object { $_.name -ceq 'jiancang-windows-webview2-x64-update.json' -and $_.state -eq 'uploaded' })
+  if ($assets.Count -ne 1 -or !$assets[0].id) { throw 'Expected one public manifest' }
+  & curl.exe --fail --show-error --silent --location --retry 3 --max-time 60 --proto '=https' -H 'Accept: application/octet-stream' "$api/assets/$($assets[0].id)" --output "$tmp\fallback.json"
+  if ($LASTEXITCODE -or (Get-FileHash "$tmp\fallback.json").Hash -ne (Get-FileHash "$tmp\online.json").Hash) { throw 'Fallback differs from live update feed' }
+  Write-Host "PASS anonymous API fallback $($rolling.target_commitish) release $($rolling.id) matches signed feed"
   Get-ReleaseFile "v$oldVersion" $oldName "$tmp\baseline.exe"
   if ((Get-FileHash "$tmp\baseline.exe" -Algorithm SHA256).Hash -ne $oldSetupHash) { throw 'Incorrect previous installer' }
   Write-Host "Verified $oldVersion baseline and $newVersion update feed SHA256 $($feed.sha256)"
