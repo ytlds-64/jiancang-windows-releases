@@ -5804,24 +5804,81 @@ function inspectorHistogram(asset) {
       for (let i = 0; i < pixels.length; i += 4) {
         const a = pixels[i + 3] / 255;
         if (!a) continue;
-        const y = pixels[i] * .2126 + pixels[i+1] * .7152 + pixels[i+2] * .0722;
+        // Quantize once so the two tail percentages agree with the outer 16 luma bins.
+        const y = Math.floor((pixels[i]*2126 + pixels[i+1]*7152 + pixels[i+2]*722 + 5000) / 10000);
         for (let c = 0; c < 3; c++) bins[c][pixels[i+c] >> 2] += a;
         bins[3][y >> 2] += a;
         weight += a;
         sum += a * y;
-        if (y <= 5) dark += a;
-        if (y >= 250) light += a;
+        if (y <= 63) dark += a;
+        if (y >= 192) light += a;
       }
       if (!weight) { status.textContent = '图片完全透明'; return; }
+      const keys = ['red','green','blue','luma'];
+      const labels = ['红色','绿色','蓝色','亮度'];
+      const colors = ['#fa7767','#50ba85','#6685ed','#929299'];
+      const controls = node('div', 'tone-channels');
+      controls.setAttribute('role', 'group');
+      controls.setAttribute('aria-label', '独显通道，再点恢复 RGB');
       const mode = node('select');
       mode.setAttribute('aria-label', '直方图通道');
-      mode.append(new Option('RGB', 'rgb'), new Option('亮度', 'luma'));
+      mode.append(new Option('RGB', 'rgb'), ...keys.map((key, i) => new Option(labels[i], key)));
+      function selectChannel(key) {
+        mode.value = mode.value === key ? 'rgb' : key;
+        mode.onchange();
+      }
+      const dots = keys.slice(0,3).map((key, i) => {
+        const dot = node('button', 'tone-dot');
+        dot.type = 'button';
+        dot.dataset.channel = key;
+        dot.style.setProperty('--tone', colors[i]);
+        dot.setAttribute('aria-label', '独显' + labels[i] + '通道');
+        dot.onclick = () => selectChannel(key);
+        return dot;
+      });
+      controls.append(...dots, mode);
       canvas.width = 768;
       canvas.height = 144;
       canvas.setAttribute('role', 'img');
+      // Hit the actual filled paths in canvas coordinates, including at non-integer DPI.
+      const paths = new Map();
+      function channelAt(event) {
+        if (mode.value !== 'rgb') return 'rgb';
+        const rect = canvas.getBoundingClientRect();
+        const x = (event.clientX - rect.left) * canvas.width / rect.width;
+        const y = (event.clientY - rect.top) * canvas.height / rect.height;
+        let best = null, top = -1;
+        for (const [key, path] of paths) {
+          if (!ctx.isPointInPath(path, x, y)) continue;
+          // At an overlap choose the closest upper edge above the pointer.
+          let low = 0, high = y;
+          while (high - low > .125) {
+            const mid = (low + high) / 2;
+            if (ctx.isPointInPath(path, x, mid)) high = mid;
+            else low = mid;
+          }
+          if (high > top) { best = key; top = high; }
+        }
+        return best;
+      }
+      canvas.onclick = event => {
+        const key = channelAt(event);
+        if (key) selectChannel(key);
+      };
+      canvas.onpointermove = event => {
+        const key = channelAt(event);
+        canvas.style.cursor = key ? 'pointer' : 'default';
+        canvas.title = !key ? '' : key === 'rgb' ? '恢复 RGB' : '独显' + labels[keys.indexOf(key)] + '通道';
+      };
       mode.onchange = () => {
+        paths.clear();
+        dots.forEach((dot, i) => {
+          const active = keys[i] === mode.value;
+          dot.setAttribute('aria-pressed', String(active));
+          dot.title = active ? '恢复 RGB' : dot.getAttribute('aria-label');
+        });
         const rgb = mode.value === 'rgb';
-        const channels = rgb ? [0,1,2] : [3];
+        const channels = rgb ? [0,1,2] : [keys.indexOf(mode.value)];
         const peak = Math.max(...channels.map(c => Math.max(...bins[c])));
         const { width, height } = canvas;
         const step = width / bins[0].length;
@@ -5839,32 +5896,39 @@ function inspectorHistogram(asset) {
             const left = y - ys[i-1], right = ys[i+1] - y;
             return left * right > 0 ? 2 * left * right / (left + right) : 0;
           });
-          ctx.fillStyle = ['#fa7767','#50ba85','#6685ed','#929299'][c];
-          ctx.beginPath();
-          ctx.moveTo(0, height);
-          ctx.lineTo(0, ys[0]);
-          ctx.lineTo(step / 2, ys[0]);
+          ctx.fillStyle = colors[c];
+          const path = new Path2D();
+          path.moveTo(0, height);
+          path.lineTo(0, ys[0]);
+          path.lineTo(step / 2, ys[0]);
           for (let i = 1; i < ys.length; i++) {
             const x = (i + .5) * step;
-            ctx.bezierCurveTo(x - step * 2/3, ys[i-1] + slopes[i-1]/3,
+            path.bezierCurveTo(x - step * 2/3, ys[i-1] + slopes[i-1]/3,
               x - step/3, ys[i] - slopes[i]/3, x, ys[i]);
           }
-          ctx.lineTo(width, ys[ys.length-1]);
-          ctx.lineTo(width, height);
-          ctx.closePath();
-          ctx.fill();
+          path.lineTo(width, ys[ys.length-1]);
+          path.lineTo(width, height);
+          path.closePath();
+          ctx.fill(path);
+          if (rgb) paths.set(keys[c], path);
         }
         ctx.restore();
         canvas.setAttribute('aria-label', mode.selectedOptions[0].text + '分布');
+        canvas.title = rgb ? '点击色块独显通道' : '恢复 RGB';
+        canvas.style.cursor = rgb ? 'default' : 'pointer';
       };
       mode.onchange();
-      status.before(mode, canvas);
+      status.before(controls, canvas);
+      const percentage = value => {
+        const percent = 100 * value / weight;
+        return percent > 0 && percent < .1 ? '<0.1%' : percent.toFixed(1) + '%';
+      };
       status.replaceChildren(
         node('span', '', '平均亮度 ' + Math.round(sum/weight)),
-        node('span', '', '暗部 ' + (100*dark/weight).toFixed(1) + '%'),
-        node('span', '', '高光 ' + (100*light/weight).toFixed(1) + '%')
+        node('span', '', '暗部 ' + percentage(dark)),
+        node('span', '', '高光 ' + percentage(light))
       );
-      status.title = '按缩略图估算 · 暗部 ≤ 5，高光 ≥ 250';
+      status.title = '按全图缩略图估算 · 暗部 0–63，高光 192–255';
       panel.append(node('small', '', status.title));
     } catch {
       status.textContent = '无法读取图片，收起后可重试';

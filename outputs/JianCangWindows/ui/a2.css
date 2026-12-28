@@ -330,8 +330,21 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
   border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg);
 }
 .tone-histogram[open] summary::before { transform:rotate(45deg); }
+.tone-histogram .tone-channels {
+  position:absolute; top:5px; right:0; height:28px; display:flex; align-items:center;
+}
+.tone-histogram .tone-dot {
+  display:grid; place-items:center; width:24px; min-width:0; height:26px; padding:0;
+  background:none; border:0; border-radius:5px; cursor:pointer;
+}
+.tone-histogram .tone-dot::before {
+  content:''; width:10px; height:10px; border-radius:50%; background:var(--tone);
+}
+.tone-histogram .tone-dot:hover { background:var(--hover); }
+.tone-histogram .tone-dot[aria-pressed=true]::before { outline:1.5px solid var(--tone); outline-offset:2px; }
+.tone-histogram .tone-dot:focus-visible { outline:2px solid var(--ink); }
 .tone-histogram select {
-  position:absolute; top:5px; right:0; margin:0; height:28px;
+  margin:0 0 0 4px; height:28px;
   font:inherit; border:0; border-radius:5px; color:inherit; background:transparent;
 }
 .tone-histogram select:hover { background:var(--hover); color:var(--ink); }
