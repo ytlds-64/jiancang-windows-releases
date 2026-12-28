@@ -1,5 +1,7 @@
 'use strict';
 
+const runningVersion = document.getElementById('running-version');
+if (runningVersion) runningVersion.textContent = '运行版本 ' + chrome.runtime.getManifest().version;
 const connect = document.getElementById('connect');
 const forget = document.getElementById('forget');
 const checkConnection = document.getElementById('check-connection');

@@ -770,6 +770,42 @@ impl Sample {
         result
     }
 
+    // Exposure-normalized 4×4 layout, including mirrored framing.
+    // Same acceptance criteria as ui/smart-curation.js.
+    fn layout_evidence(&self, other: &Self, mirror: bool) -> f64 {
+        let flip = if mirror { 3 } else { 0 };
+        let (mut x, mut y, mut xx, mut yy, mut xy) = (0., 0., 0., 0., 0.);
+        for i in 0..16 {
+            let l = f64::from(self.regions[i]);
+            let r = f64::from(other.regions[i ^ flip]);
+            x += l;
+            y += r;
+            xx += l * l;
+            yy += r * r;
+            xy += l * r;
+        }
+        let vx = 16. * xx - x * x;
+        let vy = 16. * yy - y * y;
+        if vx < 36864. || vy < 36864. {
+            return 0.;
+        }
+        let correlation = (16. * xy - x * y) / (vx * vy).sqrt();
+        if correlation < 0.8 {
+            return correlation;
+        }
+        let offset = (x - y) / 16.;
+        if offset.abs() > 40. {
+            return 0.;
+        }
+        let aligned = (0_usize..16)
+            .filter(|&i| {
+                (f64::from(self.regions[i]) - f64::from(other.regions[i ^ flip]) - offset).abs()
+                    <= 17.
+            })
+            .count();
+        if aligned >= 11 { correlation } else { 0. }
+    }
+
     fn score(&self, other: &Self, series: bool) -> f64 {
         let d = (self.hash ^ other.hash).count_ones();
         let layout = 1.
@@ -783,16 +819,30 @@ impl Sample {
         let palette = (self.covered(other) + other.covered(self)) * 0.5;
         let value = (0.64 * palette + 0.20 * layout + 0.16 * (1. - f64::from(d) / 64.)).min(0.99);
         if d <= 6 && layout >= 0.88 && palette > 0.33 {
-            value.max(0.86)
-        } else if value >= (if series { 0.77 } else { 0.69 })
-            || (palette >= 0.54 && layout >= 0.84 && d <= 34
-                && value >= (if series { 0.59 } else { 0.62 })
-                && self.regions.iter().zip(other.regions).filter(|(a, b)| a.abs_diff(*b) <= 15).take(8).count() == 8
-                && [self,other].iter().all(|sample|sample.palette.iter().filter(|(_,w)|*w>=0.08).take(3).count()==3)) {
-            value
-        } else {
-            0.
+            return value.max(0.86);
         }
+        if value >= 0.77 {
+            return value;
+        }
+        if palette < 0.40 || value < 0.48 {
+            return 0.;
+        }
+        let structure = self.layout_evidence(other, false);
+        let reversed = d <= 38 && palette >= 0.48 && self.layout_evidence(other, true) >= 0.86;
+        if !series && value >= 0.69 {
+            return if d >= 24 && structure < -0.15 && !reversed { 0. } else { value };
+        }
+        if palette >= 0.54 && layout >= 0.84 && d <= 34
+            && value >= (if series { 0.59 } else { 0.62 })
+            && self.regions.iter().zip(other.regions).filter(|(a, b)| a.abs_diff(*b) <= 15).take(8).count() == 8
+            && [self, other].iter().all(|sample| sample.palette.iter().filter(|(_, w)| *w >= 0.08).take(3).count() == 3)
+        {
+            return value;
+        }
+        if (!series || palette >= 0.54) && ((d <= 26 && structure >= 0.8) || reversed) {
+            return value.min(0.68);
+        }
+        0.
     }
 }
 
@@ -931,6 +981,28 @@ fn ranking_allows_changed_pose_but_rejects_unrelated_colours() {
     let rescued=result[0][0].as_f64().unwrap();
     assert!(rescued>0.62&&rescued<0.69);
     assert_eq!(result[1][0],0.);
+}
+
+#[test]
+fn exposure_and_mirror_require_nonflat_consistent_structure() {
+    let grid = [35, 67, 124, 169, 44, 86, 114, 160, 67, 105, 122, 158, 59, 96, 153, 200];
+    let reference = json!([["0000000000000000", grid, [[20,100,180,0.52],[218,60,30,0.48]]]]);
+    let changed = json!([[20,100,180,0.52],[80,210,60,0.48]]);
+    let mirrored: Vec<_> = (0..16).map(|i| grid[i ^ 3] + 30).collect();
+    let shifted = grid.map(|x| x + 30);
+    let rows = json!([
+        ["0000000000ffffff", shifted, changed],
+        ["0000000fffffffff", mirrored, changed],
+        ["0000000000ffffff", vec![117;16], changed],
+        ["0000000000ffffff", grid.map(|x| x+50), changed]
+    ]);
+    let result = rank_samples(&reference, &rows, false).unwrap();
+    assert!(result[0][0].as_f64().unwrap() > 0.);
+    assert!(result[1][0].as_f64().unwrap() > 0.);
+    assert_eq!(result[2][0], 0.);
+    assert_eq!(result[3][0], 0.);
+    let series = rank_samples(&reference, &rows, true).unwrap();
+    assert_eq!(series[0][0], 0.);
 }
 
 pub(super) fn handle(ctx: &Context, name: &str, args: &[V]) -> Res {

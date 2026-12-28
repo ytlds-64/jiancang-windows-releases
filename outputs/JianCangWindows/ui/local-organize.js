@@ -977,10 +977,60 @@
     sync();
   }
 
+  // Only recover names from the selection. Feed URLs identify no particular post.
+  function captureTitleRepairs(assets) {
+    const proposals = new Map();
+    const peers = new Map();
+    const candidates = [];
+    const dyCode = /^[a-z0-9_-]{18,100}~tplv-dy-aweme-images[\w~-]*$/i;
+    const hash = /^(?:[a-f0-9]{32}|[a-f0-9]{40}|[a-f0-9]{64})$/i;
+    const xhsCode = /^1040g[a-z0-9]{18,72}(?:![a-z0-9_-]{1,48})?$/i;
+    function title(raw) {
+      if (typeof raw !== 'string' || raw.length > 250 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]|https?:|www\.|~tplv-|^\s*@/i.test(raw)) return;
+      const clean = raw.split('#')[0].replace(/\s+/g, ' ').trim().replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/, '');
+      if (!/\p{L}/u.test(clean) || clean.length < 2 || /^[a-z0-9_-]{25,}$/i.test(clean) || hash.test(clean) || xhsCode.test(clean) ||
+          /^(?:图片|网页图片|网页采集|未命名|无标题|抖音|小红书|图文|关注|首页|推荐|image|img|photo|screenshot|抖音-记录美好生活|小红书-你的生活指南)(?:[-_ ]?\d+)*$/i.test(clean)) return;
+      return Array.from(clean).slice(0, 96).join('');
+    }
+    assets.forEach((asset, i) => {
+      if (asset.kind !== 'image' || !['local', 'jiancang'].includes(asset.sourceKind)) return;
+      const name = asset.name || '';
+      const post = window.jianCangPostKey?.(asset.sourceURL);
+      const direct = /^(?:dy|xhs)\//.test(post || '');
+      const position = asset.postPosition;
+      if (position && position.key !== post) return;
+      if (!direct && !(dyCode.test(name) && /^https?:\/\/(?:www\.)?douyin\.com\/follow\/?(?:[?#]|$)/i.test(asset.sourceURL))) return;
+      const group = direct && asset.sourceLibraryId ? JSON.stringify([asset.sourceLibraryId, post]) : null;
+      const n = position?.index;
+      const serial = Number.isSafeInteger(n) && n > 0 && n <= 999 ? '-' + String(n).padStart(2, '0') : '';
+      const isDy = !direct || post.startsWith('dy/');
+      const coded = (isDy ? dyCode : xhsCode).test(name) || hash.test(name);
+      if (coded) {
+        // A note on a feed needs additional caption evidence such as a topic.
+        const caption = direct || /#[^\s#]/.test(asset.note || '') ? title(asset.note) : undefined;
+        candidates.push({ i, group, serial, caption });
+      } else if (group && serial && name.endsWith(serial)) {
+        const caption = title(name.slice(0, -serial.length));
+        if (caption) {
+          if (!peers.has(group)) peers.set(group, new Set());
+          peers.get(group).add(caption);
+        }
+      }
+    });
+    for (const { i, group, serial, caption } of candidates) {
+      const names = peers.get(group);
+      if (names && (names.size !== 1 || (caption && !names.has(caption)))) continue;
+      const base = caption || names?.values().next().value;
+      if (base) proposals.set(i, base + serial);
+    }
+    return proposals;
+  }
+
   const renamePresetsKey = 'jiancang-rename-presets-v1';
 
   function validRenameRule(rule) {
     switch (rule?.mode) {
+      case 'captureTitle':
       case 'describe': return true;
       case 'affixes': return typeof rule.prefix === 'string' && typeof rule.suffix === 'string' &&
         Boolean(rule.prefix || rule.suffix);
@@ -1139,7 +1189,9 @@
         return () => name;
       };
     } else {
-      const mode = select([['affixes', '加前缀或后缀'], ['sequence', '按顺序编号'], ['replace', '查找并替换'], ['describe', '按画面描述命名']]);
+      const repairs = captureTitleRepairs(assets);
+      const mode = select([['affixes', '加前缀或后缀'], ['sequence', '按顺序编号'], ['replace', '查找并替换'], ['describe', '按画面描述命名'],
+        ['captureTitle', '按原帖标题修复 · ' + repairs.size + ' 项']]);
       rules.append(field('命名方式', mode));
       const prefix = input('text');
       const suffix = input('text');
@@ -1157,7 +1209,8 @@
       const replace = element('div', 'organize-pair');
       replace.append(field('查找文字', search), field('替换为', replacement, '留空可移除匹配的文字。'));
       const describe = element('p', 'organize-hint', '根据本机主色、标签或备注拟名。缺少线索的素材保留原名，确认后才会修改。');
-      const groups = { affixes, sequence, replace, describe };
+      const captureTitle = element('p', 'organize-hint', '仅修复抖音、小红书的编码名称。使用本机备注或所选同帖图片的标题，请核对预览。');
+      const groups = { affixes, sequence, replace, describe, captureTitle };
       const sync = () => {
         for (const [key, group] of Object.entries(groups)) {
           group.hidden = key !== mode.value;
@@ -1169,10 +1222,10 @@
       };
       mode.addEventListener('change', sync);
       sync();
-      rules.append(affixes, sequence, replace, describe);
-      const fields = { describe: {}, affixes: { prefix, suffix }, sequence: { base, start }, replace: { search, replacement } };
+      rules.append(affixes, sequence, replace, describe, captureTitle);
+      const fields = { captureTitle: {}, describe: {}, affixes: { prefix, suffix }, sequence: { base, start }, replace: { search, replacement } };
       readRule = () => {
-        if (mode.value === 'describe') return { mode: 'describe' };
+        if (mode.value === 'describe' || mode.value === 'captureTitle') return { mode: mode.value };
         if (mode.value === 'sequence') return { mode: mode.value, base: base.value.trim(), start: start.valueAsNumber };
         if (mode.value === 'replace') return { mode: mode.value, search: search.value, replacement: replacement.value };
         return { mode: mode.value, prefix: prefix.value, suffix: suffix.value };
@@ -1183,6 +1236,7 @@
         mode.dispatchEvent(new Event('change', { bubbles: true }));
       }));
       nameForRule = rule => {
+        if (rule.mode === 'captureTitle') return (entry, index) => repairs.get(index) || entry.oldName;
         if (rule.mode === 'describe') {
           const suggestions = new Map();
           return (entry, index) => {
@@ -1243,6 +1297,7 @@
     let task;
     let running = Promise.resolve();
     let ruleLocked = false;
+    let repairing = false;
     function renderPage(resetScroll = true) {
       const start = page * pageSize;
       const end = Math.min(start + pageSize, displayed.length);
@@ -1299,6 +1354,10 @@
         const entries = pending.draft ? proposedEntries(pending.draft) : undefined;
         const plan = entries && !entries.length ? null : await planFor(entries, current);
         if (!current()) return null;
+        if (repairing && plan) {
+          const oldNames = new Map(original.map(item => [key(item), item.oldName]));
+          if (plan.rows.some(row => oldNames.get(key(row)) !== row.oldName)) throw new Error('名称已变化，请重新选择素材。');
+        }
         const count = changedCount(plan);
         render(plan?.rows ?? [], count ? `将改名 ${count} 项。` : '素材名称没有变化。', { editing: !ruleLocked });
         return count ? plan : null;
@@ -1326,6 +1385,7 @@
         render([], '素材名称没有变化。');
         return null;
       }
+      if (!ruleLocked) repairing = rule?.mode === 'captureTitle';
       const pending = task = { signature, draft: rule && nameForRule(rule) };
       if (ruleLocked) hint.textContent = '正在核对剩余素材的名称…';
       else render([], '正在核对最终名称…', { draft: pending.draft });

@@ -95,7 +95,36 @@ window.createJianCangBrowserCapture = function createBrowserCapture({ bridge, ge
     }
   }
 
+  function showVersions(extension) {
+    const strip = item('versions');
+    if (!strip) return;
+    strip.hidden = !extension?.bundled;
+    if (strip.hidden) return;
+    const { bundled, local, legacy, client, issue } = extension;
+    const note = item('version-note');
+    const reported = client?.version;
+    const pairs = [['随软件提供', bundled], ['扩展目录', local || '未创建']];
+    if (legacy) pairs.push(['旧目录', legacy]);
+    pairs.push(['最近连接', reported || (client ? '未上报版本' : '等待连接')]);
+    strip.replaceChildren(...pairs.map(([label, value]) => {
+      const chip = document.createElement('span');
+      chip.append(label + ' ');
+      const num = document.createElement('strong');
+      num.textContent = value;
+      chip.append(num);
+      if (label === '最近连接' && client?.time) chip.title = dateTime.format(client.time);
+      return chip;
+    }));
+    const different = !!client && (!reported || (reported !== local && reported !== legacy));
+    note.textContent = issue || (different
+      ? '请核对浏览器扩展「详细信息」中的加载路径。重新加载后，在插件设置中点「检测连接」。'
+      : (!client ? '在插件设置中点「检测连接」可核对运行版本。' : ''));
+    note.hidden = !note.textContent;
+    note.classList.toggle('version-reminder', different || !!issue);
+  }
+
   function status() {
+    showVersions(config?.extension);
     item('status').textContent = config?.enabled
       ? '已启用 · 已连接 ' + config.paired + ' 个浏览器'
       : config?.awaitingDefault ? '默认开启，等待可写素材库' : '采集未启用';
@@ -320,7 +349,14 @@ window.createJianCangBrowserCapture = function createBrowserCapture({ bridge, ge
       notify('已保存浏览器采集设置。');
     }
   });
-  item('folder').addEventListener('click', () => void run(() => bridge.revealBrowserExtension()));
+  item('folder').addEventListener('click', () => void run(async () => {
+    const result = await bridge.revealBrowserExtension();
+    if (result?.ok !== false && dialog.open) {
+      const latest = await bridge.browserCaptureStatus();
+      if (latest?.ok) config = latest;
+    }
+    return result;
+  }));
   async function disconnect(disable) {
     const result = await run(() => bridge.disconnectBrowserCapture(disable));
     if (!result) return;

@@ -178,8 +178,8 @@
   function centeredFade(element, phase) {
     if (!element) return null;
     const entering = phase !== 'close';
-    const shallow = { opacity: 0 };
-    const full = { opacity: 1 };
+    const shallow = { opacity: 0, scale: entering ? '.986' : '.994' };
+    const full = { opacity: 1, scale:'1' };
     return finishAnimations([element.animate(entering ? [shallow, full] : [full, shallow],
       { duration: 145, easing })], null);
   }
@@ -208,12 +208,79 @@
     bitmap.style.transform = startTransform;
     layer.append(bitmap);
     document.body.append(layer);
-    const timing = { duration, easing, fill: 'both' };
+    const closing = phase === 'close';
+    const timing = { duration: closing ? Math.round(duration*.87) : duration,
+      easing: closing ? 'cubic-bezier(.26,.64,.24,1)' : easing, fill: 'both' };
     return finishAnimations([
       layer.animate([{ clipPath: startClip }, { clipPath: endClip }], timing),
       bitmap.animate([{ transform: startTransform }, { transform: endTransform }], timing),
     ], layer, reveal);
   }
 
-  window.previewTransitions = { capture, destinationFor, imageSize, copyImage, run, cancel };
+  // Reuse a decoded still. Freeze video in a proportional, bounded canvas so
+  // a landscape UHD frame keeps its aspect ratio during the page turn.
+  function pageLayer(source, viewport, media) {
+    const bounds = source.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) return null;
+    const copy = source.tagName === 'VIDEO' ? copyImage(source, 2560) : source;
+    if (!copy) return null;
+    const box = viewport.getBoundingClientRect();
+    const layer = document.createElement('div');
+    layer.className = 'viewer-old-page';
+    layer.setAttribute('aria-hidden','true');
+    copy.classList.remove('viewer-image','viewer-photo-underlay');
+    Object.assign(copy.style,{
+      transform:'none', opacity:'1', position:'absolute', objectFit:'contain',
+      left:(bounds.left-box.left)+'px', top:(bounds.top-box.top)+'px',
+      width:bounds.width+'px', height:bounds.height+'px',
+    });
+    layer.append(copy);
+    viewport.insertBefore(layer,media.nextSibling);
+    return layer;
+  }
+
+  let turning;
+  function turnPage(media, previous, travel, quick) {
+    turning?.cancel();
+    const timing = {
+      duration:previous ? (quick ? 150 : 248) : 155,
+      easing:quick ? 'cubic-bezier(.22,.6,.27,1)' : 'cubic-bezier(.21,.72,.23,1)',
+      fill:'both',
+    };
+    const frame = (offset,scale,opacity) => ({
+      transform:'translate3d('+offset+'px,0,0) scale('+scale+')',opacity,
+    });
+    // The first decoded frame may arrive after the old layer timed out.
+    // In that case avoid sliding an empty viewport across the screen.
+    const enter = media.animate([
+      previous ? frame(travel,quick ? 1 : .985,.93) : frame(Math.sign(travel)*12,1,.7),
+      frame(0,1,1),
+    ],timing);
+    const leave = previous?.animate([frame(0,1,1),frame(-travel,quick ? 1 : .975,.82)],timing);
+    const pair = {
+      finished:enter.finished,
+      accelerate() {
+        enter.updatePlaybackRate(1.75);
+        leave?.updatePlaybackRate(1.75);
+      },
+      finish() { enter.finish(); leave?.finish(); },
+      cancel() {
+        if (turning === pair) turning = null;
+        enter.cancel();
+        leave?.cancel();
+        previous?.remove();
+      },
+    };
+    turning = pair;
+    return pair;
+  }
+
+  // Finish immediately on display changes. Preserve queued navigation via the
+  // same completion handler used for uninterrupted turns.
+  function settle() { cancel(); turning?.finish(); }
+  reduced.addEventListener('change',settle);
+  window.addEventListener('resize',settle);
+  document.addEventListener('visibilitychange',()=>{ if (document.hidden) settle(); });
+
+  window.previewTransitions = { capture, destinationFor, imageSize, copyImage, run, cancel, pageLayer, turnPage };
 })();

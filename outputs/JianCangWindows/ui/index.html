@@ -502,12 +502,13 @@
         </details>
         <section class="browser-capture-setup" aria-labelledby="browser-capture-setup-title">
           <h3 id="browser-capture-setup-title">连接 Edge 或 Chrome</h3>
-          <p>在浏览器扩展管理页开启开发人员模式，选择「加载解压缩的扩展」，再选择下方打开的文件夹。拖图采集默认开启。</p>
+          <p>首次使用时，在浏览器扩展管理页开启开发人员模式，加载下方文件夹中的扩展。</p>
           <div class="browser-capture-actions">
-            <button id="browser-capture-folder" type="button" class="outline-button">打开扩展文件夹</button>
+            <button id="browser-capture-folder" type="button" class="outline-button">更新并打开扩展文件夹</button>
           </div>
-          <p>从此文件夹加载的扩展会随见藏更新，采集空闲时自动重新加载。</p>
-          <p>首次采集或点击浏览器工具栏的见藏图标时，在见藏里允许连接。拖动网页图片即可选择保存位置，也可在网页中右键快速保存。</p>
+          <div id="browser-capture-versions" class="capture-version-strip" hidden></div>
+          <p id="browser-capture-version-note" role="status"></p>
+          <p>首次连接请在见藏中允许。更新后在浏览器扩展页点「重新加载」，再刷新采集网页。</p>
           <div class="browser-capture-actions browser-capture-connection">
             <span id="browser-capture-status" role="status"></span>
             <button id="browser-capture-revoke" type="button" class="outline-button" hidden>解除全部浏览器连接</button>
@@ -587,6 +588,7 @@
           </div>
           <p id="sync-health-summary" role="status"></p>
           <p id="sync-health-note"></p>
+          <div id="sync-health-shortcuts" role="group" aria-label="查看待处理项"></div>
         </section>
         <dl id="sync-write-details" class="sync-write-details"></dl>
         <details id="sync-write-devices" class="sync-write-diagnostics" hidden>

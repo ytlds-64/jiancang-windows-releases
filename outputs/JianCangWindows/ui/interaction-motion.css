@@ -129,3 +129,23 @@
   :is(.preview-panel,dialog) summary::marker { transition:color 140ms; }
   :is(.preview-panel,dialog) details[open]>summary::marker { color:var(--accent); }
 }
+/* Keep the selection border, handles and menu hit areas stationary. */
+@media (prefers-reduced-motion:no-preference) {
+  .asset-card .asset-name { transition:color 140ms; }
+  .asset-card .asset-picture .asset-favorite {
+    transition:opacity 120ms,translate 175ms var(--jc-reach),background-color .14s;
+  }
+  .asset-card:not(:hover,:focus-within) .asset-picture .asset-favorite.unmarked { translate:0 -3px; }
+  .asset-card .asset-picture .post-stack-count {transition:background-color 130ms, color 130ms;}
+  .asset-card .asset-picture .post-stack-count svg {transition:rotate 170ms var(--jc-reach);}
+  .a2-organize > summary svg { transition:transform var(--jc-answer) var(--jc-reach); }
+  .inspector-body .preview-stage { transition:opacity .14s,scale .18s var(--jc-reach),translate .17s var(--jc-reach); }
+  .inspector-body .preview-stage[draggable=true]:not(.asset-drag-source):active { scale:.988; }
+  .sidebar .collection-toggle { transition:background-color 130ms,color 130ms; }
+  .viewer-viewport > .icon-button svg { transition:translate 175ms var(--jc-reach),scale 140ms; }
+  #viewer-previous:hover svg { translate:-2px 0; }
+  #viewer-next:hover svg { translate:2px 0; }
+  .viewer-viewport > .icon-button:active svg { scale:.91; }
+  /* The host covers the entire window. Animate each menu at its own anchor. */
+  .tauri-menu-layer[popover]:popover-open { transition:none; translate:none; }
+}

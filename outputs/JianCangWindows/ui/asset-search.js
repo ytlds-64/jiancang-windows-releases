@@ -312,8 +312,8 @@
     update();
 
     return {
-      setAssets(assets, changes) {
-        native?.setAssets(assets,changes);
+      setAssets(assets, changes, projection) {
+        native?.setAssets(assets,changes,projection);
         if (assets && input.value) prefetch();
       },
       excerpt,

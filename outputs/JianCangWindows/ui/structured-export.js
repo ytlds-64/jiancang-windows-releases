@@ -3,6 +3,34 @@
 (() => {
   const counts = new Intl.NumberFormat('zh-CN');
 
+  // Keep a resumed checkpoint bound to its original job. The native layer
+  // compares the full directory fingerprint before opening any output files.
+  function validateRecovery(id, pending) {
+    if (!id || id !== pending?.id || !Array.isArray(pending.refs) || !pending.refs.length)
+      throw Error('交付记录已变化，请重新打开后台任务。');
+    const target = pending.target;
+    if (target != null && (typeof target.leaf !== 'string' || !target.leaf.startsWith('见藏导出') ||
+        /[\\/:\x00-\x1f\x7f]/.test(target.leaf) || !/^[a-f0-9]{64}$/i.test(target.digest)))
+      throw Error('原交付位置记录异常，已停止恢复。请先核对原目录，避免重复导出。');
+  }
+
+  function recoveryAdvice(failed) {
+    let changed = 0, space = 0;
+    for (const file of failed) {
+      if (file.message?.includes('变化，未覆盖')) changed++;
+      if (file.message?.includes('目标空间不足')) space++;
+    }
+    return [
+      changed && counts.format(changed) + ' 份文件有变更，已跳过。请先备份并核对两版，确认原件和交付文件后再继续。',
+      space && '目标空间不足，请先释放空间，再从后台任务继续。',
+    ].filter(Boolean).join('');
+  }
+
+  if (typeof window === 'undefined') {
+    if (typeof module !== 'undefined') module.exports = { validateRecovery, recoveryAdvice };
+    return;
+  }
+
   function element(tag, className, label) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -417,6 +445,8 @@
       if (value.manifest) rows.push(element('p', 'structured-export-secondary', `已写入 ${value.manifest}`));
       if (value.manifestError) rows.push(element('p', 'local-intake-error', `素材清单未写入。${value.manifestError}`));
       if (failed.length) {
+        const advice = recoveryAdvice(failed);
+        if (advice) rows.push(element('p', 'local-intake-error', advice));
         const details = element('details', 'structured-export-failures');
         details.open = true;
         details.append(element('summary', '', `${counts.format(failed.length)} 份素材未导出`));
@@ -508,6 +538,7 @@
                 const pending=await bridge.resumeExport(job.id);
                 if(!pending?.refs?.length)throw Error(pending?.message||'请刷新导出队列');
                 if(!tasks.open || current!==generation)return;
+                validateRecovery(job.id, pending);
                 tasks.close();
                 openReferences(pending.refs,!!pending.refs[0]?.board,pending);
               }catch(e){text.textContent=e.message;}
@@ -582,7 +613,9 @@
       rechecking = false;
       previousDirectory = '';
       retryContext.hidden = !pending;
-      if(pending)retryContext.textContent='继续 '+counts.format(items.length)+' 份原件，请确认保存位置。';
+      if (pending) retryContext.textContent = bound
+        ? `请选回原交付目录「${pending.target.leaf}」或其上一级。核验 ${counts.format(items.length)} 份原件，仅补写缺件，遇到版本变化会跳过。`
+        : '继续 '+counts.format(items.length)+' 份原件，请确认保存位置。';
       complete.replaceChildren();
       showError();
       renderControls();

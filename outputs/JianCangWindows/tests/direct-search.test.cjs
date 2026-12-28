@@ -43,3 +43,20 @@ test('pose changes admit a borderline palette only with independent layout evide
   assert.equal(visualSimilarity(a,b,40,'similar'),0);
   assert.equal(visualSimilarity(a,{...b,regions:Array(16).fill(100)},32,'similar'),0);
 });
+
+test('centered exposure and mirrored layouts recover a shifted palette, without flat or opposing distractors',()=>{
+  const regions=[35,67,124,169,44,86,114,160,67,105,122,158,59,96,153,200];
+  const a={regions,colors:[[20,100,180],[218,60,30]],paletteWeights:[.52,.48]};
+  const b={...a,regions:regions.map(x=>x+30),colors:[[20,100,180],[80,210,60]]};
+  const mirror={...b,regions:b.regions.map((_,i)=>b.regions[i^3])};
+  assert(visualSimilarity(a,b,24,'similar')>0);
+  assert(visualSimilarity(a,mirror,36,'similar')>0);
+  assert.equal(visualSimilarity(a,b,24,'strict'),0);
+  assert.equal(visualSimilarity(a,b,24,'series'),0);
+  assert.equal(visualSimilarity(a,{...b,regions:Array(16).fill(117)},24,'similar'),0);
+  assert.equal(visualSimilarity(a,{...b,regions:b.regions.map(x=>x+20)},24,'similar'),0);
+  const vertical=regions.map((_,i)=>i<8 ? 62 : 154);
+  const up={...a,regions:vertical, paletteWeights:[.81,.19]};
+  const down={...b,regions:vertical.slice().reverse(),paletteWeights:[.81,.19]};
+  assert.equal(visualSimilarity(up,down,32,'similar'),0);
+});

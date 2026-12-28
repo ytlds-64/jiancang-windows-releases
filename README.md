@@ -1,11 +1,18 @@
-# 见藏 Windows 0.95.1 源码
+# 见藏 Windows 0.95.2 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.10、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.11、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.2 · 拖放、检索与跨端审片
+
+- 在浏览器采集中查看随软件提供、扩展目录和最近连接的版本。新版启动时核对已存在的见藏扩展目录，保留更高版本。更新后请在浏览器中点「重新加载」，刷新原网页，再在扩展设置里点「检测连接」。旧扩展未上报版本时，核对浏览器详细信息中的加载路径。
+- 多选历史素材后在批量重命名中选「按原帖标题修复」。仅使用有来源依据的本地信息。预览确认后再修改显示名，不改原件。
+- 调整图库、菜单、重拖与动效，优化单条素材编辑和旧图像索引的相似匹配，保留 iPad 审片框选范围。同步健康检查可按异常类型定位，恢复导出会提示上次目录和冲突。
+- 手动交换审片记录时请保留原始文件。旧版已丢失的框选范围无法从中心点推算。
 
 ## 0.95.1 · 直方图与抖音采集
 

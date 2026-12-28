@@ -47,3 +47,16 @@ test('large report search keeps restricted results independent of the visible pa
     assert.equal(filter(report, 'all', '巡检9999').length, 1);
   }
 });
+
+test('each actionable total matches the drill-down, including preview overlap', () => {
+  const { shortcuts, advice } = require('../ui/sync-health.js');
+  const report = summarize({assets: [
+    item('private', 'cloud'), item('b', 'mismatch', { syncPreview:'placeholder' }),
+    item('c', 'missing'), item('d', 'mismatch'), item('e','reconnected'), item('f','verified'),
+    item('trash','mismatch',{trashed:true}),
+  ]});
+  assert.deepEqual(shortcuts(report).map(s => s.mode), ['mismatch', 'missing','cloud','preview']);
+  for (const entry of shortcuts(report)) assert.equal(entry.count, filter(report,entry.mode,'').length);
+  assert.match(advice('mismatch'), /不要.*覆盖/);
+  assert.doesNotMatch(JSON.stringify(shortcuts(report)), /private|trash/);
+});

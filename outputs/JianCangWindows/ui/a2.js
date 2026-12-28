@@ -34,10 +34,10 @@ function createA2Workspace() {
     const bounds = start?.width ? workspace.getBoundingClientRect() : null;
     const exposed = !bounds ? 0 : Math.min(1, Math.max(0, (right ?
       bounds.right - start.left : start.right - bounds.left) / start.width));
-    const duration = right ? 280 : 245;
+    const duration = right ? 265 : 240;
     const timing = side && !reduceMotion.matches ? {
       duration: Math.max(95, duration * (home ? exposed : 1 - exposed)),
-      easing: 'cubic-bezier(.24,.65,.24,1)'
+      easing: 'cubic-bezier(.22,.72,.24,1)'
     } : undefined;
     if (right) workspace.classList.add('inspector-moving');
     // Dragging a divider bypasses this path. A click commits its final geometry
@@ -88,6 +88,17 @@ function createA2Workspace() {
       transform: 'translate3d(' + x + 'px,0,0)'
     })), options);
     const flight = [slide(panel, from, to)];
+    // Derive content motion from the same exposed fraction as the rail.
+    // Interrupted flights resume at the displayed position, without replaying
+    // a fade from zero or changing scroll metrics, media or the hit targets.
+    const content = panel.querySelector(right ? '.inspector-body' : '.sidebar-scroll');
+    if (content) {
+      const reveal = progress => ({
+        translate:side * (1 - progress) * 8 + 'px 0',
+        opacity:.72 + progress * .28,
+      });
+      flight.push(content.animate([reveal(exposed), reveal(entering ? 1 : 0)], options));
+    }
     if (right) {
       // Leave room for cards moving in from the old right edge, without
       // changing the measured gallery width or resizing it on every frame.
@@ -100,7 +111,11 @@ function createA2Workspace() {
     const finish = () => { if (flights.get(panel) === flight) clearFlight(panel); };
     void flight[0].finished.then(finish, finish);
   }
-  function finishPanels() { for (const panel of flights.keys()) clearFlight(panel); }
+  function finishPanels() {
+    for (const panel of flights.keys()) clearFlight(panel);
+    mediaMotion?.cancel();
+    mediaMotion = null;
+  }
   reduceMotion.addEventListener('change', finishPanels);
   window.addEventListener('resize', finishPanels);
   const syncLeft = () => {

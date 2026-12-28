@@ -68,3 +68,22 @@ dialog.artwork-review[open] {
   .artwork-review .ar-row img {display:none}
   .artwork-review .ar-bar input.ar-flex {flex-basis:132px}
 }
+.artwork-review .ar-frame img { touch-action:pinch-zoom; user-select:none; }
+.artwork-review .ar-frame .ar-region {
+  position:absolute;
+  box-sizing:border-box;
+  border:1.5px solid #fff;
+  box-shadow:0 0 0 1px #0006,inset 0 0 0 1px #0004;
+  border-radius:3px;
+  pointer-events:none;
+}
+.artwork-review .ar-frame .ar-pin { z-index:1; }
+.artwork-review .ar-frame .ar-region:is(.ar-drawing,:has(+.ar-box-pin:is(:hover,:focus))) {
+  border-color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 15%,transparent);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .artwork-review .ar-region:not(.ar-drawing) { transition:background-color .13s,border-color .13s; }
+  .artwork-review .ar-pin { transition:background-color .14s,box-shadow .14s; }
+  .artwork-review .ar-pin:is(:hover,:focus) { box-shadow:0 0 0 2px #fff,0 0 0 6px #0003; }
+}

@@ -19,7 +19,7 @@ const target = (index, collectionId) => ({ targetId: libraries[index].targetId, 
 
 async function worker(storage, receiptFor, {
   pageURL = 'https://example.invalid/album', browserReadsImages = false,
-  executeScript = async () => [], fetchImage, hasPermission, targetOffline = false, session = {},
+  executeScript = async () => [], fetchImage, hasPermission, targetOffline = false, session = {}, runtimeVersion, inspectTargets,
 } = {}) {
   const script = await fs.readFile(extension, 'utf8');
   const event = { addListener() {} };
@@ -31,7 +31,7 @@ async function worker(storage, receiptFor, {
     remove: async key => { delete store[key]; },
   });
   const chrome = {
-    runtime: { id: sender.id, getURL: name => `chrome-extension://${sender.id}/${name}`,
+    runtime: { id: sender.id, getManifest: () => ({ version: runtimeVersion }), getURL: name => `chrome-extension://${sender.id}/${name}`,
       onInstalled: event, onStartup: event, onMessage: { addListener(fn) { listener = fn; } } },
     storage: { local: area(storage), session: area(session) },
     tabs: { onRemoved: event },
@@ -48,6 +48,7 @@ async function worker(storage, receiptFor, {
       const operation = new URL(url).pathname.split('/').at(-1);
       const payload = JSON.parse(input.body);
       if (operation === 'targets') {
+        inspectTargets?.(payload);
         if (targetOffline) throw new TypeError('offline');
         return response({ ok: true, confirmedCapture: true, browserReadsImages, libraries, target: target(0, null) });
       }
@@ -310,4 +311,13 @@ test('dragged Douyin feed images retain the active work title, note, position an
   assert.equal(item.pageURL, pageURL);
   assert.equal(item.postIndex, 2);
   assert.equal(item.batchIndex, undefined);
+});
+
+test('connection check reports the running extension version from the browser', async () => {
+  let version;
+  const send = await worker({captureToken: 'a'.repeat(43)}, () => assert.fail('unexpected request'), {
+    runtimeVersion: '1.4.11', inspectTargets: payload => { version = payload.extensionVersion; },
+  });
+  assert.equal((await send('capture-connection-check')).ok, true);
+  assert.equal(version, '1.4.11');
 });

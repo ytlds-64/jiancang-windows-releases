@@ -645,6 +645,14 @@
     return Object.assign(element('button', className, text), { type: 'button' });
   }
 
+  function savedNotice(result) {
+    const title = typeof result.title === 'string' ? result.title.trim() : '';
+    const prefix = result.existing ? '已在库中' : '已保存';
+    if (title) return prefix + ' · ' + (title.length > 38 ? title.slice(0, 37) + '…' : title) +
+      (result.destination ? ' → ' + result.destination : '');
+    return result.existing ? '已在库中' : result.destination ? '已保存到「' + result.destination + '」。' : result.message || '已保存到见藏。';
+  }
+
   function showCaptureNotice(message, retry) {
     if (!contextActive()) return;
     dismissNotice?.();
@@ -705,7 +713,7 @@
   async function saveDroppedImage(payload, retry = false) {
     try {
       const result = await send('image', { ...payload, retry });
-      showCaptureNotice(result.destination ? '已保存到「' + result.destination + '」。' : result.message || '已保存到见藏。');
+      showCaptureNotice(savedNotice(result));
     } catch (error) {
       showCaptureNotice(error.message, () => void saveDroppedImage(payload, true));
     }
@@ -1023,7 +1031,7 @@
       report('正在保存到见藏…');
       try {
         const result = await send('page', { ...saving, retry: retrying });
-        report(result.destination ? '已保存到「' + result.destination + '」。' : result.message || '已保存到见藏。');
+        report(savedNotice(result));
       } catch (error) {
         interrupted = saving;
         retrySave.hidden = false;

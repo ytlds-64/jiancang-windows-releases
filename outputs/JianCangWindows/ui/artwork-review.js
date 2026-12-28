@@ -50,10 +50,30 @@
           note.x = n.x;
           note.y = n.y;
         }
+        // Apple stores a center plus two normalized extents. Reject malformed
+        // boxes instead of silently destroying their geometry on the next edit.
+        if (n.boxWidth != null || n.boxHeight != null) {
+          const fits = (center, extent) => Number.isFinite(center) && Number.isFinite(extent) &&
+            extent > 0 && extent <= 1 && center >= extent/2 - 1e-9 && center <= 1 - extent/2 + 1e-9;
+          if (!fits(note.x,n.boxWidth) || !fits(note.y,n.boxHeight))
+            throw Error('审片文件无效，批注区域超出了图片或缺少尺寸。');
+          note.boxWidth = n.boxWidth;
+          note.boxHeight = n.boxHeight;
+        }
         row.notes.push(note);
       }
     }
     return records;
+  }
+  function region(start,end) {
+    return {
+      x:(start.x+end.x)/2, y:(start.y+end.y)/2,
+      boxWidth:Math.abs(end.x-start.x), boxHeight:Math.abs(end.y-start.y),
+    };
+  }
+  if (typeof window === 'undefined') {
+    module.exports = {parse,pack,region};
+    return;
   }
   function subset(assets, predicate) {
     const libraries = new Map();
@@ -397,18 +417,38 @@
       const stage = el('div','ar-stage');
       const frame = el('div','ar-frame');
       const media = el(video ? 'video' : 'img');
-      const prompt = el('small','ar-flex',video ? '播放到要批注的时间点后暂停' : '点图片定位，或直接写批注');
+      const prompt = el('small','ar-flex',video ? '播放到要批注的时间点后暂停' : '点击定位，拖动框选，或直接写批注');
       const hint = prompt.textContent;
       let dot, location;
+      const drawBox = (box,note) => {
+        Object.assign(box.style,{
+          left:(note.x-note.boxWidth/2)*100+'%', top:(note.y-note.boxHeight/2)*100+'%',
+          width:note.boxWidth*100+'%', height:note.boxHeight*100+'%',
+        });
+      };
       const marker = (note,index) => {
         const pin = btn(index,()=>{ prompt.textContent = note.text; },'ar-pin');
         pin.title = note.text;
+        pin.setAttribute('aria-label',(note.boxWidth ? '区域 ' : '位置 ')+index+' · '+note.text);
+        if (note.boxWidth) {
+          const box = el('span','ar-region');
+          box.setAttribute('aria-hidden','true');
+          drawBox(box,note);
+          frame.append(box);
+          pin.classList.add('ar-box-pin');
+        }
         pin.style.left = note.x*100 + '%';
         pin.style.top = note.y*100 + '%';
         frame.append(pin);
         return pin;
       };
-      const unpin = () => { location = null; dot?.remove(); dot = null; prompt.textContent = hint; };
+      const unpin = () => {
+        location = null;
+        if (dot?.classList.contains('ar-box-pin')) dot.previousElementSibling?.remove();
+        dot?.remove();
+        dot = null;
+        prompt.textContent = hint;
+      };
       if (video) {
         media.controls = true;
         media.preload = 'metadata';
@@ -421,16 +461,45 @@
       } else {
         media.draggable = false;
         media.alt = a.name;
-        media.onclick = e => {
-          if (!media.naturalWidth) return;
+        let drag;
+        function point(e,rect) {
+          const clamp = v => Math.max(0,Math.min(1,v));
+          return {x:clamp((e.clientX-rect.left)/rect.width),y:clamp((e.clientY-rect.top)/rect.height)};
+        }
+        function updateArea(e) {
+          const area = region(drag.start,point(e,drag.rect));
+          if (area.boxWidth*drag.rect.width < 5 || area.boxHeight*drag.rect.height < 5) {
+            drag.box.remove();
+            return null;
+          }
+          drawBox(drag.box,area);
+          if (!drag.box.isConnected) frame.append(drag.box);
+          return area;
+        }
+        media.onpointerdown = e => {
+          if (!media.naturalWidth || !e.isPrimary || e.button !== 0 || drag) return;
           const rect = media.getBoundingClientRect();
           if (!rect.width || !rect.height) return;
+          media.setPointerCapture(e.pointerId);
+          drag = {id:e.pointerId,rect,start:point(e,rect),box:el('span','ar-region ar-drawing')};
+        };
+        media.onpointermove = e => { if (drag?.id === e.pointerId) updateArea(e); };
+        media.onpointercancel = media.onlostpointercapture = e => {
+          if (drag?.id !== e.pointerId) return;
+          drag.box.remove();
+          drag = null;
+        };
+        media.onpointerup = e => {
+          if (drag?.id !== e.pointerId || e.button !== 0) return;
+          const area = updateArea(e);
+          const locationNext = area || drag.start;
+          drag.box.remove();
+          drag = null;
           unpin();
-          const clamped = x => Math.max(0,Math.min(1,x));
-          location = {x:clamped((e.clientX-rect.left)/rect.width), y:clamped((e.clientY-rect.top)/rect.height)};
+          location = locationNext;
           dot = marker({...location,text:'待添加批注'},'+');
-          prompt.textContent = '已定位 · 点击图片可重新定位';
-          text.focus();
+          prompt.textContent = area ? '已框选 · 拖动图片可重新框选' : '已定位 · 点击图片可重新定位';
+          text.focus({preventScroll:true});
         };
         media.src = assetURL(a.available === false ? 'thumbnail' : 'original',a);
       }
@@ -471,7 +540,7 @@
       r.notes.forEach((n,index) => {
         const row = el('div','ar-bar');
         const pin = !video && n.x != null ? marker(n,String(index+1)) : null;
-        const go = btn(n.ms != null ? hhmmss(n.ms) : n.x != null ? '位置 ' + (index+1) : '批注',()=>{
+        const go = btn(n.ms != null ? hhmmss(n.ms) : n.x != null ? (n.boxWidth ? '区域 ' : '位置 ') + (index+1) : '批注',()=>{
           if (video && n.ms != null) {
             media.pause();
             media.currentTime = n.ms/1000;

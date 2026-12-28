@@ -22,6 +22,11 @@
     translate: 0 -2px;
     scale: .975;
   }
-  .asset-drag-float.is-waiting { animation: asset-lift .13s cubic-bezier(.19,.78,.17,1) both; }
+
   @keyframes asset-lift { from { scale: .88; opacity: .72; } to { scale: 1; opacity: 1; } }
+  .asset-drag-float.is-waiting {
+    animation:asset-lift .13s cubic-bezier(.19,.78,.17,1) backwards;
+    transition:scale .15s var(--jc-glide),rotate .16s var(--jc-glide),opacity .14s;
+  }
+  .asset-drag-float.is-waiting.is-targeted { scale:.85;rotate:4deg;opacity:.9; }
 }

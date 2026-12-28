@@ -77,11 +77,29 @@
     return true;
   }
 
+  // Bind a lookup to the source snapshot and validate every returned ID.
+  // Scope or order changes fall back to the full authoritative snapshot.
+  const positionsByRows = new WeakMap();
+  function rememberPositions(rows, positions) {
+    positionsByRows.set(rows, positions);
+  }
+  function candidates(records, ids) {
+    const positions = positionsByRows.get(records);
+    if (!positions || ids.size > 512) return records;
+    const subset = [];
+    for (const id of ids) {
+      const row = records[positions.get(id)];
+      if (!row || row.id !== id) return records;
+      subset.push(row);
+    }
+    return subset;
+  }
+
   function reflectsEdit(catalog, write) {
     if (!catalog) return false;
     const records = write.collection ? catalog.library.collections : catalog.library.assets;
     let matching = 0;
-    for (const record of records) {
+    for (const record of candidates(records, write.ids)) {
       if (write.ids.has(record.id) && !record.trashed &&
           Object.entries(write.update(record)).every(([field, value]) => sameValue(field, value, record[field]))) matching++;
     }
@@ -103,7 +121,7 @@
       if (!update) return null;
       const ids = new Set(collection ? [command.id] : command.ids);
       const records = collection ? catalog.library.collections : catalog.library.assets;
-      if (!ids.size || records.filter(record => ids.has(record.id) && !record.trashed).length !== ids.size) return null;
+      if (!ids.size || candidates(records, ids).filter(record => ids.has(record.id) && !record.trashed).length !== ids.size) return null;
       if (collection && collectionPending(registrationId)) {
         throw new Error('请等待集合正在保存的修改。');
       }
@@ -193,7 +211,7 @@
       return [...writes].some(write => write.registrationId === id && write.collection);
     }
 
-    return { prepare, acknowledge, reconcile, project, collectionPending,
+    return { prepare, acknowledge, reconcile, project, collectionPending, rememberPositions,
       revision: id => revisions.get(id) ?? 0 };
   };
 })();

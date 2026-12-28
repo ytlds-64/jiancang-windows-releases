@@ -1,4 +1,5 @@
 use super::*;
+mod extension;
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -74,7 +75,7 @@ fn available(c: &Context) -> Answer {
 fn status(c: &Context) -> Answer {
     let cfg = c.get(CFG);
     Ok(
-        json!({"ok":true,"enabled":cfg["target"].is_object()&&c.get("listening")==true,"target":cfg["target"],"naming":cfg["naming"].as_str().unwrap_or("platformID"),"awaitingDefault":cfg.is_null(),"paired":rows(&cfg["tokens"]).len(),"message":string(&c.get("listen-error")),"rules":c.get(RULES),"rulesMessage":"","maximumRules":48}),
+        json!({"ok":true,"enabled":cfg["target"].is_object()&&c.get("listening")==true,"target":cfg["target"],"naming":cfg["naming"].as_str().unwrap_or("platformID"),"awaitingDefault":cfg.is_null(),"extension":extension::report(c),"paired":rows(&cfg["tokens"]).len(),"message":string(&c.get("listen-error")),"rules":c.get(RULES),"rulesMessage":"","maximumRules":48}),
     )
 }
 fn default_target(c: &Context) -> Result<(), String> {
@@ -108,6 +109,7 @@ pub fn start(c: &Context) {
     if !c.installed {
         return;
     }
+    let _ = extension::refresh(c, false);
     let _ = default_target(c);
     let Ok(server) = Server::http(ADDR) else {
         c.set(
@@ -220,6 +222,9 @@ fn serve(c: &Context, mut req: Request) {
     } else {
         request(c, &route, &body, &auth)
     };
+    if result.is_ok() {
+        extension::client(c, &body);
+    }
     match result {
         Ok(v) => reply(req, 200, v),
         Err(_) => reply(
@@ -520,7 +525,7 @@ fn request(c: &Context, endpoint: &str, b: &Value, auth: &str) -> Answer {
             return Err(ERR.into());
         }
         return Ok(
-            json!({"ok":true,"assetId":row["assetId"],"target":row["target"],"destination":row["destination"],"existing":true,"message":"已保存到见藏。"}),
+            json!({"ok":true,"assetId":row["assetId"],"title":row["title"],"target":row["target"],"destination":row["destination"],"existing":true,"message":"已保存到见藏。"}),
         );
     }
     let mut result = route(c, b)?;
@@ -632,18 +637,7 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
             return Ok(json!({"ok":true,"records":records,"limit":200,"message":""}));
         }
         "browser-capture:extension" => {
-            let dir = safe_join(&c.profile, "browser-extension")?;
-            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            for e in fs::read_dir(c.root.join("browser-extension"))
-                .map_err(|e| e.to_string())?
-                .flatten()
-            {
-                let p = e.path();
-                if p.is_file() {
-                    let dest = safe_join(&dir, &e.file_name().to_string_lossy())?;
-                    fs::copy(p, dest).map_err(|e| e.to_string())?;
-                }
-            }
+            let dir = extension::refresh(c, true)?;
             return Ok(json!({"ok":true,"directory":dir}));
         }
         "browser-capture:copy-history-address" => {
@@ -678,6 +672,7 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
                 cfg["target"] = Value::Null
             }
             c.take("pairing");
+            c.take("extension-client");
             store(c, CFG, cfg)?
         }
         "browser-capture:rule-save" | "browser-capture:rule-change" => {

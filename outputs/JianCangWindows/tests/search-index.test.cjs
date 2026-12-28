@@ -276,3 +276,41 @@ test('known one-row edit normalizes only one ordinal and invalidates the old obj
   assert.equal(normalized,1);
   assert.equal(calls.filter(r=>r.op==='reset').length,1);
 });
+
+test('verified projection patches sparse rows while indexing and rebinds rating-only replacements',async()=>{
+  const {run,calls}=reference();
+  const terms=[{text:'updated',excluded:false}];
+  const first=database().map((row,i)=>({...row,id:'item:'+i}));
+  let release;
+  const paused=new Promise(res=>{release=res;});
+  const engine=scripts({}).createJianCangSearchIndex(async request=>{
+    const result=await run(request);
+    if(request.op==='patch' && request.revision===1) await paused;
+    return result;
+  },a=>a.name);
+  engine.setAssets(first);
+  engine.prepare(terms);
+  await until(()=>calls.some(r=>r.op==='patch'));
+  const next=first.slice();
+  next[0]={...first[0],name:'updated'};
+  next[2048]={...first[2048],name:'updated'};
+  engine.setAssets(next,[0,2048],{base:first,ordinals:[0,2048]});
+  release();
+  const read=await until(()=>engine.prepare(terms));
+  assert.equal(read(next[0],'updated'),true);
+  assert.equal(read(next[2048],'updated'),true);
+  const final=next.slice();
+  final[0]={...next[0],rating:3};
+  let reads=0;
+  const sparse=new Proxy(final,{get(target,k){if(/^\d+$/.test(String(k)))reads++;return target[k];}});
+  engine.setAssets(sparse,[],{base:next,ordinals:[0]});
+  assert(reads<8);
+  assert.equal(read(final[0],'updated'),true);
+  assert.equal(read(next[0],'updated'),undefined);
+  assert.equal(calls.filter(r=>r.op==='reset').length,1);
+  // A stale projection proof cannot override a changed ordering.
+  const reversed=final.slice().reverse();
+  engine.setAssets(reversed,[],{base:next,ordinals:[0]});
+  await until(()=>engine.prepare(terms));
+  assert.equal(calls.filter(r=>r.op==='reset').length,2);
+});

@@ -92,18 +92,25 @@
       } finally { running = false; }
     }
 
-    function setAssets(assets, changes) {
+    function setAssets(assets, changes, projection) {
       if (assets === catalog) return;
       // A metadata-only edit replaces the projected JS objects. Retain the
       // Rust session only if every stable ID still owns exactly the same bit.
       // Unvisited rows use synchronous JS until the incremental pass binds them.
+      const verified = projection?.base === catalog && Array.isArray(changes);
+      const bounds = verified && projection.ordinals;
+      const stable = (row,i) => row?.id && row.id === catalog[i]?.id;
       if (active?.started && !active.failed && assets?.length === active.size &&
-          assets.every((row,i) => row?.id && row.id === catalog[i].id)) {
-        if(Array.isArray(changes) && active.cursor===active.size) {
-          // The caller verified media, shape and IDs. A copied JS row still
-          // needs its bit position; only modified text must be normalized.
-          for(let i=0;i<assets.length;i++)if(assets[i]!==catalog[i])active.ordinals.set(assets[i],i);
-          for(const i of changes)active.dirty.add(i);
+          (bounds ? bounds.every(i=>stable(assets[i],i)) : verified || assets.every(stable))) {
+        if(Array.isArray(changes)) {
+          // Rebind replaced objects even for a rating-only edit. Unvisited
+          // rows will use the new snapshot when their turn in the pump comes.
+          if (bounds) {
+            for (const i of bounds) if (i < active.cursor) active.ordinals.set(assets[i],i);
+          } else {
+            for(let i=0;i<active.cursor;i++)if(assets[i]!==catalog[i])active.ordinals.set(assets[i],i);
+          }
+          for(const i of changes)if(i<active.cursor)active.dirty.add(i);
           catalog=active.assets=assets;
           void pump();
           return;

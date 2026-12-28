@@ -30,3 +30,7 @@
 .browser-capture-record dd { margin: 0; display: flex; align-items: start; gap: 6px; line-height: 1.45; }
 .browser-capture-record dd span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
 .browser-capture-record dd button { flex: none; padding: 1px 4px; font-size: inherit; }
+
+.capture-version-strip:not([hidden]) { display:flex; flex-wrap:wrap; gap:5px 16px; font-size:12px; color:var(--muted); }
+.capture-version-strip strong { color:var(--text); font-weight:500; font-variant-numeric:tabular-nums; }
+.browser-capture-setup .version-reminder { color:var(--accent); }

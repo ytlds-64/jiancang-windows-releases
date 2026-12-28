@@ -781,24 +781,55 @@
     }
     return sum;
   }
+  // Compare structure after subtracting the exposure offset. A uniform
+  // image has no layout evidence. Mirror the 4x4 grid for reversed framing.
+  // Keep thresholds and scoring in sync with native/smart/visual.rs.
+  function layoutEvidence(a,b,mirror) {
+    let x=0, y=0, xx=0, yy=0, xy=0;
+    for (let i=0; i<16; i++) {
+      const l=a[i], r=b[mirror ? i ^ 3 : i];
+      x+=l; y+=r; xx+=l*l; yy+=r*r; xy+=l*r;
+    }
+    const vx=16*xx-x*x, vy=16*yy-y*y;
+    if (vx<36864 || vy<36864) return 0; // Standard deviation below 12 levels.
+    const correlation=(16*xy-x*y)/Math.sqrt(vx*vy);
+    if (correlation<.8) return correlation;
+    const offset=(x-y)/16;
+    if (Math.abs(offset)>40) return 0;
+    let aligned=0;
+    for (let i=0; i<16; i++) {
+      if (Math.abs(a[i]-b[mirror ? i ^ 3 : i]-offset)<=17) aligned++;
+    }
+    return aligned>=11 ? correlation : 0;
+  }
   function visualSimilarity(q,r,d,mode) {
     const left = weightedColors(q), right = weightedColors(r);
     const palette = (covered(left,right) + covered(right,left)) / 2;
+    const grid=q.regions?.length===16 && r.regions?.length===16;
     let layout = .5;
-    if (q.regions?.length === 16 && r.regions?.length === 16) {
-      layout = 1;
-      for (let i=0; i<16; ++i) layout -= Math.abs(q.regions[i]-r.regions[i]) / 4080;
+    if (grid) {
+      let distance=0;
+      for (let i=0; i<16; ++i) distance+=Math.abs(q.regions[i]-r.regions[i]);
+      layout=1-distance/4080;
     }
     const score = .64 * palette + .20 * layout + .16 * (1 - d/64);
     if (d <= 6 && layout >= .88 && palette > .33) return Math.max(.86, Math.min(.99,score));
-    // Permit pose changes only with independent support in several colours
-    // and the 4x4 luminance map. Mirror native/smart/visual.rs.
-    const cutoff = mode === 'series' ? .77 : .69;
-    if (score >= cutoff) return Math.min(.99,score);
+    const series=mode==='series', cutoff=series ? .77 : .69;
+    if (score>=.77 || !grid) return score>=cutoff ? Math.min(.99,score) : 0;
+    if (palette<.40 || score<.48) return 0;
+    const structure=layoutEvidence(q.regions,r.regions,false);
+    // Reject marginal colour matches with actively conflicting structure,
+    // unless mirroring resolves that conflict.
+    const reversed=d<=38 && palette>=.48 && layoutEvidence(q.regions,r.regions,true)>=.86;
+    if (score>=cutoff) return d>=24 && structure<-.15 && !reversed ? 0 : score;
     const varied = rows => rows.filter(row=>row[3]>=.08).length>=3;
     if (palette>=.54 && layout>=.84 && d<=34 && varied(left) && varied(right) &&
-        score>=(mode==='series' ? .59 : .62) &&
+        score>=(series ? .59 : .62) &&
         q.regions.filter((value,i)=>Math.abs(value-r.regions[i])<=15).length>=8) return score;
+    // Rescue exposure changes and mirrors below the normal cutoff. Keep
+    // these supplemental hits behind ordinary matches and out of strict mode.
+    if (mode!=='strict' && (!series || palette>=.54) &&
+        ((d<=26 && structure>=.8) || reversed)) return Math.min(.68,score);
     return 0;
   }
 

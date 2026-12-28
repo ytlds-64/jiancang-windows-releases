@@ -48,7 +48,10 @@ chrome.runtime.onInstalled.addListener(() => {
   void syncAutomaticDrag(true).catch(() => {});
 });
 
-chrome.runtime.onStartup.addListener(() => void syncAutomaticDrag().catch(() => {}));
+chrome.runtime.onStartup.addListener(() => {
+  void syncAutomaticDrag().catch(() => {});
+  void checkBundledUpdate();
+});
 chrome.permissions.onAdded.addListener(() => void syncAutomaticDrag(true).catch(() => {}));
 chrome.permissions.onRemoved.addListener(() => void syncAutomaticDrag(true).catch(() => {}));
 
@@ -160,7 +163,7 @@ async function post(operation, payload, { authenticated = true, timeout = 25_000
     response = await fetch(endpoint + operation, {
       method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
       headers: { 'Content-Type': 'application/json', ...(token && { Authorization: 'Bearer ' + token }) },
-      body: JSON.stringify(payload), signal: AbortSignal.timeout(timeout),
+      body: JSON.stringify({ ...payload, extensionVersion: chrome.runtime.getManifest?.().version }), signal: AbortSignal.timeout(timeout),
     });
   } catch (error) {
     throw Object.assign(new Error(operation === 'connect' && error.name === 'TimeoutError'

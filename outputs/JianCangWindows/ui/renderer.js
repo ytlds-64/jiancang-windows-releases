@@ -226,9 +226,13 @@ let desktopWorkspace;
 let activeCardPosters = 0;
 let cardPosterPumpScheduled = false;
 const continuous = window.createContinuousGallery({ gallery, scroller: scrollingGallery, listHeader, makeCard, cardKey, updateCard,
-  setCardVisible: (element, visible) => cardVideoPosters.get(element)?.setVisible(visible),
+  setCardVisible(element, visible) {
+    window.jcInteractions.cardVisible(element, visible);
+    cardVideoPosters.get(element)?.setVisible(visible);
+  },
   disposeCard: element => {
     desktopWorkspace?.stopHover(element);
+    window.jcInteractions.cardVisible(element, false);
     cardVideoPosters.get(element)?.dispose();
   },
 });
@@ -1004,8 +1008,8 @@ async function mutateLocal(id, command, { placement } = {}) {
 function renderCatalogEdit({ registrationId, collection, ids }, { animate = false } = {}) {
   if (!browseCatalog || (scopeId !== null && scopeId !== registrationId)) return;
   const patch=!collection && projectMetadataEdit(registrationId,ids);
-  const shape=updateProjectedAssets(patch || buildBrowseCatalog(catalogEntries()),
-    writableLibraries().map(entry=>entry.id),!collection,false);
+  const shape=updateProjectedAssets(patch?.catalog || buildBrowseCatalog(catalogEntries()),
+    writableLibraries().map(entry=>entry.id),!collection,false,patch?.ordinals);
   if (collection || shape !== navigationShapeKey) {
     if (animate) collectionOrder.renderOrder(collectionKey(registrationId, ids.values().next().value));
     else renderCollectionOrdering();
@@ -1093,13 +1097,21 @@ function projectedCatalog(entry) {
   const previous = catalogProjection.get(libraryId);
   if (previous?.key === key && previous.editRevision === editRevision) return previous;
   const { assets, collections } = catalogEdits.project(libraryId, library);
+  // Reuse the existing global ID map instead of building another large
+  // per-library Map. A stale scope or duplicate ID disables this shortcut.
+  const positions = {
+    get(id) {
+      return assetById.size === browseCatalog?.assets.length
+        ? assetById.get(collectionKey(libraryId,id))?.projectionIndex : undefined;
+    }
+  };
   const projected = {
-    key,
+    positions, key,
     editRevision,
     libraryId,
     name: library.directoryName,
-    assets: assets.map(asset => ({
-      ...asset, id: collectionKey(libraryId, asset.id), sourceAssetId: asset.id,
+    assets: assets.map((asset, projectionIndex) => ({
+      ...asset, projectionIndex, id: collectionKey(libraryId, asset.id), sourceAssetId: asset.id,
       sourceLibraryId: libraryId, sourceName: library.directoryName, sourceKind: library.kind,
       sourceRevision: entry.revision,
       collectionIds: asset.collectionIds.map(id => collectionKey(libraryId, id)),
@@ -1109,6 +1121,7 @@ function projectedCatalog(entry) {
       parentId: collection.parentId ? collectionKey(libraryId, collection.parentId) : null,
     })),
   };
+  catalogEdits.rememberPositions(library.assets, positions);
   catalogProjection.set(libraryId, projected);
   return projected;
 }
@@ -1350,8 +1363,15 @@ function buildBrowseCatalog(entries, scope = scopeId) {
     return [{ id: groupId, name: part.name, parentId: null, sourceLibraryId: part.libraryId },
       ...part.collections.map(item => item.parentId ? item : { ...item, parentId: groupId })];
   });
+  const offsets = new Map();
+  let length = 0;
+  for (const part of projected) {
+    offsets.set(part.libraryId, length);
+    length += part.assets.length;
+  }
   return {
-    assets: projected.flatMap(part => part.assets),
+    offsets,
+    assets: projected.length === 1 ? projected[0].assets : projected.flatMap(part => part.assets),
     collections,
     partial: scoped.some(({ library }) => library.partial === true),
   };
@@ -1580,36 +1600,41 @@ function projectMetadataEdit(registrationId, ids) {
   const editRevision = catalogEdits.revision(registrationId);
   if (!entry || !part || part.key!==catalogKey(entry) || part.editRevision+1!==editRevision ||
       !ids.size || ids.size>512 || part.assets.length!==entry.library.assets.length) return null;
+  const first = browseCatalog.offsets.get(registrationId);
+  if (first == null) return null;
   const sourceRows = [], local = [];
-  for (let i=0;i<part.assets.length && local.length<ids.size;i++) {
-    const source=entry.library.assets[i];
-    if (!ids.has(source.id)) continue;
-    if (part.assets[i].sourceAssetId!==source.id) return null;
-    sourceRows.push(source); local.push(i);
+  for (const id of ids) {
+    const i = part.positions.get(id);
+    if (i == null || entry.library.assets[i]?.id !== id || part.assets[i].sourceAssetId !== id ||
+        browseCatalog.assets[first+i] !== part.assets[i]) return null;
+    sourceRows.push(entry.library.assets[i]);
+    local.push(i);
   }
-  if (local.length!==ids.size) return null;
-  const first = browseCatalog.assets.indexOf(part.assets[0]);
-  if (first<0 || local.some(i=>browseCatalog.assets[first+i]!==part.assets[i])) return null;
   const delta=catalogEdits.project(registrationId,{...entry.library,assets:sourceRows});
-  const assets=browseCatalog.assets.slice(), projected=part.assets.slice();
+  const assets=browseCatalog.assets.slice();
+  const projected=part.assets===browseCatalog.assets ? assets : part.assets.slice();
   for (const [offset,i] of local.entries()) {
     const row=delta.assets[offset], old=part.assets[i];
-    projected[i]=assets[first+i]={...row,id:old.id,sourceLibraryId:registrationId,sourceAssetId:row.id,
+    projected[i]=assets[first+i]={...row,projectionIndex:i,id:old.id,sourceLibraryId:registrationId,sourceAssetId:row.id,
       sourceName:old.sourceName,sourceKind:old.sourceKind,sourceRevision:old.sourceRevision,
       collectionIds:row.collectionIds.map(id=>collectionKey(registrationId,id))};
   }
   catalogProjection.set(registrationId,{...part,assets:projected,editRevision});
-  return {...browseCatalog,assets};
+  return {catalog:{...browseCatalog,assets},ordinals:local.map(i=>first+i)};
 }
 
 // Keep the navigation graph, facets and decoded media intact for metadata
 // revisions. Never use this shortcut for tombstones or moved memberships.
-function metadataDelta(previous, next) {
+function metadataDelta(previous, next, ordinals) {
   if (!previous || previous.length!==next.length) return null;
   const changed=[];
   let favorite=0, untagged=0, tags=false;
   const same=(a,b)=>a===b || a.length===b.length && a.every((item,i)=>item===b[i]);
-  for(let i=0;i<next.length;i++){
+  // Only the local projection code supplies ordinals. Reloads and all
+  // externally supplied snapshots still validate every ID and media revision.
+  const count = ordinals ? ordinals.length : next.length;
+  for(let j=0;j<count;j++){
+    const i = ordinals ? ordinals[j] : j;
     const a=previous[i], b=next[i];
     if (a===b) continue;
     if (a.id!==b.id || a.kind!==b.kind || a.trashed!==b.trashed ||
@@ -1627,15 +1652,17 @@ function metadataDelta(previous, next) {
   return {changed,favorite,untagged,tags};
 }
 
-function updateProjectedAssets(next,writable,allowDelta,refreshVisual) {
+function updateProjectedAssets(next,writable,allowDelta,refreshVisual,ordinals) {
   const shape=JSON.stringify([writable,next.collections]);
   const previous=browseCatalog;
-  const diff=allowDelta && !trashWrites.size && shape===navigationShapeKey && metadataDelta(previous?.assets,next.assets);
+  const diff=allowDelta && !trashWrites.size && shape===navigationShapeKey && metadataDelta(previous?.assets,next.assets,ordinals);
   browseCatalog=next;
-  assetSearch.setAssets(next.assets,diff?.changed);
+  assetSearch.setAssets(next.assets,diff?.changed,diff && {base:previous.assets,ordinals});
   assetFilters.updateAssets(next.assets,{sameChoices:diff && !diff.tags});
   if (diff) {
-    for(let i=0;i<next.assets.length;i++){
+    const count = ordinals ? ordinals.length : next.assets.length;
+    for(let j=0;j<count;j++){
+      const i = ordinals ? ordinals[j] : j;
       if(previous.assets[i]!==next.assets[i])assetById.set(next.assets[i].id,next.assets[i]);
     }
     totals.set('favorites',totals.get('favorites')+diff.favorite);
@@ -1883,6 +1910,18 @@ function renderSyncDiagnostics(entry, library) {
     check.disabled = syncPanelBusy || !!syncHealthChecking || !report.total;
     health.setAttribute('aria-busy', String(running));
     byId('sync-health-summary').textContent = running ? '正在后台核对原件，可以关闭此窗口。' : labels.join(' · ');
+    byId('sync-health-shortcuts').replaceChildren(...window.syncHealthTools.shortcuts(report).map(({mode, label, count}) => {
+      const button = makeButton(label + ' · ' + counts.format(count), null, 'outline-button', () => {
+        byId('sync-health-search').value = '';
+        byId('sync-health-filter').value = mode;
+        byId('sync-write-affected').open = true;
+        filterHealthRows();
+        byId('sync-health-filter').focus();
+      });
+      button.title = window.syncHealthTools.advice(mode);
+      button.setAttribute('aria-controls', 'sync-write-affected');
+      return button;
+    }));
     byId('sync-health-note').textContent = `将检查全库 ${report.total} 份原件，当前有 ${report.disconnected} 份异常。仅重连内容一致的本机文件，不改写云端原件。单个文件上限 1 GiB。`;
   }
   const devices = library?.syncRead?.devices ?? [];
@@ -1908,7 +1947,8 @@ function renderSyncDiagnostics(entry, library) {
   };
   byId('sync-health-copy').disabled = !issues || syncHealthChecking === entry.id;
   byId('sync-health-filter-note').textContent = affected.length
-    ? `当前结果含 ${issues} 份原件异常。复制包含全部匹配的异常项，隐藏路径和网址。`
+    ? window.syncHealthTools.advice(byId('sync-health-filter').value) +
+      (issues ? `当前结果含 ${issues} 份原件异常。复制包含全部匹配的异常项，隐藏路径和网址。` : '')
     : '没有匹配的原件。可切换状态或清除搜索。';
   byId('sync-write-affected-list').replaceChildren(...affected.slice(0, syncAffectedLimit).map(({ asset, status, name, problem }) => {
     const row = node('li');
@@ -2288,58 +2328,8 @@ function bindCollectionDrop(row, item, registrationId) {
   });
 }
 
-// A single rounded surface for HTML collection drags and Explorer's native
-// bitmap. Keep the latter inside the 240px transport limit, including shadows.
 function dragSurface(image, assets) {
-  const canvas = node('canvas');
-  const scale = clamp(window.devicePixelRatio || 1, 1, 2.4);
-  canvas.width = canvas.height = Math.round(100 * scale);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.scale(scale, scale);
-  ctx.imageSmoothingQuality = 'high';
-  const count = assets.length;
-  const size = window.previewTransitions.imageSize(image);
-  const ratio = size ? clamp(size.width / size.height, .62, 1.6) : .8;
-  const width = 68 * Math.min(1, ratio), height = 68 / Math.max(1, ratio);
-  for (let i = Math.min(2, count - 1); i >= 0; i--) {
-    const pic = i ? cardImage(assets[i].id) : image;
-    const source = window.previewTransitions.imageSize(pic);
-    ctx.save();
-    ctx.translate(48 + i * 4, 49 - i * 3);
-    ctx.rotate(reduceMotion.matches ? 0 : [-.075,.08,.22][i]);
-    ctx.beginPath();
-    ctx.roundRect(-width/2, -height/2, width, height, 6);
-    ctx.shadowColor = '#0d111b59';
-    ctx.shadowBlur = 6 * scale;
-    ctx.shadowOffsetY = 3 * scale;
-    ctx.fillStyle = i ? '#d9dbdf' : '#525962';
-    ctx.fill();
-    ctx.shadowColor = 'transparent';
-    ctx.clip();
-    if (source) {
-      const factor = Math.max(width / source.width, height / source.height);
-      const w = source.width * factor, h = source.height * factor;
-      ctx.drawImage(pic, -w/2, -h/2, w, h);
-    } else {
-      ctx.fillStyle = '#f0f1f4';
-      for (const y of [-6,0,6]) ctx.fillRect(-9, y, 18, 1.5);
-    }
-    ctx.strokeStyle = '#ffffffd9';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.restore();
-  }
-  if (count > 1) {
-    const label = count > 999 ? '999+' : String(count);
-    ctx.font = '600 11px system-ui';
-    const w = Math.max(20, 10 + ctx.measureText(label).width);
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--primary');
-    ctx.beginPath(); ctx.roundRect(94-w, 7, w, 20, 10); ctx.fill();
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--primary-ink');
-    ctx.textAlign = 'center'; ctx.fillText(label, 94-w/2, 21);
-  }
-  return canvas;
+  return window.jcInteractions.drag.surface(image, assets, cardImage);
 }
 
 function setCompactDragImage(event, element, assets) {
@@ -2361,26 +2351,6 @@ function dragSourceImage(element, asset) {
     displayedPhoto(element) ?? cardImage(asset.id);
 }
 
-function nativeDragThumbnail(element, asset, canvas = null, image = dragSourceImage(element, asset)) {
-  if (!window.jiancangTauriPlatform || !window.previewTransitions.imageSize(image) ||
-      (image.dataset.previewPhotoId && image.dataset.previewPhotoId !== asset.id)) return null;
-  // Reuse the exact preview displayed during preparation. A bounded string
-  // avoids serializing and cloning up to 230,400 individual JSON numbers.
-  try {
-    canvas ??= dragSurface(image, [asset]);
-    const { width, height } = canvas;
-    const bytes = new Uint8Array(canvas.getContext('2d').getImageData(0, 0, width, height).data.buffer);
-    let rgbaBase64;
-    if (bytes.toBase64) rgbaBase64 = bytes.toBase64();
-    else {
-      let binary = '';
-      for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i+8192));
-      rgbaBase64 = btoa(binary);
-    }
-    return { width, height, rgbaBase64 };
-  } catch { return null; }
-}
-
 // Mark only the cards which were actually lifted. Returning the cleanup
 // closure also handles cards removed from the virtual gallery while dragging.
 function liftDragSources(element, assets) {
@@ -2389,8 +2359,7 @@ function liftDragSources(element, assets) {
     const card = continuous.renderedCard(asset.id);
     if (card && element.classList.contains('asset-card')) sources.add(card);
   }
-  for (const source of sources) source.classList.add('asset-drag-source');
-  return () => { for (const source of sources) source.classList.remove('asset-drag-source'); };
+  return window.jcInteractions.drag.lift(sources);
 }
 
 function dragTarget(target, asset) {
@@ -2424,15 +2393,14 @@ function dropInLibrary(target, asset, event) {
 
 function startPreparedAssetDrag(element, asset, pointerId, start, pressedAt) {
   waitingDrag?.cancel();
-  if (nativeDrag) { showToast('请稍候，上一次拖动正在结束。'); return; }
   if (pointerId === null) return;
   const phase = window.jcInteractions.gesture(pressedAt);
   const gesture = new AbortController();
   const { signal } = gesture;
   const session = { phase, id:asset.id, library:asset.sourceLibraryId, revision:asset.sourceRevision,
-    restore:liftDragSources(element, [asset]), cancel:() => finish() };
+    restore:liftDragSources(element, [asset]), resume:dispatch, cancel:() => finish() };
   waitingDrag = session;
-  let prepared, target, timer, preparing, hint;
+  let prepared, target, preparing, hint;
   const image = dragSourceImage(element, asset);
   const ghost = dragSurface(image, [asset]);
   if (ghost) {
@@ -2443,29 +2411,29 @@ function startPreparedAssetDrag(element, asset, pointerId, start, pressedAt) {
     if (signal.aborted) return;
     phase(handoff ? "native" : reason);
     gesture.abort();
-    clearTimeout(timer);
     clearTimeout(hint);
     ghost?.remove();
     if (waitingDrag !== session) return;
     waitingDrag = null;
     if (element.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
     if (!handoff) {
-      session.restore();
+      session.restore(reason);
       endSearchDrag();
       setCollectionDropRow(null);
     }
   }
   function dispatch() {
-    if (!prepared || target || waitingDrag !== session) return;
+    if (!prepared || target || nativeDrag || waitingDrag !== session) return;
     if (!element.isConnected || !element.hasPointerCapture(pointerId) || !dragSource(session)) {
       finish();
       return;
     }
-    const thumbnail = nativeDragThumbnail(element, asset, ghost, image);
+    const thumbnail = window.jcInteractions.drag.pixels(asset, ghost, image);
     // Rust consumes tickets with take(). Keep the session ID (for an in-app
     // drop), never the spent ticket, even after a cancelled or failed transfer.
     if (preparedDragCopies.get(asset.id) === prepared) preparedDragCopies.delete(asset.id);
-    nativeDrag = { ...session, token:prepared.token };
+    nativeDrag = { id:session.id, library:session.library, revision:session.revision,
+      phase, restore:session.restore, token:prepared.token };
     finish(true);
     try { bridge.startDrag(prepared.token, thumbnail); }
     catch { concludeNativeDrag(prepared.token, 'failed'); }
@@ -2478,17 +2446,20 @@ function startPreparedAssetDrag(element, asset, pointerId, start, pressedAt) {
     // starts hundreds of pixels away from the pointer.
     if (ghost) ghost.style.translate = (x-50) + 'px ' + (y-50) + 'px';
     const next = dragTarget(document.elementFromPoint(x, y), asset);
-    if (next?.row !== target?.row || next?.search !== target?.search)
+    if (next?.row !== target?.row || next?.search !== target?.search) {
+      ghost?.classList.toggle('is-targeted', !!next);
       phase(next?.search ? 'over-search' : next?.row ? 'over-collection' : 'leave');
+    }
     target = next;
     showDragTarget(target);
     if (!target) {
       if (prepared) dispatch();
-      else if (!timer && !preparing) timer = setTimeout(prepare, 0);
+      // We have already passed the browser drag threshold. Start the copy now,
+      // never on a simple click and never a timer turn later.
+      else if (!preparing) void prepare();
     }
   }
   async function prepare() {
-    timer = null;
     if (target || signal.aborted) return;
     // Only cross the file boundary once the user has actually started dragging.
     phase("prepare");
@@ -2500,6 +2471,7 @@ function startPreparedAssetDrag(element, asset, pointerId, start, pressedAt) {
     if (signal.aborted) return;
     if (!result) { finish(false, "unavailable"); return; }
     phase("ready");
+    clearTimeout(hint);
     prepared = result;
     dispatch();
   }
@@ -3457,6 +3429,7 @@ function mountCardThumbnail(picture, asset, button) {
   thumbnail.draggable = false;
   const loaded = () => {
     if (waveform) picture.classList.add('audio-waveform-ready');
+    else if (thumbnail.parentElement === picture) window.jcInteractions.thumbnail(button, thumbnail);
     if (!button.isConnected || mediaRatio(asset.width, asset.height)) return;
     const ratio = mediaRatio(thumbnail.naturalWidth, thumbnail.naturalHeight);
     if (ratio) continuous.setRatio(asset.id, ratio, asset);
@@ -3884,6 +3857,7 @@ function applyAssetSelection(ids, primary) {
 }
 
 function selectAsset(id, focusFrom) {
+  if (id && id !== selectedId && focusFrom) window.jcInteractions.selectCard(focusFrom);
   if (focusFrom && id) browseHandoff.remember(assetById.get(id));
   if (focusFrom) restoreFocus = id;
   batchAnchor = id;
@@ -4786,22 +4760,8 @@ function prepareViewerPageMotion(delta) {
   viewer.pageDirection = Math.sign(delta);
   const source = zoomableImage() || viewerMedia.querySelector('video');
   if (!source) return;
-  const bounds = source.getBoundingClientRect(), box = viewerViewport.getBoundingClientRect();
-  if (!bounds.width || !bounds.height) return;
-  const layer = node('div','viewer-old-page');
-  layer.setAttribute('aria-hidden','true');
-  // Keep the already decoded bitmap, including canvas preview seeds.
-  const copy = source.tagName==='VIDEO' ? node('canvas') : source;
-  if(copy!==source) {
-    copy.width = Math.min(2560, source.videoWidth||source.width||0);
-    copy.height = Math.min(2560, source.videoHeight||source.height||0);
-    if(!copy.width||!copy.height)return;
-    try{copy.getContext('2d').drawImage(source,0,0,copy.width,copy.height);}catch{return;}
-  }
-  copy.classList.remove('viewer-image','viewer-photo-underlay');
-  Object.assign(copy.style,{transform:'none',opacity:'1',position:'absolute',objectFit:'contain',left:(bounds.left-box.left)+'px',top:(bounds.top-box.top)+'px',width:bounds.width+'px',height:bounds.height+'px'});
-  layer.append(copy);
-  viewerViewport.insertBefore(layer,viewerMedia.nextSibling);
+  const layer = window.previewTransitions.pageLayer(source, viewerViewport, viewerMedia);
+  if (!layer) return;
   viewer.oldPage=layer;
   viewer.pageDeadline=setTimeout(()=>{if(viewer?.oldPage===layer)cancelViewerPageMotion();},1200);
 }
@@ -4809,27 +4769,28 @@ function animateViewerPage() {
   const current=viewer;
   if(!current?.pageDirection||current.closing)return;
   if(reduceMotion.matches||!viewerMedia.animate){cancelViewerPageMotion();return;}
-  const out=current.oldPage,offset=current.pageDirection*(viewerViewport.clientWidth+16);
-  current.pageDirection=0;
+  const now = performance.now();
+  const pair = window.previewTransitions.turnPage(viewerMedia, current.oldPage,
+    current.pageDirection * (viewerViewport.clientWidth + 16), now - (current.lastSlide ?? -1000) < 390);
+  current.lastSlide = now;
+  current.pageDirection = 0;
   clearTimeout(current.pageDeadline);
-  const now=performance.now();
-  const timing={duration:now-(current.lastSlide||-1000)<390?155:255,easing:'cubic-bezier(.23,.65,.21,1)',fill:'both'};
-  current.lastSlide=now;
-  const move=(el,x,y)=>el.animate([
-    {transform:'translate3d('+x+'px,0,0)',opacity:x ? .86 : 1},
-    {transform:'translate3d('+y+'px,0,0)',opacity:y ? .78 : 1}
-  ],timing);
-  const enter=move(viewerMedia,offset,0);
-  const leave=out&&move(out,0,-offset);
-  const pair={accelerate(){enter.playbackRate=1.75;if(leave)leave.playbackRate=1.75;},cancel(){enter.cancel();leave?.cancel();out?.remove();}};
-  current.pageMotion=pair;
-  const done=()=>{if(current.pageMotion===pair){current.pageMotion=null;current.oldPage=null;pair.cancel();
-    const queued=current.queuedPage;current.queuedPage=null;
-    if(queued && viewer===current && !current.closing) {
-      const target=assetById.get(queued);
-      if(target && previewIndices.has(queued) && queued!==current.assetId) showViewerAsset(target,previewIndices.get(queued)-previewIndices.get(current.assetId));
-    }}};
-  void enter.finished.then(done,done);
+  current.pageMotion = pair;
+  const done = () => {
+    if (current.pageMotion !== pair) return;
+    current.pageMotion = null;
+    current.oldPage = null;
+    pair.cancel();
+    const queued = current.queuedPage;
+    current.queuedPage = null;
+    if (queued && viewer === current && !current.closing) {
+      const target = assetById.get(queued);
+      if (target && previewIndices.has(queued) && queued !== current.assetId) {
+        showViewerAsset(target,previewIndices.get(queued)-previewIndices.get(current.assetId));
+      }
+    }
+  };
+  void pair.finished.then(done,done);
 }
 
 function animateSharedImage(from, to, phase, fade, hiddenImage) {
@@ -8429,8 +8390,16 @@ function refreshDirectActions(a){
 function concludeNativeDrag(token, status) {
   if (nativeDrag?.token !== token) return;
   nativeDrag.phase?.(status);
-  nativeDrag.restore();
+  nativeDrag.restore(status);
   nativeDrag = null;
+  if (waitingDrag) {
+    // Tauri can deliver drag-unavailable just before freeing the transfer slot.
+    // Let that microtask finish first. dispatch rechecks capture, source and owner.
+    const next = waitingDrag;
+    setTimeout(() => { if (waitingDrag === next) next.resume(); }, 0);
+    return;
+  }
+  if (collectionDrag) return;
   endSearchDrag();
   setCollectionDropRow(null);
   if (status === 'failed') showToast('拖出副本不可用，请重试。');
@@ -8448,7 +8417,7 @@ document.addEventListener('visibilitychange', () => {
 });
 for (const name of ['dragenter', 'dragover', 'drop']) {
   document.addEventListener(name, event => {
-    if (!nativeDrag || !event.dataTransfer?.types.includes('Files')) return;
+    if (!nativeDrag || waitingDrag || !event.dataTransfer?.types.includes('Files')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const asset = dragSource(nativeDrag);

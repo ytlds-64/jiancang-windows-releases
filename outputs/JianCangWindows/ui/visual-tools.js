@@ -1478,6 +1478,11 @@
         trail.push(similar); if(trail.length>6)trail.shift();
       }
       const mode = matchMode.select.value || 'similar', combine = combineMode.select.value || 'any';
+      // A pre-weight index can still serve OCR but drops changed poses down
+      // the strict hash-only path. Upgrade only eligible local records when
+      // actually searching. Unavailable files retain their old descriptors.
+      const upgrade = (asset,row) => window.jiancangTauriPlatform && mode!=='strict' &&
+        row?.visualHash && !row.flat && !Array.isArray(row.paletteWeights) && canAnalyze(asset);
       const excluded = new Set(references.map(asset => asset.id).filter(Boolean));
       const groupOf = options.groupKey ?? (asset => window.jianCangPostKey?.(asset.sourceURL));
       const posts = references.map(groupOf);
@@ -1508,7 +1513,7 @@
           const missing = references.filter(asset => !hasResult(asset,false));
           if (missing.length) await fetchBatch(missing);
           if (!alive()) return;
-          const todo = missing.filter(asset => !hasResult(asset,false));
+          const todo = references.filter(asset => !hasResult(asset,false) || upgrade(asset,cachedRecord(asset)));
           if (todo.length) await indexBatch(todo, alive);
           if (!alive()) return;
           for (const asset of references) {
@@ -1539,6 +1544,10 @@
             const row = cachedRecord(asset);
             const post = useGroups && groupOf(asset);
             const linked = post && (combine==='all' ? posts.every(key=>key===post) : posts.includes(post));
+            if (collectMissing && upgrade(asset,row)) {
+              missing.push(asset);
+              continue;
+            }
             if (!row) {
               if (collectMissing && canAnalyze(asset) && failedRecords.get(asset.id)!==refFor(asset).revision) missing.push(asset);
               else {
@@ -1612,9 +1621,11 @@
         for(let i=0;i<missing.length;) {
           if(!alive())return;
           const batch=missing.slice(i,i+(i<12?4:32)); i+=batch.length;
-          await fetchBatch(batch);
+          const unknown=batch.filter(asset=>!cachedRecord(asset));
+          if(unknown.length) await fetchBatch(unknown);
           if(!alive())return;
           const todo=missingRecords(batch);
+          for(const asset of batch)if(upgrade(asset,cachedRecord(asset)))todo.push(asset);
           if(todo.length) await indexBatch(todo,alive);
           if(!alive())return;
           await rankBatch(batch,false);assessed+=batch.length;show();

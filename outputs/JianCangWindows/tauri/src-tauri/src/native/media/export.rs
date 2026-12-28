@@ -175,6 +175,81 @@ fn stamp(md: &fs::Metadata) -> Value {
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|m| m.as_nanos().to_string()))
 }
+// Enumerating old tickets must never delay the current native drag.
+fn schedule_drag_cleanup(root: &Path) {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static NEXT: AtomicI64 = AtomicI64::new(0);
+    let now = chrono::Utc::now().timestamp();
+    if NEXT
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            (next <= now || next > now + 300).then_some(now + 300)
+        })
+        .is_err()
+    {
+        return;
+    }
+    let root = root.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("drag-cleanup".into())
+        .spawn(move || {
+            for entry in root.read_dir().into_iter().flatten().flatten().take(256) {
+                if Uuid::parse_str(&entry.file_name().to_string_lossy()).is_ok()
+                    && entry.file_type().is_ok_and(|m| m.is_dir())
+                    && entry
+                        .metadata()
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.elapsed().ok())
+                        .is_some_and(|t| t.as_secs() > 86400)
+                {
+                    // Only reclaim the single, previously recorded copy. Never
+                    // recursively delete an unknown directory or user-added files.
+                    let dir = entry.path();
+                    let marker = dir.join(".ticket");
+                    if !dir
+                        .canonicalize()
+                        .ok()
+                        .zip(root.canonicalize().ok())
+                        .is_some_and(|(p, r)| p == r.join(entry.file_name()))
+                    {
+                        continue;
+                    }
+                    if let Some(meta) = bounded(&marker, 2048)
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                    {
+                        if meta["id"] != entry.file_name().to_string_lossy().as_ref() {
+                            continue;
+                        }
+                        let leaf = s(&meta["file"]);
+                        if Path::new(leaf).components().count() != 1
+                            || leaf.contains(['/', '\\', ':'])
+                            || leaf == ".ticket"
+                        {
+                            continue;
+                        }
+                        let Ok(file) = super::super::safe_join(&dir, leaf) else {
+                            continue;
+                        };
+                        if let Ok(md) = file.symlink_metadata() {
+                            if !md.is_file()
+                                || md.len() != u(&meta["size"])
+                                || stamp(&md) != meta["stamp"]
+                            {
+                                continue;
+                            }
+                            if fs::remove_file(file).is_err() {
+                                continue;
+                            }
+                        }
+                        if fs::remove_file(marker).is_ok() {
+                            let _ = fs::remove_dir(dir);
+                        }
+                    }
+                }
+            }
+        });
+}
 fn prepare(ctx: &Context, id: &str, r: &str, drag: bool) -> Res<Value> {
     let (asset, src) = {
         let c = ctx.library()?;
@@ -186,62 +261,7 @@ fn prepare(ctx: &Context, id: &str, r: &str, drag: bool) -> Res<Value> {
     let key = token();
     let dir = if drag {
         let root = work_dir(ctx, "native-drag-v1")?;
-        for entry in root.read_dir().into_iter().flatten().flatten().take(256) {
-            if Uuid::parse_str(&entry.file_name().to_string_lossy()).is_ok()
-                && entry.file_type().is_ok_and(|m| m.is_dir())
-                && entry
-                    .metadata()
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .and_then(|t| t.elapsed().ok())
-                    .is_some_and(|t| t.as_secs() > 86400)
-            {
-                // Only reclaim the single, previously recorded copy. Never
-                // recursively delete an unknown directory or user-added files.
-                let dir = entry.path();
-                let marker = dir.join(".ticket");
-                if !dir
-                    .canonicalize()
-                    .ok()
-                    .zip(root.canonicalize().ok())
-                    .is_some_and(|(p, r)| p == r.join(entry.file_name()))
-                {
-                    continue;
-                }
-                if let Some(meta) = bounded(&marker, 2048)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                {
-                    if meta["id"] != entry.file_name().to_string_lossy().as_ref() {
-                        continue;
-                    }
-                    let leaf = s(&meta["file"]);
-                    if Path::new(leaf).components().count() != 1
-                        || leaf.contains(['/', '\\', ':'])
-                        || leaf == ".ticket"
-                    {
-                        continue;
-                    }
-                    let Ok(file) = super::super::safe_join(&dir, leaf) else {
-                        continue;
-                    };
-                    if let Ok(md) = file.symlink_metadata() {
-                        if !md.is_file()
-                            || md.len() != u(&meta["size"])
-                            || stamp(&md) != meta["stamp"]
-                        {
-                            continue;
-                        }
-                        if fs::remove_file(file).is_err() {
-                            continue;
-                        }
-                    }
-                    if fs::remove_file(marker).is_ok() {
-                        let _ = fs::remove_dir(dir);
-                    }
-                }
-            }
-        }
+        schedule_drag_cleanup(&root);
         let dir = root.join(&key);
         fs::create_dir(&dir).map_err(|_| WRITE_ERROR)?;
         dir
