@@ -4,7 +4,8 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
-    { version: '0.95.1', title: '直方图可点选通道，修正暗部与高光统计', items: [
+    { version: '0.95.1', title: '直方图通道独显与抖音采集命名', items: [
+      '采集扩展 1.4.10 修复关注页拖图用图片编码命名的问题。请更新浏览器扩展并刷新抖音页面，已有素材名称保持不变。',
       '点击直方图中的红、绿、蓝色块可以独显通道，再点恢复 RGB。重叠时可用上方色点切换。',
       '暗部和高光按全图亮度 0–63、192–255 统计。低于 0.1% 的非零占比单独标示。'
     ]},

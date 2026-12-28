@@ -20,12 +20,118 @@
   let automatic = false;
   let modeAnnounced = false;
   let imageURL = '';
-  let imageSourceLink;
-  let imageName;
+  let imageDetails;
   function descriptionForImage(image) {
     return [image.alt, image.title, image.getAttribute?.('aria-label'), image.closest?.('figure')?.querySelector?.('figcaption')?.textContent]
       .find(value => value?.trim())?.trim().slice(0, 140);
   }
+  // A feed can keep several players mounted. Resolve the actual image's post
+  // at the start of the gesture, never the tab title or the first slide on the page.
+  const dyPostSelector = '[data-e2e="feed-active-video"],[data-e2e="feed-video"],[data-e2e="note-detail"],.feed-active-video,.sliderVideo,article,[role="article"]';
+  const dyExcluded = 'aside,[data-e2e*="comment"],[class*="comment-list"],.detailrelatedVideoCard,.related-list-item-in-small-card';
+  function douyinCaption(raw) {
+    const text = raw?.replace(/[\u200b-\u200f\ufeff]/g, '').trim().replace(/\s+/g, ' ')
+      .replace(/\s*[-_|]\s*抖音(?:\s*[-_|]\s*记录美好生活)?$/, '')
+      .replace(/(?:展开|收起)$/, '').trim();
+    if (!text || /^(?:图片|图文|视频|抖音|抖音关注|关注|记录美好生活|image|photo|slide)(?:\s*\d+)?$/i.test(text) ||
+        /~tplv-|^https?:|^[a-z0-9_-]{24,}(?:\.\w+)?$/i.test(text)) return;
+    return text.slice(0, 1800);
+  }
+
+  function douyinPosition(slide) {
+    if (!slide) return;
+    const ordinal = slide.getAttribute('data-swiper-slide-index');
+    const index = ordinal != null && /^\d+$/.test(ordinal) ? Number(ordinal) + 1 : Number(slide.getAttribute('aria-posinset'));
+    if (Number.isInteger(index) && index > 0 && index <= 200) return index;
+    // Some albums have one foreground and one blurred copy per unnumbered
+    // slide. Don't invent a position for virtualized, cloned or incomplete sets.
+    const slides = [...slide.parentElement.children].filter(el => el.matches('.dySwiperSlide'));
+    if (slides.length < 2 || slides.length > 200) return;
+    const seen = new Set();
+    for (const item of slides) {
+      if (item.matches('[data-swiper-slide-index],[aria-posinset],[class*="duplicate"]')) return;
+      const photos = [...item.querySelectorAll('img')].filter(el => !getComputedStyle(el).filter.includes('blur('));
+      if (photos.length !== 1) return;
+      const url = URL.parse(visibleImageURL(photos[0]));
+      if (!url || !/^https?:$/.test(url.protocol) || /\/douyinDefault\./i.test(url.pathname) || seen.has(url.pathname)) return;
+      seen.add(url.pathname);
+    }
+    return slides.indexOf(slide) + 1;
+  }
+
+  function douyinPost(image) {
+    const slide = image.closest('.dySwiperSlide');
+    const direct = location.pathname.match(/^\/(note|video)\/(\d{8,32})\/?$/);
+    if (!slide && !/aweme-images/i.test(image.currentSrc)) return;
+    if (image.closest(dyExcluded)) return;
+    const page = URL.parse(location.href);
+    const modal = page?.searchParams.get('modal_id');
+    const post = image.closest(dyPostSelector);
+    const caption = '[data-e2e="video-desc"],[data-e2e="feed-video-desc"],[data-e2e="video-title"],[data-e2e="note-desc"],[data-e2e="video-description"],[class*="video-desc"],[class*="videoDesc"]';
+    // Stop at the first enclosing item, even if this post has no caption.
+    let root = post;
+    if (!root) {
+      for (let el = slide?.parentElement ?? image.parentElement; el && el !== document.body; el = el.parentElement) {
+        if (el.querySelector(caption)) { root = el; break; }
+        if (el.matches('main,#root,[data-e2e="feed-list"]')) break;
+      }
+    }
+    const belongs = node => !node.closest(dyExcluded) && node.closest(dyPostSelector) === post;
+    const unique = selector => {
+      const found = new Set();
+      for (const el of root?.querySelectorAll(selector) ?? []) {
+        if (!belongs(el) || el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
+        const value = douyinCaption(el.innerText || el.textContent);
+        if (value) found.add(value);
+        if (found.size > 1) return;
+      }
+      if (found.size === 1) return found.values().next().value;
+    };
+    const permalink = link => {
+      const url = link && URL.parse(link.href);
+      if (url?.origin !== location.origin) return;
+      return url.pathname.match(/^\/(note|video)\/(\d{8,32})\/?$/)?.slice(1);
+    };
+    let work = permalink(image.closest('a[href]'));
+    const item = image.closest('[data-aweme-id],[data-video-id],[data-item-id]');
+    const id = item && (item.dataset.awemeId || item.dataset.videoId || item.dataset.itemId);
+    if (!work && /^\d{8,32}$/.test(id)) work = ['note', id];
+    if (!work && direct && !modal) work = direct.slice(1);
+    if (!work && root) {
+      const links = [...root.querySelectorAll('a[href*="/note/"],a[href*="/video/"]')].filter(belongs).map(permalink).filter(Boolean);
+      if (links.length && links.every(link => link[1] === links[0][1])) work = links[0];
+    }
+    if (!work && /^\d{8,32}$/.test(modal)) work = ['note', modal];
+    let text = unique(caption);
+    // Some players expose the description only next to the hashtag links.
+    if (!text && root) {
+      const lines = new Set();
+      for (const hash of root.querySelectorAll('a[href*="/hashtag/"],a[href*="/topic/"]')) {
+        if (!belongs(hash) || !hash.innerText.trim().startsWith('#')) continue;
+        for (let el = hash.parentElement; el && el !== root; el = el.parentElement) {
+          if (el.querySelector('img,button,a[href*="/user/"],[data-e2e="video-author"]')) break;
+          const line = douyinCaption(el.innerText);
+          if (line && !line.startsWith('#')) { lines.add(line); break; }
+        }
+      }
+      if (lines.size === 1) text = lines.values().next().value;
+    }
+    if (!text && direct && direct[2] === work?.[1]) {
+      text = douyinCaption(document.title) || douyinCaption(document.querySelector('meta[property="og:title"]')?.content);
+    }
+    text ||= douyinCaption(descriptionForImage(image));
+    const name = text?.replace(/(?:\s*#\s*[^#\s]+)+\s*$/, '').trim() || text;
+    return {
+      name: name?.slice(0, 140), postNote: text,
+      sourceLink: work ? location.origin + '/' + work.join('/') : undefined,
+      postIndex: douyinPosition(slide)
+    };
+  }
+
+  function captureDetails(image) {
+    return (douyin && douyinPost(image)) || { name: descriptionForImage(image), sourceLink: captureLinkForImage(image) };
+  }
+
   let lastContextImage;
   let openTimer;
   let dismissNotice;
@@ -55,7 +161,7 @@
     cancelOpen();
     pointerDrag = undefined;
     imageURL = '';
-    imageSourceLink = undefined; imageName = undefined;
+    imageDetails = undefined;
     collector?.endDrag();
   }
 
@@ -130,8 +236,7 @@
 
   function startImageDrag(image, anchor, native) {
     imageURL = visibleImageURL(image);
-    imageName = imageURL ? descriptionForImage(image) : undefined;
-    imageSourceLink = imageURL ? captureLinkForImage(image) : undefined;
+    imageDetails = imageURL ? captureDetails(image) : undefined;
     if (!imageURL) return;
     cancelOpen();
     if (collector) collector.startDrag(anchor);
@@ -211,7 +316,7 @@
     const nearby = anchor ? document.elementsFromPoint(anchor.x, anchor.y) : [];
     const near = selector => nearby.map(node => node.closest(selector)).find(Boolean);
     let scope = near(articleSelector);
-    let candidates;
+    let candidates, album;
     if (xiaohongshu) {
       const photos = [...document.images].filter(image => xiaohongshuPhotoURL(image) &&
         image.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false);
@@ -239,6 +344,7 @@
       const slides = [...document.querySelectorAll('.dySwiperSlide')];
       const slide = near('.dySwiperSlide') || slides.map(node => ({ node, area: inViewportArea(node) }))
         .filter(entry => entry.area > 0).sort((a, b) => b.area - a.area)[0]?.node;
+      if (slide) album = douyinPost(slide.querySelector('img') ?? slide);
       if (slide) candidates = [...slide.parentElement.querySelectorAll('.dySwiperSlide img')]
         .filter(image => image.closest('.dySwiperSlide').parentElement === slide.parentElement);
       else return { images: [], truncated: false };
@@ -286,13 +392,14 @@
           usedOrdinals.add(index);
           postIndex = index;
         }
-        if (xiaohongshu && xhsNotePath.test(location.pathname) || douyin && (/^\/(?:note|video)\/\d+/.test(location.pathname) || URL.parse(location.href)?.searchParams.has('modal_id'))) {
+        if (douyin) postNote = album?.postNote;
+        else if (xhsNotePath.test(location.pathname)) {
           const fields = ['og:title', 'og:description', 'article:published_time'].map(property =>
             document.querySelector('meta[property="' + property + '"]')?.content?.trim()).filter(Boolean);
           postNote = [...new Set(fields)].join('\n').slice(0, 1800);
         }
       }
-      images.push({ url, postIndex, postNote, pageURL: location.href, sourceLink: captureLinkForImage(image), name: descriptionForImage(image),
+      images.push({ url, postIndex, postNote, pageURL: location.href, sourceLink: album?.sourceLink ?? captureLinkForImage(image), name: album?.name ?? descriptionForImage(image),
         width: image.naturalWidth, height: image.naturalHeight });
     }
     if ((xiaohongshu || douyin) && images.length > 1 && !usedOrdinals.size &&
@@ -333,7 +440,7 @@
     if (sender.id !== chrome.runtime.id) return;
     if (message?.type === 'jiancang:context-image-source') {
       const exactClick = lastContextImage && lastContextImage.url === message.url && performance.now() - lastContextImage.time < 30_000;
-      respond({ name: exactClick ? lastContextImage.name : undefined, sourceLink: exactClick ? lastContextImage.sourceLink : undefined });
+      respond(exactClick ? lastContextImage.details : {});
       return;
     }
     if (message?.type === 'jiancang:reload-ready') {
@@ -392,7 +499,7 @@
   window.addEventListener('contextmenu', event => {
     if (!event.isTrusted || !contextActive()) return;
     const image = event.composedPath().find(node => node instanceof HTMLImageElement);
-    lastContextImage = image ? { name: descriptionForImage(image), url: image.currentSrc, sourceLink: captureLinkForImage(image), time: performance.now() } : undefined;
+    lastContextImage = image ? { details: captureDetails(image), url: image.currentSrc, time: performance.now() } : undefined;
   }, { capture: true, passive: true, signal: inputListeners.signal });
 
   window.addEventListener('pointerup', event => {
@@ -802,7 +909,7 @@
       route = undefined;
       if (!loaded || !usesRules()) return;
       try {
-        const result = await send('route', { kind: imageURL ? 'image' : 'page', url: imageURL || location.href, sourceLink: imageSourceLink });
+        const result = await send('route', { kind: imageURL ? 'image' : 'page', url: imageURL || location.href, sourceLink: imageDetails?.sourceLink });
         if (version === routeVersion) route = result;
       } catch (error) {
         if (version === routeVersion && error.status === 409) route = { error: error.message };
@@ -1096,7 +1203,7 @@
     }
 
     function commitDrop(node) {
-      const payload = { name: imageName, url: imageURL, sourceLink: imageSourceLink, target: captureTarget(dropTargets.get(node)(), node !== well), requestId: requestId() };
+      const payload = { ...imageDetails, url: imageURL, target: captureTarget(dropTargets.get(node)(), node !== well), requestId: requestId() };
       endImageDrag();
       dismiss();
       void saveDroppedImage(payload);

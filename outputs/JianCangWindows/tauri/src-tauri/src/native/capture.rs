@@ -440,7 +440,14 @@ fn metadata(c: &Context, b: &Value, route: &Value) -> Value {
             if n <= 36 {
                 meta["postPosition"] = json!({"key":format!("{site}/{k}"),"index":n})
             }
-            let base = ["postNote", "title", "pageTitle"]
+            // The Douyin collector separates the concise caption from the
+            // original note with its trailing hashtags. Keep the latter intact.
+            let fields = if site == "dy" {
+                ["title", "postNote", "pageTitle"]
+            } else {
+                ["postNote", "title", "pageTitle"]
+            };
+            let base = fields
                 .iter()
                 .find_map(|k| readable_title(string(&b[*k])))
                 .unwrap_or_default();
@@ -793,6 +800,21 @@ mod tests {
         single["batchIndex"] = Value::Null;
         single["title"] = json!("蓝围巾");
         assert_eq!(metadata(&ctx, &single, &Value::Null)["name"], "蓝围巾");
+        let mut feed = json!({
+            "kind":"image", "url":"https://cdn.example.com/opaque~tplv-dy-aweme-images-v2_1920_1440_q75.webp",
+            "pageURL":"https://www.douyin.com/follow", "pageTitle":"抖音图文",
+            "title":"雨后的海岸。", "postNote":"雨后的海岸。#海边", "postIndex":2
+        });
+        assert_eq!(
+            metadata(&ctx, &feed, &Value::Null)["name"],
+            "雨后的海岸。-02"
+        );
+        feed["sourceLink"] = json!("https://www.douyin.com/note/7123456789012345678");
+        let named = metadata(&ctx, &feed, &Value::Null);
+        assert_eq!(named["name"], "雨后的海岸。-02");
+        assert_eq!(named["note"], "雨后的海岸。#海边");
+        assert_eq!(named["sourceURL"], feed["sourceLink"]);
+        assert_eq!(named["postPosition"]["index"], 2);
         request(&ctx, "/v1/locate", &b, &auth).unwrap();
         assert_eq!(ctx.get("locateRequest")["assetId"], saved["assetId"]);
         ctx.call("browser-capture:disconnect", &[json!(true)])

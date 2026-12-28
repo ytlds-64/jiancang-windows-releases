@@ -289,3 +289,25 @@ test('collector forwards image description, page title and separate batch order 
   assert.equal(item.batchIndex, 2);
   assert.equal(item.postIndex, undefined);
 });
+
+test('dragged Douyin feed images retain the active work title, note, position and permalink', async () => {
+  const received = [];
+  const pageURL = 'https://www.douyin.com/follow';
+  const sourceLink = 'https://www.douyin.com/note/7123456789012345678';
+  const save = await worker({ captureToken: 'synthetic' }, (operation, payload, reply) => {
+    if (operation === 'capture-status') return reply({ ok: false }, 404);
+    received.push(payload);
+    return reply({ ok: true, assetId: payload.requestId, target: payload.target });
+  }, { pageURL });
+  await save('targets');
+  await save('image', { url: 'https://cdn.example.com/sample~tplv-dy-aweme-images-v2_1920_1440_q75.webp',
+    sourceLink, target: target(0, 'parent'), name: '雨后的海岸。', postNote: '雨后的海岸。#海边',
+    postIndex: 2, requestId: randomUUID() });
+  const item = received.find(row => row.kind === 'image');
+  assert.equal(item.title, '雨后的海岸。');
+  assert.equal(item.postNote, '雨后的海岸。#海边');
+  assert.equal(item.sourceLink, sourceLink);
+  assert.equal(item.pageURL, pageURL);
+  assert.equal(item.postIndex, 2);
+  assert.equal(item.batchIndex, undefined);
+});

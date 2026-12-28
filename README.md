@@ -1,13 +1,16 @@
 # 见藏 Windows 0.95.1 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.9、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.10、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
 
-## 0.95.1 · 直方图
+## 0.95.1 · 直方图与抖音采集
+
+- 采集扩展 1.4.10 从拖动图片所属的抖音作品获取文案，适配关注流、详情页、右键与批量采集。保留备注的话题，优先使用正文命名。按已有命名设置处理带序号的作品。识别不到具体作品时保留页面来源，不自动改名旧记录。
+- 安装新版后更新原扩展目录，在 Edge 或 Chrome 扩展管理页点击「重新加载」，刷新已打开的抖音页面。需要作品名时选用「标题」命名。
 
 - 点击红、绿、蓝填充区域可独显该通道，再次点击恢复 RGB。遇到色带重合，可直接选上方的通道色点。仍可单独查看亮度分布。
 - 平均亮度、暗部和高光始终按整张图片的缩略采样估算。按透明度加权，以四舍五入到 0–255 的亮度统计 0–63 和 192–255 两个区间。小于 0.1% 的非零值显示为 `<0.1%`，纯中间调图片仍可两项均为零。

@@ -747,6 +747,14 @@ async function toggleCollector(tab) {
   }
 }
 
+// A tab title can lag behind the current post in a single-page feed.
+// Never use an unrelated tab title or a Douyin CDN key for an untitled slide.
+function imagePageTitle(pageURL, imageURL, tabTitle) {
+  const host = URL.parse(pageURL)?.hostname;
+  if (host && /(^|\.)douyin\.com$/i.test(host) && /~tplv-dy-aweme-images/i.test(imageURL)) return '抖音图文';
+  return tabTitle?.slice(0, 180);
+}
+
 function sameOriginPage(value, fallback) {
   const url = httpURL(value);
   return url && new URL(url).origin === new URL(fallback).origin ? url : fallback;
@@ -838,9 +846,9 @@ function browserMessage(message, sender) {
       });
     case 'jiancang:collector-image':
       return capture({ kind: 'image', url: message.url,
-        pageTitle: sender.tab.title?.slice(0, 180),
+        pageTitle: imagePageTitle(pageURL, message.url, sender.tab.title),
         batchIndex: message.batch ? message.batchIndex : undefined,
-        postIndex: message.batch ? message.postIndex : undefined, postNote: message.batch ? message.postNote : undefined,
+        postIndex: message.postIndex, postNote: message.postNote,
         pageURL: message.batch ? sameOriginPage(message.pageURL, pageURL) : pageURL, sourceLink: httpURL(message.sourceLink),
         title: typeof message.name === 'string' ? message.name.slice(0, 140) : undefined,
         target: message.target, requestId: message.requestId },
@@ -866,7 +874,8 @@ async function captureContextImage(info, tab) {
   const pageURL = httpURL(info.frameUrl || info.pageUrl || tab?.url);
   const context = Number.isInteger(clicked.tabId) ? await chrome.tabs.sendMessage(clicked.tabId,
     { type: 'jiancang:context-image-source', url: info.srcUrl }, { frameId: clicked.frameId }).catch(() => null) : null;
-  return capture({ kind: 'image', url: info.srcUrl, pageURL, title: context?.name, pageTitle: tab?.title?.slice(0, 180), sourceLink: httpURL(context?.sourceLink || info.linkUrl) }, clicked);
+  return capture({ kind: 'image', url: info.srcUrl, pageURL, title: context?.name, pageTitle: imagePageTitle(pageURL, info.srcUrl, tab?.title),
+    postIndex: context?.postIndex, postNote: context?.postNote, sourceLink: httpURL(context?.sourceLink || info.linkUrl) }, clicked);
 }
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
