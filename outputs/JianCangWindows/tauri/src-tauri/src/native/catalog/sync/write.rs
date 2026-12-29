@@ -450,7 +450,7 @@ pub(in super::super) fn import(
     collection: Option<&str>,
     path: &Path,
     meta: &Value,
-) -> R<String> {
+) -> R<(String, bool)> {
     let store = Store::read_cached(root, Some(snap))?;
     store.check(e)?;
     if collection.is_some_and(|k| !store.data["collections"][k].is_object()) {
@@ -533,7 +533,8 @@ pub(in super::super) fn import(
     })();
     let _ = fs::remove_file(&temp);
     result?;
-    Ok(digest)
+    let added = store.data["assets"][&digest].is_null();
+    Ok((digest, added))
 }
 
 fn display(field: &str) -> &str {

@@ -1,6 +1,6 @@
 'use strict';
 
-window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, getCollections, getTarget, getDropTarget,
+window.createJianCangLocalIntake = ({ bridge, receipts, getLibraries, getCopyLibraries, getCollections, getTarget, getDropTarget,
   getPreviewScope, hasImportedAsset, onPreviewChange, collectionDragType, onCreated, notify }) => {
   const get = id => document.getElementById(id);
   const createDialog = get('local-create-dialog');
@@ -394,6 +394,7 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
       for (const button of buttons) get(button).disabled = true;
       errorAt('local-import-error', '');
     }
+    const library = getLibraries().find(entry => entry.id === id);
     const names = files.map(file => file?.name).filter(Boolean);
     const preparation = names.length ? {
       targetId: id, collectionId, tasks: names.map(name => ({
@@ -412,8 +413,10 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
       receivePreview(id, result.tasks);
       onPreviewChange();
       lastTarget = id;
-      if (result.skipped) notify(`已跳过 ${result.skipped} 个不可用的项目。`);
-      if (!direct && (references || pendingDrop) && importDialog.open) await open();
+      const received = receipts?.accept(id, result, library);
+      if (!received && result.skipped) notify(`已跳过 ${result.skipped} 个不可用的项目。`);
+      if (received && !direct && importDialog.open && target.value === id) importDialog.close();
+      else if (!direct && (references || pendingDrop) && importDialog.open) await open();
       void updateQueue();
     } catch (error) {
       if (!direct && importDialog.open) errorAt('local-import-error', error?.message);
@@ -526,6 +529,7 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
     void updateQueue();
   });
   bridge.onImportChange?.(ids => {
+    receipts?.changed(ids);
     if (ids.includes(importDialog.open ? target.value : pickTarget()?.id || lastTarget)) void updateQueue();
     for (const id of ids) requestPreview(id);
   });
@@ -765,4 +769,145 @@ window.createJianCangLocalIntake = ({ bridge, getLibraries, getCopyLibraries, ge
   });
 
   return { create, open, updateQueue, previewItems };
+};
+
+// Each native receipt belongs to one enqueue operation, not to the current
+// queue totals. We keep the most recent batches only for this window.
+window.createImportReceipts = ({ browser, bridge, button, getLibrary, inScope, countReady, showBatch, leaveBatch, openQueue }) => {
+  const region = document.createElement('aside');
+  region.className = 'import-receipt';
+  region.setAttribute('aria-label','本次导入');
+  const status = document.createElement('span');
+  status.className = 'intake-result';
+  status.setAttribute('role','status');
+  const action = document.createElement('button');
+  action.className = 'intake-show';
+  const details = button('查看导入队列','tray','intake-queue');
+  const dismiss = button('关闭导入回执','close','intake-dismiss');
+  const previous = button('上一批','chevronLeft','intake-prev');
+  const next = button('下一批','chevronRight','intake-next');
+  const progress = document.createElement('span');
+  progress.className = 'intake-meter';
+  progress.setAttribute('aria-hidden','true');
+  region.append(progress, previous, status, next, details, action, dismiss);
+  region.hidden = true;
+  browser.append(region);
+  const batches = [];
+  let current, focused;
+  function valid(b) {
+    const entry = getLibrary(b.id);
+    return entry && entry.root === b.root && entry.libraryId === b.libraryId;
+  }
+  const available = () => batches.filter(b => valid(b) && inScope(b.id));
+  function display() {
+    const items = available();
+    if (!items.includes(current)) current = items.at(-1);
+    const b = focused || current;
+    region.hidden = !b;
+    if (!b) return;
+    const index = items.indexOf(b);
+    previous.hidden = next.hidden = !!focused || items.length < 2;
+    previous.disabled = index <= 0;
+    next.disabled = index >= items.length - 1;
+    const r = b.result;
+    const cancelled = b.total-r.pending-r.failed-r.added-r.duplicates;
+    const counts = r.pending ? (r.paused ? '已暂停 ' : '正在导入 ') + (b.total-r.pending)+' / '+b.total :
+      ['新增 '+r.added, '重复 '+r.duplicates, '失败 '+r.failed, cancelled>0 && '取消 '+cancelled,
+       b.skipped>0 && '跳过 '+b.skipped].filter(Boolean).join(' · ');
+    const message = b.error || (focused ? '本批新增 '+r.added+' 项' : counts);
+    if (status.textContent !== message) status.textContent = message;
+    status.title = b.name + ' · ' + counts;
+    details.hidden = dismiss.hidden = !!focused;
+    details.title = '查看「'+b.name+'」导入队列';
+    progress.hidden = !!focused || !r.pending || !!b.error;
+    progress.style.transform = 'scaleX('+((b.total-r.pending)/b.total)+')';
+    region.classList.toggle('is-batch',!!focused);
+    action.hidden = !focused && !b.error && (!!r.pending || !r.added);
+    action.textContent = focused ? '返回原处' : b.error ? '重试' : '只看本批';
+    action.disabled = !focused && !b.error && !r.pending && !!r.added && !countReady(b);
+    action.title = action.disabled ? '等待新增素材出现在图库中' : action.textContent;
+    action.setAttribute('aria-label',action.textContent);
+  }
+  function select(by) {
+    const items = available();
+    current = items[items.indexOf(current)+by] ?? current;
+    display();
+  }
+  previous.onclick = () => select(-1);
+  next.onclick = () => select(1);
+  function forget(b) {
+    if (!b) return;
+    clearTimeout(b.timer);
+    const i = batches.indexOf(b);
+    if (i>=0) batches.splice(i,1);
+    display();
+  }
+  dismiss.onclick = () => forget(current);
+  details.onclick = () => {
+    if (current && valid(current)) openQueue(current.id, !!current.result.failed);
+  };
+  action.onclick = () => {
+    if (focused) { leaveBatch(); return; }
+    if (!current || !valid(current)) { display(); return; }
+    if (current.error) { refresh(current); return; }
+    if (!current.result.pending && countReady(current)) {
+      focused = current;
+      display();
+      showBatch(focused);
+    }
+  };
+  async function refresh(b) {
+    if (!batches.includes(b)) return;
+    if (!valid(b)) { forget(b); return; }
+    if (b.reading) { b.again=true; return; }
+    b.reading = true;
+    clearTimeout(b.timer);
+    try {
+      const r = await bridge.importTasks(b.id,{batchReceipt:b.batch});
+      if (!batches.includes(b)) return;
+      if (r?.expired || !valid(b)) { forget(b); return; }
+      if (!r?.ok || r.targetId !== b.id || r.batchId !== b.batch || (r.libraryId ?? null) !== (b.libraryId ?? null) ||
+          r.total !== b.total || ![r.added,r.duplicates,r.failed,r.pending].every(n=>Number.isSafeInteger(n)&&n>=0) ||
+          r.added+r.duplicates+r.failed+r.pending>r.total ||
+          (!r.pending && (!Array.isArray(r.newIds) || r.newIds.length !== r.added))) {
+        throw Error();
+      }
+      b.result = r;
+      b.error = '';
+    } catch { b.error = '暂未取得导入结果'; }
+    finally {
+      b.reading = false;
+      if (batches.includes(b)) {
+        display();
+        // The native queue emits changes. A low-frequency check covers a
+        // missed final notification, without polling a completed batch.
+        if (b.again || b.result.pending && !b.result.paused && !b.error) {
+          b.timer = setTimeout(()=>refresh(b), b.again ? 50 : 1500);
+        }
+        b.again = false;
+      }
+    }
+  }
+  function accept(id,result,library) {
+    if (!library || !result.batchId || !result.queued || !valid(library)) return false;
+    const b = {id,root:library.root,libraryId:library.libraryId,name:library.name||'素材库',
+      batch:result.batchId,total:result.queued,skipped:result.skipped||0,
+      result:{added:0,pending:result.queued,failed:0,duplicates:0}};
+    if (batches.length >= 12) forget(batches[0]);
+    batches.push(b);
+    current = b;
+    display();
+    void refresh(b);
+    return true;
+  }
+  function changed(ids) {
+    for (const b of batches) {
+      if (ids.includes(b.id) && (b.error || b.result.pending || b.result.failed)) void refresh(b);
+    }
+  }
+  function returned() {
+    focused = null;
+    display();
+  }
+  return {accept,changed,display,returned};
 };

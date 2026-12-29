@@ -114,7 +114,7 @@ fn run_next(c: &Context) -> Result<bool, String> {
         save(c, q)?;
         t
     };
-    let result = do_import(c, &task);
+    let result = import_outcome(c, &task);
     let _g = c.intake_lock.lock().map_err(|_| BUSY)?;
     let mut q = queue(c)?;
     let list = q["tasks"].as_array_mut().ok_or(INVALID)?;
@@ -123,8 +123,10 @@ fn run_next(c: &Context) -> Result<bool, String> {
         .find(|v| v["id"] == task["id"])
         .ok_or(INVALID)?;
     let mut remove = None;
+    let mut completed = None;
     match result {
-        Ok(asset) => {
+        Ok((asset, added)) => {
+            completed = Some((asset["id"].clone(), added));
             t["resultId"] = asset["id"].clone();
             t["status"] = json!("done");
             t["error"] = Value::Null;
@@ -160,6 +162,9 @@ fn run_next(c: &Context) -> Result<bool, String> {
     });
     list.reverse();
     save(c, q)?;
+    if let Some((asset_id, added)) = completed {
+        record_completion(c, &task, asset_id, added);
+    }
     if let Some(p) = remove {
         let _ = fs::remove_file(p);
     }
@@ -278,6 +283,9 @@ pub(super) fn image_ext(bytes: &[u8]) -> Result<&'static str, String> {
     })
 }
 pub(super) fn do_import(c: &Context, t: &Value) -> Answer {
+    import_outcome(c, t).map(|(asset, _)| asset)
+}
+fn import_outcome(c: &Context, t: &Value) -> Result<(Value, bool), String> {
     let reg = string(&t["targetId"]);
     let src = &t["source"];
     let mut col = t["collectionId"].as_str().map(str::to_owned);
@@ -381,7 +389,7 @@ pub(super) fn do_import(c: &Context, t: &Value) -> Answer {
             col = Some(r["id"].as_str().ok_or(INVALID)?.into())
         }
     }
-    let answer = l.import_with(reg, col.as_deref(), &p, &meta);
+    let answer = l.import_with_receipt(reg, col.as_deref(), &p, &meta);
     drop(tmp);
     answer
 }
@@ -464,7 +472,82 @@ fn append(q: &mut Value, reg: &str, col: &Value, lib: &Value, items: Vec<Value>)
         tasks.push(public(&t));
         list.push(t)
     }
-    Ok(json!({"ok":true,"queued":tasks.len(),"skipped":0,"tasks":tasks}))
+    Ok(json!({"ok":true,"queued":tasks.len(),"skipped":0,"batchId":batch,"tasks":tasks}))
+}
+
+// Session-only receipts complement the 100-row queue history. No source paths
+// or extra catalog snapshots are retained. Callers serialize with intake_lock.
+const RECEIPTS: &str = "intake:receipts:v1";
+fn begin_receipt(c: &Context, reg: &str, batch: &Value, total: &Value, lib: &Value) {
+    let Ok(mut cache) = c.cache.lock() else {
+        return;
+    };
+    let value = cache.entry(RECEIPTS.into()).or_insert_with(|| json!([]));
+    let Some(recent) = value.as_array_mut() else {
+        return;
+    };
+    if recent.len() >= 12 {
+        recent.remove(0);
+    }
+    recent.push(
+        json!({"targetId":reg,"batchId":batch,"total":total,"libraryId":lib,
+        "newIds":[],"duplicates":0}),
+    );
+}
+fn record_completion(c: &Context, t: &Value, asset: Value, added: bool) {
+    let Ok(mut cache) = c.cache.lock() else {
+        return;
+    };
+    let Some(recent) = cache.get_mut(RECEIPTS).and_then(Value::as_array_mut) else {
+        return;
+    };
+    let Some(receipt) = recent
+        .iter_mut()
+        .find(|r| r["targetId"] == t["targetId"] && r["batchId"] == t["batchId"])
+    else {
+        return;
+    };
+    if added {
+        if let Some(ids) = receipt["newIds"].as_array_mut() {
+            ids.push(asset);
+        }
+    } else {
+        receipt["duplicates"] = json!(receipt["duplicates"].as_u64().unwrap_or(0) + 1);
+    }
+}
+fn receipt(c: &Context, reg: &str, batch: &str) -> Answer {
+    let _guard = c.intake_lock.lock().map_err(|_| BUSY)?;
+    let cache = c.cache.lock().map_err(|_| BUSY)?;
+    let Some(receipt) = cache
+        .get(RECEIPTS)
+        .and_then(Value::as_array)
+        .and_then(|recent| {
+            recent
+                .iter()
+                .find(|r| r["targetId"] == reg && r["batchId"] == batch)
+        })
+    else {
+        return Ok(json!({"ok":false,"expired":true}));
+    };
+    let queue = cache.get("intake").ok_or(INVALID)?;
+    let mut pending = 0;
+    let mut failed = 0;
+    for task in rows(&queue["tasks"])
+        .iter()
+        .filter(|v| v["targetId"] == reg && v["batchId"] == batch)
+    {
+        match string(&task["status"]) {
+            "pending" | "running" => pending += 1,
+            "failed" => failed += 1,
+            _ => (),
+        }
+    }
+    Ok(
+        json!({"ok":true,"targetId":reg,"batchId":batch,"libraryId":receipt["libraryId"],
+        "total":receipt["total"],"pending":pending,"failed":failed,"paused":queue["paused"][reg]==true,
+        "duplicates":receipt["duplicates"],"added":rows(&receipt["newIds"]).len(),
+        "newIds":if pending==0 { &receipt["newIds"] } else { &Value::Null }}),
+    )
 }
 pub(super) fn enqueue(c: &Context, reg: &str, col: &Value, items: Vec<Value>) -> Answer {
     let lib = c.library()?.entry(reg)?["libraryId"].clone();
@@ -472,6 +555,7 @@ pub(super) fn enqueue(c: &Context, reg: &str, col: &Value, items: Vec<Value>) ->
     let mut q = queue(c)?;
     let out = append(&mut q, reg, col, &lib, items)?;
     save(c, q)?;
+    begin_receipt(c, reg, &out["batchId"], &out["queued"], &lib);
     Ok(out)
 }
 pub(super) fn buffered(c: &Context, bytes: &[u8], name: &str) -> Answer {
@@ -857,6 +941,9 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
             return enqueue(c, reg, y, src);
         }
         "local-import:list" => {
+            if let Some(batch) = y["batchReceipt"].as_str() {
+                return receipt(c, reg, batch);
+            }
             let q = queue(c)?;
             let mut tasks = vec![];
             let mut summary = json!({"pending":0,"running":0,"failed":0,"done":0});
@@ -942,6 +1029,42 @@ mod tests {
             .clone();
         c.set("intake", legacy::queue(&c.profile).unwrap());
         (d, c, reg)
+    }
+    #[test]
+    fn receipt_survives_history_limit_and_rejects_other_targets() {
+        let (_d, c, reg) = fixture();
+        let batch = json!("test-batch");
+        begin_receipt(&c, string(&reg), &batch, &json!(154), &json!("library-a"));
+        let task = json!({"targetId":reg,"batchId":batch});
+        for index in 0..150 {
+            record_completion(&c, &task, json!(index.to_string()), true);
+        }
+        record_completion(&c, &task, json!("13"), false);
+        c.set(
+            "intake",
+            json!({"tasks":[
+                {"targetId":reg,"batchId":batch,"status":"pending"},
+                {"targetId":reg,"batchId":batch,"status":"failed"},
+                {"targetId":reg,"batchId":"other","status":"failed"}
+            ]}),
+        );
+        let read = || {
+            c.call(
+                "local-import:list",
+                &[reg.clone(), json!({"batchReceipt":batch})],
+            )
+            .unwrap()
+        };
+        let waiting = read();
+        assert_eq!(waiting["pending"], 1);
+        assert_eq!(waiting["failed"], 1);
+        assert_eq!(waiting["duplicates"], 1);
+        assert!(waiting["newIds"].is_null());
+        c.set("intake", json!({"tasks":[]}));
+        let done = read();
+        assert_eq!(done["added"], 150);
+        assert_eq!(done["newIds"][149], "149");
+        assert_eq!(receipt(&c, "other", "test-batch").unwrap()["expired"], true);
     }
     #[test]
     fn gallery_excludes_unlinked_history_after_restart() {

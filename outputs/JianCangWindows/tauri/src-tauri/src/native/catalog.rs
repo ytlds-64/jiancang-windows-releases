@@ -697,6 +697,18 @@ impl Catalog {
         path: &Path,
         metadata: &Value,
     ) -> R<Value> {
+        self.import_with_receipt(reg, collection, path, metadata)
+            .map(|(asset, _)| asset)
+    }
+    // Determine insertion in the same write transaction, before a concurrent
+    // library refresh can make a new item look like a duplicate.
+    pub fn import_with_receipt(
+        &mut self,
+        reg: &str,
+        collection: Option<&str>,
+        path: &Path,
+        metadata: &Value,
+    ) -> R<(Value, bool)> {
         self.writable(reg)?;
         let mut info = if metadata.is_object() {
             metadata.clone()
@@ -714,7 +726,7 @@ impl Catalog {
         if !path.is_absolute() || !path.symlink_metadata().map_err(err)?.is_file() {
             return Err(UNSAFE.into());
         }
-        let asset = match s(&entry["kind"]) {
+        let (asset, added) = match s(&entry["kind"]) {
             "local" => local::import(&root, entry, collection, path, metadata)?,
             "jiancang" => sync::import(
                 &self.profile,
@@ -728,7 +740,7 @@ impl Catalog {
             _ => return Err("不能将素材直接写入 Eagle 库。".into()),
         };
         self.refresh(reg)?;
-        self.asset(reg, &asset)
+        Ok((self.asset(reg, &asset)?, added))
     }
     pub fn mutate(&mut self, reg: &str, cmd: &Value) -> R<Value> {
         self.writable(reg)?;

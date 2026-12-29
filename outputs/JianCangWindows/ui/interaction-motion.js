@@ -70,10 +70,17 @@
     play(label, [{ opacity: .36, translate: direction * 8 + 'px 0' }, { opacity: 1, translate: '0 0' }], 172);
     play(count, [{ scale: '.93', opacity: .68 }, { scale: '1.04', offset: .6 }, { scale: '1', opacity: 1 }], 184);
   }
+  let resultText;
   function results(container) {
-    if (reduced.matches || !container?.isConnected) return;
-    // Keep the grid visible and its scroll anchor stationary while typing.
-    play(container,[{opacity:.86},{opacity:1}],175);
+    if (!container?.isConnected) return;
+    const counter = document.getElementById('gallery-count');
+    if (!counter) return;
+    const next = counter.textContent;
+    // The virtualized grid already moves matching cards. Keep the gallery
+    // at full contrast and acknowledge only the committed count here.
+    if (resultText === next) return;
+    resultText = next;
+    play(counter, [{opacity:.58,translate:'0 2px'},{opacity:1,translate:'0 0'}], 165);
   }
   // Virtualization already computes visibility. Never read image geometry,
   // animate overscan rows or allocate a second observer for the gallery.

@@ -408,7 +408,7 @@ pub(super) fn import(
     collection: Option<&str>,
     path: &Path,
     meta: &Value,
-) -> R<String> {
+) -> R<(String, bool)> {
     let (_lock, mut m, stamp) = locked(root, e)?;
     let job = meta["jobId"]
         .as_str()
@@ -417,7 +417,7 @@ pub(super) fn import(
         .unwrap_or_else(id);
     let k = sha256(format!("{}\0{}", s(&e["libraryId"]), job).as_bytes());
     if m["assets"].get(&k).is_some() {
-        return Ok(k);
+        return Ok((k, false));
     }
     if collection.is_some_and(|c| m["collections"].get(c).is_none()) {
         return Err(STALE.into());
@@ -454,7 +454,7 @@ pub(super) fn import(
         publish(&st, &dest)?
     }
     commit(root, &mut m, &stamp)?;
-    Ok(k)
+    Ok((k, true))
 }
 fn membership(m: &Value, list: &[Value]) -> R<Value> {
     let mut seen = HashSet::new();

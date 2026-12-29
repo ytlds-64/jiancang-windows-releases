@@ -314,3 +314,27 @@ test('verified projection patches sparse rows while indexing and rebinds rating-
   await until(()=>engine.prepare(terms));
   assert.equal(calls.filter(r=>r.op==='reset').length,2);
 });
+
+test('revisiting a query reuses at most four bitsets, invalidates edited rows and never crosses catalogs', async () => {
+  const {run, calls} = reference();
+  const assets = database();
+  const index = scripts({}).createJianCangSearchIndex(run, a => a.name);
+  const search = text => index.prepare([{text, excluded:false}]);
+  const count = () => calls.filter(c => c.op === 'query').length;
+  index.setAssets(assets);
+  for (const term of ['素材','素材1','素材12','素材123']) await until(() => search(term));
+  assert.equal(count(), 4);
+  assert.equal(search('素材1')(assets[12], '素材12'), true);
+  await until(() => search('素材9'));
+  assert.equal(count(), 5);
+  assert.equal(search('素材1')(assets[3], '素材3'), false);
+  assert.equal(search('素材'), null);
+  await until(() => search('素材'));
+  assert.equal(count(), 6);
+  assets[12].name = '风景';
+  assert.equal(search('素材1')(assets[12], '风景'), undefined);
+  await until(() => search('素材1')?.(assets[12], '风景') === false);
+  assert.equal(search('素材9'), null);
+  index.setAssets(database());
+  assert.equal(search('素材1'), null);
+});

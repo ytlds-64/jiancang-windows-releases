@@ -93,3 +93,32 @@ dialog.local-import-dialog .local-intake-actions :is(button, label),
 .sync-write-description { margin: 0; color: var(--muted); line-height: 1.55; }
 .sync-write-location { display: grid; gap: 8px; }
 .sync-write-actions { justify-content: flex-end; }
+
+/* Keep the receipt out of gallery layout, even when the count changes. */
+.import-receipt {
+  position:absolute; z-index:6; bottom:18px; left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:4px; padding:5px 6px 5px 10px;
+  width:max-content; max-width:calc(100% - 22px); background:var(--paper); color:var(--ink);
+  border:1px solid var(--line); border-radius:12px; overflow:hidden;
+  box-shadow:0 4px 20px #0002,0 1px 4px #0001; font-size:12px; font-variant-numeric:tabular-nums;
+}
+.import-receipt [hidden], .import-receipt[hidden], .browser.is-viewing .import-receipt { display:none; }
+.browser:has(.picking-tray.is-open) .import-receipt { bottom:93px; }
+.browser:has(.picking-tray.is-open :is(.pick-preview,.pick-receipt,.pick-destinations):not([hidden])) .import-receipt { visibility:hidden; }
+.intake-result { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.import-receipt button {
+  flex:0 0 auto; min-width:24px; min-height:25px; padding:3px; border:0; border-radius:6px;
+  display:grid; place-items:center; background:transparent; color:var(--muted); font:inherit;
+}
+.import-receipt button svg { width:16px; height:16px; }
+.import-receipt button:enabled:hover { background:var(--hover); color:var(--ink); }
+.import-receipt .intake-show { padding-inline:8px; color:var(--active-ink); background:var(--accent-tint); }
+.import-receipt.is-batch { padding-inline:12px 5px; gap:10px; }
+.intake-meter { position:absolute; bottom:0; left:0; width:100%; height:2px; background:var(--accent); transform-origin:left; }
+@media (prefers-reduced-motion:no-preference) {
+  .import-receipt { animation:intake-reveal .18s cubic-bezier(.2,.76,.24,1); transition:bottom .18s ease; }
+  .intake-meter { transition:transform .2s ease; }
+  .import-receipt button { transition:background-color .14s ease, scale .12s ease; }
+  .import-receipt button:enabled:active { scale:.95; }
+  @keyframes intake-reveal { from { opacity:0; translate:0 6px; } }
+}

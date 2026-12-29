@@ -403,6 +403,7 @@ function captureSearchOrigin() {
   return active;
 }
 function resetSearchGallery() {
+  leaveImportedBatch();
   const active = captureSearchOrigin();
   const restore = active ? null : searchOrigin;
   if (!active) searchOrigin = null;
@@ -586,7 +587,20 @@ const backupTools = window.createJianCangLocalBackup({ bridge, notify: showToast
 const cloudTools = window.createJianCangCloudOriginals({ bridge, getLibraries: cloudLibraries, notify: showToast });
 const storageTools = window.createJianCangStorageManagement({ bridge, notify: showToast });
 const syncConflicts = window.createJianCangSyncConflicts({ bridge, notify: showToast });
-const intake = window.createJianCangLocalIntake({ bridge, getLibraries: writableLibraries, getCopyLibraries: copyDestinations, getCollections: localCollections,
+let importFocus = null;
+const importReceipts = window.createImportReceipts({
+  browser, bridge, button: makeIconAction,
+  getLibrary: id => state.libraries.find(entry => entry.id === id),
+  inScope: id => scopeId === null || scopeId === id,
+  countReady: b => b.result.newIds?.some(id => {
+    const asset = assetById.get(collectionKey(b.id, id));
+    return asset && !asset.trashed;
+  }),
+  showBatch: showImportedBatch,
+  leaveBatch: () => leaveImportedBatch(true),
+  openQueue: (libraryId, showFailures) => void intake.open({ libraryId, showFailures }),
+});
+const intake = window.createJianCangLocalIntake({ bridge, receipts: importReceipts, getLibraries: writableLibraries, getCopyLibraries: copyDestinations, getCollections: localCollections,
   getTarget: localTarget, getDropTarget: currentLibraryTarget, getPreviewScope: importPreviewScope,
   hasImportedAsset: hasImportPreviewResult, onPreviewChange: scheduleImportPreviews,
   collectionDragType, onCreated(next, id) {
@@ -956,7 +970,53 @@ function localTarget() {
   return context && isWritable(state.libraries.find(entry => entry.id === context.id)) ? context : null;
 }
 
+// A temporary projection of the same catalog. Do not serialize, clear or
+// re-run the user's search, smart collection or visual comparison on return.
+function showImportedBatch(batch) {
+  assetFilters.close();
+  assetSearch.close();
+  importFocus = {
+    id: batch.id, root: batch.root, libraryId: batch.libraryId,
+    keys: batch.result.newIds.map(id => collectionKey(batch.id, id)),
+    ids: currentSelectionIds(), primary: selectedId, anchor: batchAnchor, restoreFocus,
+    bookmark: continuous.bookmark(), nav: captureNavigation(), section, collectionId,
+  };
+  storeAssetSelection(new Set(), null);
+  restoreFocus = null;
+  batchAnchor = null;
+  section = 'all';
+  collectionId = null;
+  scrollingGallery.scrollTop = 0;
+  renderGallery({ animate: false });
+  renderNavigationHistory();
+  window.jcInteractions.results(scrollingGallery);
+}
+
+function leaveImportedBatch(restore = false) {
+  if (!importFocus) return false;
+  const saved = importFocus;
+  importFocus = null;
+  importReceipts.returned();
+  section = saved.section;
+  collectionId = saved.collectionId;
+  if (collectionId !== null && !directories.has(collectionId)) {
+    section = 'all';
+    collectionId = null;
+  }
+  storeAssetSelection(saved.ids, saved.primary);
+  batchAnchor = saved.anchor;
+  restoreFocus = saved.restoreFocus;
+  renderNavigationHistory();
+  if (restore && browseCatalog) {
+    renderGallery({ animate: false });
+    continuous.restoreBookmark(saved.bookmark);
+    window.jcInteractions.results(scrollingGallery);
+  }
+  return true;
+}
+
 function importPreviewScope() {
+  if (importFocus) return undefined;
   if (!browseCatalog || !plainBrowseView() || smart.active) return undefined;
   if (section === 'all') {
     return { ids: writableLibraries().map(entry => entry.id).filter(id => scopeId === null || id === scopeId) };
@@ -1276,6 +1336,7 @@ function useFilterValues(value, { keepComparison = false } = {}) {
 }
 
 function captureNavigation() {
+  if (importFocus) return importFocus.nav;
   const view = captureView();
   if (!view) return null;
   return { view, smartId: smart.active?.id ?? null, beforeSmart, selectedId,
@@ -1315,10 +1376,12 @@ function canRestoreNavigation(view, loaded = new Map(catalogEntries().map(entry 
 }
 
 function renderNavigationHistory() {
-  for (const direction of ['back', 'forward']) byId(`browse-${direction}`).disabled = availableNavigationIndex(direction) < 0;
+  for (const direction of ['back', 'forward']) byId(`browse-${direction}`).disabled =
+    !(importFocus && direction === 'back') && availableNavigationIndex(direction) < 0;
 }
 
 function goFromNavigationHistory(direction) {
+  if (direction === 'back' && leaveImportedBatch(true)) return;
   const index = availableNavigationIndex(direction);
   if (index < 0) return;
   const [next] = navigationHistory[direction].splice(index);
@@ -1328,6 +1391,7 @@ function goFromNavigationHistory(direction) {
 }
 
 function restoreNavigation(next, direction = 'back', opposite = 'forward') {
+  leaveImportedBatch();
   rememberWorkspace();
   assetFilters.close();
   assetSearch.close();
@@ -1369,6 +1433,7 @@ function restoreNavigation(next, direction = 'back', opposite = 'forward') {
 }
 
 function applySmartCollection(item) {
+  leaveImportedBatch();
   const saved = item.criteria;
   const entries = catalogEntries();
   if (saved.scopeId && !entries.some(entry => entry.libraryId === saved.scopeId)) {
@@ -1592,6 +1657,7 @@ function plainBrowseView() {
 }
 
 function rememberWorkspace() {
+  if (importFocus) return;
   clearTimeout(workspaceSaveTimer);
   if (!browseCatalog || workspaceRestorePending || smart.active || workspace.hidden) return;
   const old = savedWorkspaces.read(scopeId);
@@ -1601,6 +1667,7 @@ function rememberWorkspace() {
 }
 
 function saveLastSession() {
+  if (importFocus) return;
   clearTimeout(sessionSaveTimer);
   sessionSaveTimer = null;
   if (!desktopWorkspace || !browseCatalog || workspaceRestorePending || workspace.hidden || visual.comparison) return;
@@ -1748,6 +1815,14 @@ function updateProjectedAssets(next,writable,allowDelta,refreshVisual,ordinals) 
 }
 
 function setState(next, { scopeChanged = false, navigationBookmark = null } = {}) {
+  if (importFocus) {
+    const entry = next.libraries.find(e => e.id === importFocus.id);
+    if (scopeChanged || !entry || entry.root !== importFocus.root || entry.libraryId !== importFocus.libraryId) {
+      if (!scopeChanged) navigationBookmark ??= importFocus.bookmark;
+      catalogProjection.delete(importFocus.id);
+      leaveImportedBatch();
+    }
+  }
   state = next;
   void window.tagMemory?.load(next.libraries);
   void syncedCovers.refresh();
@@ -1818,6 +1893,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
     visibleImports = intake.previewItems();
   }
   lastCatalogKey = connected ? key : null;
+  importReceipts.display();
   pickingTray.refresh();
   renderNavigationHistory();
   renderLocalControls();
@@ -1845,6 +1921,7 @@ function flushDeferredLibraryState() {
 }
 
 function resetScopeNavigation({ clearExpanded = true } = {}) {
+  leaveImportedBatch();
   searchOrigin = null;
   closeViewer({ restore: false });
   endBatchSelection();
@@ -1856,6 +1933,7 @@ function resetScopeNavigation({ clearExpanded = true } = {}) {
 }
 
 function selectScope(id, { record = true } = {}) {
+  leaveImportedBatch();
   const leavingSmart = !!smart.active;
   if (record && (scopeId !== id || leavingSmart)) recordNavigation();
   if (scopeId !== id && !leavingSmart) rememberWorkspace();
@@ -2846,6 +2924,7 @@ function makeNavRow(title, icon, count, current, handler) {
 }
 
 function selectView(nextSection, nextCollection = null, { record = true } = {}) {
+  leaveImportedBatch();
   const activeRow = '.navigation-row.is-current';
   const oldRow = !reduceMotion.matches && librarySidebar.querySelector(activeRow);
   const prior = oldRow && (oldRow.querySelector('.nav-highlight') || oldRow).getBoundingClientRect();
@@ -3832,10 +3911,10 @@ function galleryTitle() {
   }
   breadcrumbs.hidden = parentNames.length === 0;
   breadcrumbs.textContent = parentNames.reverse().join(' / ');
-  title.textContent = visual.comparison ? '相似图片'
+  title.textContent = importFocus ? '本次新增' : visual.comparison ? '相似图片'
     : smart.active?.name || folder?.name || sections.find(view => view.id === section)?.title || '全部素材';
   title.title = [breadcrumbs.textContent, title.textContent].filter(Boolean).join(' / ');
-  desktopWorkspace?.rename(title.textContent);
+  if (!importFocus) desktopWorkspace?.rename(title.textContent);
 }
 
 function updatePositions(positions, rows, previous) {
@@ -3852,14 +3931,16 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   pendingIndexFrame = 0;
   scheduleSessionSave();
   if (!browseCatalog) return;
-  if (!searchOrigin && searchInput.value.trim()) captureSearchOrigin();
+  if (!importFocus && !searchOrigin && searchInput.value.trim()) captureSearchOrigin();
   cancelMarquee();
   galleryTitle();
   byId('sort-select').querySelector('option[value="recent"]').textContent = section === 'recent' ? '最近查看' : '最近添加';
   // Switching grouping off clears its projection. Capture those covers first.
   let stackCovers = animateStacks && !photoStacks.enabled ? photoStacks.memberCovers() : null;
   const previousRows = visibleAssets;
-  visibleAssets = photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
+  visibleAssets = importFocus
+    ? photoStacks.project(importFocus.keys.map(id => assetById.get(id)).filter(asset => asset && !asset.trashed), true)
+    : photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
   if (animateStacks && photoStacks.enabled) stackCovers = photoStacks.memberCovers();
   updatePositions(visiblePositions, visibleAssets, previousRows);
   if (batchMode) {
@@ -3947,14 +4028,14 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
   const counter=byId('gallery-count');
   counter.textContent = `${counts.format(presented.length)} 份${unavailableText}${retentionText}${pdfStatus}`;
   counter.removeAttribute('title');
-  const comparison=visual.comparison;
+  const comparison=!importFocus && visual.comparison;
   if(comparison){
     const remaining=(comparison.unanalyzed || 0)+(comparison.awaiting || 0);
     const scope=counts.format(comparison.scopeCount || 0);
     counter.title='检索范围 '+scope+' 张 · 参考原图不重复列出 · 按匹配度展开所有命中';
     if(!comparison.pending && presented.length<5) counter.append(' · 范围 '+scope+' 张');
     if(remaining) counter.append(' · '+counts.format(remaining)+' 张待分析');
-  } else if(searchInput.value.trim() || visual.active){
+  } else if(!importFocus && (searchInput.value.trim() || visual.active)){
     let hidden=0;
     for(const size of photoStacks.badges.values())if(size>1)hidden+=size-1;
     if(hidden){
@@ -3973,6 +4054,10 @@ function renderEmptyResults(empty) {
   const element = byId('empty-results');
   element.hidden = !empty;
   if (!empty) return;
+  if (importFocus) {
+    element.replaceChildren(glyph('tray'), node('h2', '', '本批新增素材已移除或暂不可用'));
+    return;
+  }
   const filtered = searchInput.value.trim().length > 0 || assetFilters.activeCount > 0 || visual.active;
   const progress = pdfTextIndex.progress();
   const comparison = visual.comparison;
@@ -7369,6 +7454,7 @@ function renderInspector() {
 }
 
 function resetGallery() {
+  leaveImportedBatch();
   closeViewer({ restore: false });
   scrollingGallery.scrollTop = 0;
   renderGallery();
@@ -7714,6 +7800,7 @@ document.addEventListener('keydown', event => {
     }
   }
   if (event.key === 'Escape') {
+    if (!viewer && leaveImportedBatch(true)) { event.preventDefault(); return; }
     if (document.activeElement === searchInput && searchInput.value) {
       assetSearch.restore('', assetSearch.field);
       resetSearchGallery();

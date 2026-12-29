@@ -119,11 +119,21 @@
       asset => normalizedText(asset, 'all'));
     // Only build excerpts for mounted cards. Search and match offsets use
     // the same normalized string, never indices into a different original.
+    // All mounted rows share the same parser and visual matchers. Never
+    // cache the evidence itself here, as notes or OCR can arrive mid-search.
+    let excerptQuery, excerptToken, excerptPicture, excerptDirect;
     function excerpt(asset) {
-      const token = searchTerms(input.value).find(t => !t.excluded);
+      if (excerptQuery !== input.value) {
+        excerptQuery = input.value;
+        excerptToken = searchTerms(excerptQuery).find(t => !t.excluded);
+        excerptPicture = excerptToken && pictureMatcher(excerptToken);
+        excerptDirect = excerptToken && !excerptToken.literal &&
+          window.jianCangCuration?.directMatcher?.(excerptToken.text);
+      }
+      const token = excerptToken;
       const term = token?.text;
       if (!term) return null;
-      const picture = (field==='all' || field==='picture') && pictureMatcher(token)(asset,visualRecord?.(asset));
+      const picture = (field==='all' || field==='picture') && excerptPicture(asset,visualRecord?.(asset));
       const rows = [['name', asset.name], ['tags', ...(asset.tags ?? []), window.tagMemory?.searchText(asset, asset.sourceLibraryId)],
         ['note', asset.note], ['source', asset.sourceURL], ['site', sourceSite(asset.sourceURL)],
         ['extension', asset.extension], ['library', asset.sourceName], ['ocr', recognizedText(asset)]];
@@ -139,7 +149,7 @@
             after: Array.from(text.slice(i + term.length, i + term.length + 80)).slice(0, 34).join('') };
         }
       }
-      if (picture || field === 'all' && !token.literal && window.jianCangCuration?.directMatcher?.(term)?.(asset, visualRecord?.(asset))) {
+      if (picture || field === 'all' && excerptDirect?.(asset, visualRecord?.(asset))) {
         return { label: '画面', before: '', hit: term, after: '' };
       }
       const pdf = pdfMatch?.(asset);
@@ -194,7 +204,7 @@
       triggerLabel.textContent = label;
       triggerLabel.hidden = field === 'all';
       trigger.setAttribute('aria-label', `搜索范围（${label}）和最近搜索`);
-      trigger.title = '搜索范围和最近搜索（↓）';
+      trigger.title = recent.length ? '↓ 搜索范围 · ↑ 最近搜索' : '↓ 搜索范围';
       trigger.dataset.scoped = String(field !== 'all');
       input.placeholder = field === 'all' ? '搜索素材或拖入参考图' : `搜索${label}`;
       for (const button of scopes) button.setAttribute('aria-pressed', String(button.dataset.searchField === field));
@@ -222,6 +232,7 @@
         .slice(0, maxRecent);
       persistRecent();
       renderRecent();
+      update();
     }
 
     function renderRecent() {
@@ -245,7 +256,25 @@
           onChange();
           input.focus();
         });
-        row.append(button);
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'recent-search-remove';
+        remove.setAttribute('aria-label', '移除搜索记录 ' + item.query);
+        remove.title = '移除这条记录（Delete）';
+        remove.textContent = '×';
+        remove.addEventListener('click', () => {
+          const index = recent.indexOf(item);
+          if (index < 0) return;
+          recent.splice(index, 1);
+          confirmation.hidden = true;
+          persistRecent();
+          renderRecent();
+          update();
+          const rows = recentList.querySelectorAll('.recent-search-option');
+          if (rows.length) rows[Math.min(index, rows.length - 1)].focus({preventScroll:true});
+          else { close(); input.focus(); }
+        });
+        row.append(button, remove);
         return row;
       }));
     }
@@ -276,7 +305,34 @@
       persistRecent();
       confirmation.hidden = true;
       renderRecent();
+      update();
       trigger.focus();
+    });
+
+    // Navigate in the existing popover. Leaving the list never commits a
+    // different search, even if the pointer crossed several items.
+    panel.addEventListener('keydown', event => {
+      if (event.isComposing || event.keyCode === 229 || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.key === 'Escape' && confirmation.hidden) {
+        event.preventDefault();
+        close();
+        input.focus();
+        return;
+      }
+      const current = event.target.closest('.recent-search-option, .recent-search-remove');
+      if (!current || !confirmation.hidden) return;
+      if (event.key === 'Delete') {
+        event.preventDefault();
+        if (!event.repeat) current.parentElement.querySelector('.recent-search-remove').click();
+        return;
+      }
+      if (!['ArrowUp','ArrowDown','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      const rows = [...recentList.querySelectorAll('.recent-search-option')];
+      const index = rows.indexOf(current.parentElement.querySelector('.recent-search-option'));
+      const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 :
+        (index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+      rows[next].focus();
     });
 
     function changed() {
@@ -290,6 +346,13 @@
     input.addEventListener('compositionend', () => { composing = false; changed(); });
     input.addEventListener('input', event => { if (!composing && !event.isComposing) changed(); });
     input.addEventListener('keydown', event => {
+      if (event.key === 'ArrowUp' && recent.length && !event.altKey && !event.metaKey &&
+          !event.ctrlKey && !event.shiftKey && !event.isComposing && !composing && event.keyCode !== 229) {
+        event.preventDefault();
+        if (!panel.matches(':popover-open')) panel.showPopover();
+        recentList.querySelector('.recent-search-option')?.focus();
+        return;
+      }
       if (event.key === 'ArrowDown' && !event.isComposing && !composing && event.keyCode !== 229) {
         event.preventDefault();
         if (!panel.matches(':popover-open')) panel.showPopover();

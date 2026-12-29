@@ -69,6 +69,7 @@
                 if (++visited >= 500 || chars >= 80000 || performance.now() - slice >= 4) break;
               }
               if (entries.length) {
+                s.answers.clear();
                 s.answer = null;
                 await send(s, 'patch', { revision: ++s.revision, entries });
               }
@@ -78,11 +79,18 @@
             const wanted = s.wanted;
             if (!wanted || wanted.key === s.answer?.key) break;
             const bits = await send(s, 'query', { terms: wanted.terms });
-            if (active === s && s.wanted === wanted && !s.dirty.size) s.answer = { key: wanted.key, bits };
+            if (active === s && s.wanted === wanted && !s.dirty.size) {
+              // Four bitsets use at most 250 KB for 500k rows. Save only
+              // answers from this exact revision, never a filtered gallery.
+              s.answer = { key: wanted.key, bits };
+              s.answers.set(wanted.key, s.answer);
+              if (s.answers.size > 4) s.answers.delete(s.answers.keys().next().value);
+            }
           } catch {
             // One failed native session should not add retries to every keypress.
             if (active === s) {
               s.failed = true;
+              s.answers.clear();
               s.answer = null;
               s.ordinals = s.texts = null;
               retired = s;
@@ -136,13 +144,21 @@
       if (!catalog || catalog.length < minimum || catalog.length > maximum || active?.failed) return null;
       if (!active) {
         active = { generation: globalThis.crypto?.randomUUID?.() ?? [Date.now(), ++serial].join('-'), size: catalog.length, assets: catalog,
-          revision: 0, cursor: 0, texts: [], ordinals: new WeakMap(), dirty: new Set() };
+          revision: 0, cursor: 0, answers: new Map(), texts: [], ordinals: new WeakMap(), dirty: new Set() };
       }
       const s = active;
       if (terms?.length && terms.length <= 256 && !terms.some(t => malformed.test(t.text))) {
         const request = terms.map(t => [t.text, t.excluded]);
         const key = JSON.stringify(request);
-        if (s.wanted?.key !== key) s.wanted = { key, terms: request };
+        if (s.wanted?.key !== key) {
+          s.wanted = { key, terms: request };
+          const cached = s.answers.get(key);
+          if (cached) {
+            s.answers.delete(key);
+            s.answers.set(key, cached);
+          }
+          s.answer = cached;
+        }
       } else s.wanted = null;
       void pump();
       const answer = s.answer;

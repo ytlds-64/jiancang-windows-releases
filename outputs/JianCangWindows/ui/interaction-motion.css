@@ -193,3 +193,25 @@
     @starting-style { dialog.search-tool-surface[open] { opacity:0; translate:0 -4px; } }
   }
 }
+
+/* Recent queries stay inside the search popover. Keep the remove target
+   in the row layout so the label never shifts under the pointer. */
+#recent-searches li { display:flex; align-items:center; gap:2px; border-radius:6px; }
+#recent-searches li:is(:hover,:focus-within) { background:var(--hover); }
+#recent-searches .recent-search-option { flex:1; min-width:0; background:transparent; }
+#recent-searches .recent-search-remove {
+  display:grid; place-items:center; flex:none; width:26px; height:26px; margin-right:2px;
+  padding:0; border:0; background:transparent; color:var(--muted); border-radius:5px;
+  font-size:17px; line-height:1; cursor:pointer;
+}
+#recent-searches .recent-search-remove:is(:hover,:focus-visible) { color:var(--ink); background:var(--hover); }
+@media (hover:hover) and (pointer:fine) {
+  #recent-searches li:not(:hover,:focus-within) .recent-search-remove { opacity:0; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  #recent-searches li, #recent-searches .recent-search-remove {
+    transition:background-color 115ms,opacity 115ms,color 115ms,scale 130ms var(--jc-glide);
+  }
+  #recent-searches .recent-search-remove:active { scale:.88; }
+}
+#gallery-count { display:inline-block; font-variant-numeric:tabular-nums; }
