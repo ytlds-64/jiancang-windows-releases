@@ -18,6 +18,15 @@
     return action;
   }
 
+  function newImage() {
+    const image = node('img', 'comparison-image');
+    image.alt = '';
+    image.draggable = false;
+    image.decoding = 'async';
+    image.hidden = true;
+    return image;
+  }
+
   function constrain(panel) {
     if (!panel.fitWidth || !panel.fitHeight) return;
     const width = panel.fitWidth * panel.scale;
@@ -53,8 +62,14 @@
     else failed();
   }
 
-  window.createJianCangComparison = function createJianCangComparison({ items }) {
-    if (!Array.isArray(items) || items.length < 2 || items.length > 4) throw new TypeError('对照需要 2–4 张图片');
+  window.createJianCangComparison = function createJianCangComparison({ items: queue, fromStash = false, copyColor, readColors }) {
+    if (!Array.isArray(queue) || queue.length < 2 || queue.length > (fromStash ? 80 : 4)) {
+      throw new TypeError(fromStash ? '暂存对照需要 2–80 张图片' : '对照需要 2–4 张图片');
+    }
+    // Keep just the displayed pair decoded, even for a long selection.
+    const items = fromStash ? queue.slice(0, 2) : queue;
+    let reference = 0;
+    let candidate = 1;
     const controller = new AbortController();
     const { signal } = controller;
     const element = node('div', 'image-comparison');
@@ -94,11 +109,7 @@
       stage.tabIndex = 0;
       stage.setAttribute('role', 'region');
       stage.setAttribute('aria-label', [item.name || '图片', item.libraryName].filter(Boolean).join('，'));
-      const image = node('img', 'comparison-image');
-      image.alt = '';
-      image.draggable = false;
-      image.decoding = 'async';
-      image.hidden = true;
+      const image = newImage();
       const message = node('span', 'comparison-message', '正在载入图片…');
       message.setAttribute('role', 'status');
       const caption = node('figcaption', 'comparison-caption');
@@ -110,7 +121,7 @@
       caption.append(name, source);
       figure.append(stage, caption);
       strip.append(figure);
-      return { item, stage, figure, image, message, x: 0, y: 0, width: 0, height: 0,
+      return { item, stage, figure, image, message, name, source, caption, x: 0, y: 0, width: 0, height: 0,
         fitWidth: 0, fitHeight: 0, scale: 1, pointer: null };
     });
     let active = panels[0];
@@ -193,6 +204,122 @@
         panel.y + pointY / panel.fitHeight * difference);
     }
 
+    function startLoad(panel) {
+      panel.loading?.abort();
+      panel.loading = new AbortController();
+      loadImage(panel, panel.loading.signal, measure);
+    }
+
+    if (fromStash) {
+      const tools = node('div', 'comparison-queue');
+      const prev = button('‹', '上一张候选图');
+      const next = button('›', '下一张候选图');
+      const swap = button('⇄', '将候选图固定在左侧');
+      const counter = node('span', 'comparison-count');
+      counter.setAttribute('aria-live', 'polite');
+      for (const control of [prev, next, swap]) control.title = control.getAttribute('aria-label');
+      if (queue.length > 2) tools.append(prev, counter, next);
+      tools.append(swap);
+      toolbar.prepend(tools);
+      const pinned = node('span', 'comparison-pinned', '固定');
+      const colorValue = node('span', 'comparison-color-value');
+      colorValue.setAttribute('role', 'status');
+      let colorTask = 0;
+
+      function describePair() {
+        colorTask++;
+        countAndName();
+        panels[0].caption.prepend(pinned);
+        colorValue.textContent = '';
+        panels[1].caption.append(colorValue);
+      }
+      function countAndName() {
+        const number = candidate < reference ? candidate + 1 : candidate;
+        counter.textContent = number + ' / ' + (queue.length - 1);
+        counter.setAttribute('aria-label', '候选 ' + number + '，' + items[1].name);
+        panels.forEach((panel, i) => {
+          const item = items[i];
+          panel.name.title = panel.name.textContent = item.name || '未命名图片';
+          panel.source.title = panel.source.textContent = item.libraryName || '';
+          panel.stage.setAttribute('aria-label', (i ? '候选图，' : '固定参照，') + panel.name.title);
+          if (panel.paletteFor === item) return;
+          panel.paletteFor = item;
+          panel.caption.querySelector('.comparison-colors')?.remove();
+          clearTimeout(panel.sampleTimer);
+          // Skip intermediate images during fast keyboard navigation.
+          panel.sampleTimer = setTimeout(() => renderColors(panel, item, panel.sampleTimer), 110);
+        });
+      }
+
+      async function renderColors(panel, item, ticket) {
+        if (!readColors || !copyColor || signal.aborted) return;
+        let colors;
+        try { colors = await readColors(item.asset); } catch { return; }
+        if (!Array.isArray(colors) || signal.aborted || panel.item !== item || panel.sampleTimer !== ticket) return;
+        const row = node('div', 'comparison-colors');
+        for (const color of colors.filter(hex => /^#[a-f0-9]{6}$/i.test(hex)).slice(0, 5)) {
+          const swatch = button('', '复制 ' + color);
+          swatch.title = color;
+          swatch.style.backgroundColor = color;
+          swatch.onclick = async () => {
+            const task = ++colorTask;
+            colorValue.textContent = color;
+            const result = await copyColor(color).catch(() => null);
+            if (task === colorTask && !signal.aborted) colorValue.textContent = (result?.ok ? '✓ ' : '') + color;
+          };
+          row.append(swatch);
+        }
+        if (row.childElementCount) panel.caption.prepend(row);
+      }
+
+      function advance(direction) {
+        if (queue.length <= 2 || panels.some(panel => panel.pointer)) return;
+        do {
+          candidate = (candidate + direction + queue.length) % queue.length;
+        } while (candidate === reference);
+        const panel = panels[1];
+        panel.item = items[1] = queue[candidate];
+        panel.loading.abort();
+        // A fresh node prevents late events from a cancelled request changing the next image.
+        const fresh = newImage();
+        panel.image.replaceWith(fresh);
+        panel.image.removeAttribute('src');
+        panel.image = fresh;
+        panel.fitWidth = panel.fitHeight = 0;
+        panel.message.hidden = false;
+        panel.message.textContent = '正在载入图片…';
+        if (linked || wipe) {
+          const left = panels[0];
+          Object.assign(panel, { scale: left.scale, x: left.x, y: left.y });
+        } else Object.assign(panel, { scale: 1, x: 0, y: 0 });
+        describePair();
+        startLoad(panel);
+        schedulePaint();
+      }
+
+      prev.onclick = () => advance(-1);
+      next.onclick = () => advance(1);
+      swap.onclick = () => {
+        if (panels.some(panel => panel.pointer)) return;
+        [reference, candidate] = [candidate, reference];
+        panels.reverse();
+        items.reverse();
+        strip.prepend(panels[0].figure);
+        describePair();
+        schedulePaint();
+      };
+      element.addEventListener('keydown', event => {
+        if (queue.length < 3 || !['ArrowLeft', 'ArrowRight'].includes(event.key) ||
+            event.target.closest('[role="slider"]') || event.isComposing || event.altKey || event.ctrlKey ||
+            event.metaKey || event.shiftKey || panels.some(p => p.stage === event.target && p.scale > 1)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        advance(event.key === 'ArrowLeft' ? -1 : 1);
+      }, {signal, capture: true});
+      describePair();
+      element.classList.add('comparison-from-stash');
+    }
+
     const observer = new ResizeObserver(entries => {
       for (const entry of entries) {
         const panel = panels.find(candidate => candidate.stage === entry.target);
@@ -205,7 +332,7 @@
       const activate = () => { active = panel; schedulePaint(); };
       const releasePointer = () => { panel.pointer = null; schedulePaint(); };
       observer.observe(stage);
-      loadImage(panel, signal, measure);
+      startLoad(panel);
       stage.addEventListener('focus', activate, { signal });
       stage.addEventListener('wheel', event => {
         if (!panel.fitWidth) return;
@@ -320,7 +447,11 @@
         controller.abort();
         observer.disconnect();
         cancelAnimationFrame(frame);
-        for (const panel of panels) panel.image.removeAttribute('src');
+        for (const panel of panels) {
+          clearTimeout(panel.sampleTimer);
+          panel.loading.abort();
+          panel.image.removeAttribute('src');
+        }
         element.remove();
       },
     };

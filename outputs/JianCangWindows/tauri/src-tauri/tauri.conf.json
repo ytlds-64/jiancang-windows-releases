@@ -1,7 +1,7 @@
 {
   "productName": "见藏",
   "mainBinaryName": "jiancang-tauri",
-  "version": "0.95.2",
+  "version": "0.95.3",
   "identifier": "com.jiancang.desktop.tauri",
   "build": {
     "frontendDist": "../generated/frontend"

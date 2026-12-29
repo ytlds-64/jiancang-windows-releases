@@ -1,4 +1,4 @@
-# 见藏 Windows 0.95.2 源码
+# 见藏 Windows 0.95.3 源码
 
 此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.11、构建与安装打包脚本和自动化测试。
 
@@ -6,6 +6,13 @@
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.3 · 连续选片和固定对照
+
+- 点图库缩略图或大图工具栏的加号，也能把素材拖到暂存栏。切换集合、搜索和重开软件后可继续挑选。点暂存栏缩略图可移出，收起后可用工具栏的暂存按钮重新展开。
+- 暂存两张以上的可用图片，点「对比」固定左图。左右方向键切换候选图，双箭头交换参照。放大后图片焦点内用方向键平移，滑动分割线获得焦点时用方向键调分割位置。色点可复制 HEX。多选原有的 2–4 图对照继续可用。
+- 点「参考板」后可新建并加入，或明确选择已有灵感板再加入。一次最多使用前 80 张可用图片。选用途和写说明只修改当前板。点「取色」可复制单色、复制整组或加入说明。导出时只有写入说明的色值跟随工程。
+- 开发者可在装有 Playwright 的环境运行 `node tests/picking-tray.playwright.cjs`。设置 `CHROMIUM_PATH` 可指定本机浏览器。
 
 ## 0.95.2 · 拖放、检索与跨端审片
 

@@ -90,3 +90,17 @@
 .board-stage-item:active { cursor: grabbing; }
 .board-stage-item img { display: block; width: 100%; height: 86%; object-fit: contain; pointer-events: none; }
 .board-stage-item span { display: block; text-align: center; width: 94%; margin-inline: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 6.5cqw; line-height: 14cqw; }
+.board-card-caption { align-items: center; margin-bottom: 6px; }
+.board-card-caption h3 { flex: 1; margin: 0; font-weight: 500; }
+.board-card-caption .board-purpose {
+  flex: none; width: 78px; min-height: 26px; padding: 2px 5px; font-size: 12px;
+  color: var(--muted); border: 0; background-color: transparent; border-radius: 5px;
+}
+.board-card-caption .board-purpose:hover, .board-card-caption .board-purpose:focus-visible { background-color: var(--hover); }
+.board-card-caption .board-purpose.has-purpose { color: var(--accent); background-color: var(--accent-tint); }
+.board-purpose option { color: var(--ink); background: var(--paper); }
+@media (prefers-reduced-motion: no-preference) {
+  .board-purpose, .board-note { transition: background-color 140ms, border-color 140ms; }
+  .board-swatch { animation: board-swatch-enter 155ms ease-out; }
+  @keyframes board-swatch-enter { from { transform: translateY(3px); opacity: .35; } }
+}

@@ -6,6 +6,18 @@
   const maximumEntries = 80;
   const titleLength = 80;
   const noteLength = 480;
+  // Keep the v1 project readable on older clients. Unknown prefixes remain ordinary notes.
+  const purposes = ['整体方向', '构图', '配色', '光线', '材质', '氛围', '字体', '细节'];
+  function splitNote(value) {
+    const match = /^【([^】]+)】(?: |$)/u.exec(value);
+    return match && purposes.includes(match[1])
+      ? { purpose: match[1], body: value.slice(match[0].length) }
+      : { purpose: '', body: value };
+  }
+  function composeNote(purpose, body) {
+    return purpose ? '【' + purpose + '】' + (body ? ' ' + body : '') : body;
+  }
+
   const opaqueId = /^[a-zA-Z0-9-]{1,128}$/;
   const assetId = /^[a-f0-9]{64}$/;
   const studio = window.jiancangStudioDocuments;
@@ -319,6 +331,7 @@
     document.body.append(dialog);
 
     let adding = null;
+    let selectionLookup = null;
     let picker = null;
     let dragging;
     let exporting = false;
@@ -443,7 +456,7 @@
 
     function isEditingBoard() {
       const focused = document.activeElement;
-      return picker || dragging || (dialog.contains(focused) && (focused.matches('.board-note') ||
+      return picker || dragging || (dialog.contains(focused) && (focused.matches('.board-note, .board-purpose') ||
         focused.matches('.board-title-input') && focused.value !== current()?.name));
     }
 
@@ -542,12 +555,38 @@
       title?.select();
     }
 
+    function boardEntry({ asset, ...entry }) {
+      entry.libraryId = libraryIdentity(entry.registrationId);
+      return entry;
+    }
+
+    // Resolve the composite IDs again after choosing a destination, so a
+    // removal or trash operation during the dialog cannot change the batch.
+    function selectionAvailable() {
+      if (!selectionLookup || !adding) return true;
+      for (const item of adding.values()) {
+        const asset = selectionLookup(item.key);
+        if (!isImage(asset) || !(asset.available || asset.thumbnailAvailable) ||
+            asset.sourceRevision !== item.asset.sourceRevision) {
+          say('暂存图片已发生变化，请关闭后重新选择。', true);
+          return false;
+        }
+      }
+      return true;
+    }
+
     function create() {
       if (exporting || localCount() >= maximumBoards) return;
       const names = new Set(state.boards.map(board => board.name));
       let index = 1;
       while (names.has(`灵感板 ${index}`)) index++;
-      addBoard({ id: crypto.randomUUID(), name: `灵感板 ${index}`, entries: [] });
+      const entries = [];
+      if (selectionLookup && adding?.size) {
+        if (!selectionAvailable()) return;
+        entries.push(...[...adding.values()].slice(0, maximumEntries).map(boardEntry));
+        adding = null;
+      }
+      addBoard({ id: crypto.randomUUID(), name: `灵感板 ${index}`, entries });
     }
 
     function duplicate(board) {
@@ -586,7 +625,8 @@
       }
     }
 
-    function open(assets) {
+    function open(assets, lookup = null) {
+      selectionLookup = lookup;
       if (assets !== undefined) {
         adding = distinctImages(assets);
         if (!adding.size) { notify?.('请选择要加入灵感板的图片。'); return; }
@@ -602,7 +642,8 @@
       content.scrollTop = 0;
       const working = current() ? boardHeader.querySelector('input') : createButton;
       const destination = boardSearch.hidden ? content.querySelector('.board-add-selected .primary-button') : boardSearch;
-      const focusTarget = adding?.size ? destination ?? working : working;
+      const focusTarget = selectionLookup && !createButton.disabled ? createButton :
+        adding?.size ? destination ?? working : working;
       focusTarget?.focus({ preventScroll: true });
     }
 
@@ -676,9 +717,7 @@
       const added = supported.filter(item => !known.has(board.shared ? item.id : item.key));
       const remaining = maximumEntries - board.entries.length;
       for (const item of added.slice(0, remaining)) {
-        const { asset, ...entry } = item;
-        entry.libraryId = libraryIdentity(entry.registrationId);
-        board.entries.push(entry);
+        board.entries.push(boardEntry(item));
       }
       adding = null;
       picker = null;
@@ -745,15 +784,38 @@
       const caption = element('header', 'board-card-caption');
       const title = element('h3', '', entry.title);
       title.title = entry.title;
-      caption.append(title);
+      const original = splitNote(entry.note);
+      const purpose = describe(element('select', 'board-purpose'), entry.title + ' 的参考用途');
+      purpose.add(new Option('用途', ''));
+      for (const key of purposes) purpose.add(new Option(key, key));
+      purpose.value = original.purpose;
+      caption.append(purpose, title);
       caption.append(element('span', 'board-order', `${index + 1}`));
       const note = element('textarea', 'board-note');
       note.placeholder = '添加说明';
       note.setAttribute('aria-label', `${entry.title} 的说明`);
-      note.maxLength = noteLength;
       note.rows = 2;
-      note.value = entry.note;
-      note.addEventListener('input', () => { entry.note = note.value; updateBoard(board); });
+      note.value = original.body;
+      function syncPurpose() {
+        // Reserve a separating space once, including when the current body is empty.
+        note.maxLength = noteLength - (purpose.value ? purpose.value.length + 3 : 0);
+        purpose.classList.toggle('has-purpose', !!purpose.value);
+      }
+      function saveNote(body) {
+        const encoded = composeNote(purpose.value, body);
+        if (encoded.length > noteLength) {
+          purpose.value = splitNote(entry.note).purpose;
+          say('说明已达到 480 字符上限，请先缩短说明。', true);
+          return false;
+        }
+        entry.note = encoded;
+        syncPurpose();
+        updateBoard(board);
+        return true;
+      }
+      syncPurpose();
+      purpose.addEventListener('change', () => saveNote(note.value));
+      note.addEventListener('input', () => saveNote(note.value));
       const bottom = element('div', 'board-card-tools');
       bottom.append(element('span', 'board-source', entry.source));
       const group = element('div', 'board-card-controls');
@@ -819,14 +881,14 @@
           swatch.style.backgroundColor = color;
           return swatch;
         }));
-        swatches.append(button('加入说明', 'board-mini', () => {
+        swatches.append(button('复制整组', 'board-mini', async () => {
+          const result = await bridge.copyVisualPalette(palette, 'hex').catch(() => null);
+          say(result?.ok ? '已复制整组色值' : '复制失败，请重试。', !result?.ok);
+        }), button('加入说明', 'board-mini', () => {
           const hex = palette.join(' ');
           if (note.value.includes(hex)) return;
           const value = note.value ? note.value + '\n' + hex : hex;
-          if (value.length > noteLength) { say('说明字数已达上限，请先缩短说明。', true); return; }
-          note.value = value;
-          entry.note = value;
-          updateBoard(board);
+          if (saveNote(value)) note.value = value;
         }));
       });
       group.append(sample, grip, previous, next, remove);
@@ -1092,6 +1154,8 @@
     function render() {
       const board = current();
       renderBoardList();
+      const fromSelection = selectionLookup && adding?.size;
+      createButton.textContent = fromSelection ? '＋ 新建并加入' : '＋ 新建灵感板';
       createButton.disabled = exporting || localCount() >= maximumBoards;
       importButton.disabled = createButton.disabled;
       closeButton.disabled = exporting;
@@ -1099,7 +1163,8 @@
         boardHeader.replaceChildren();
         const empty = element('div', 'board-empty board-empty-all');
         empty.append(element('h3', '', '还没有灵感板'),
-          element('p', '', adding?.size ? `新建后可以加入已选的 ${adding.size} 张图片。` : '新建一张灵感板来选图、排序和写说明。'));
+          element('p', '', fromSelection ? `点「新建并加入」创建包含这 ${adding.size} 张暂存图片的灵感板。` :
+            adding?.size ? `新建后可以加入已选的 ${adding.size} 张图片。` : '新建一张灵感板来选图、排序和写说明。'));
         content.replaceChildren(empty);
         return;
       }
@@ -1161,8 +1226,14 @@
       renderCards(board);
       if (adding?.size) {
         const line = element('div', 'board-add-selected');
-        line.append(element('span', '', `已选 ${adding.size} 张图片`), button('取消', 'status-button', () => { adding = null; render(); }),
-          button('加入当前灵感板', 'primary-button', () => append(board, adding)));
+        const readOnly = () => board.shared && !syncLibrary(board.shared.libraryId)?.syncWritable;
+        const join = button('加入当前灵感板', 'primary-button', () => {
+          if (readOnly()) { say('同步库暂不可写，请新建本机灵感板。', true); return; }
+          if (selectionAvailable()) append(board, adding);
+        });
+        join.disabled = !!readOnly() || board.entries.length >= maximumEntries;
+        if (join.disabled) join.title = readOnly() ? '同步库暂不可写' : '灵感板已满';
+        line.append(element('span', '', `已选 ${adding.size} 张图片`), button('取消', 'status-button', () => { adding = null; render(); }), join);
         content.prepend(line);
       }
       if (exporting) content.inert = true;
@@ -1189,6 +1260,6 @@
       if (dirty) persist();
       else say('');
     });
-    return { open, add: assets => open(assets) };
+    return { open, add: assets => open(assets), createFromSelection: (assets, lookup) => open(assets, lookup) };
   };
 })();

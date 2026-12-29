@@ -1,0 +1,75 @@
+/* Overlays stay out of grid geometry so adding a pick never moves a card. */
+.pick-trigger { position: relative; }
+.pick-trigger[aria-expanded=true], .pick-viewer[aria-pressed=true], .pick-add-selection[aria-pressed=true] {
+  color: var(--active-ink); background: var(--accent-tint);
+}
+.pick-badge:not(:empty) {
+  position: absolute; top:-3px; right:-4px; border-radius:8px; padding:0 3px;
+  min-width:14px; line-height:14px; color:var(--active-ink); background:var(--accent-tint);
+  font-variant-numeric:tabular-nums; font-size:10px; font-weight:600;
+}
+.asset-picture .pick-mark {
+  position:absolute; z-index:2; right:35px; top:7px; display:grid; place-items:center;
+  width:24px; height:24px; border-radius:5px; color:white; background:#1515189c;
+  cursor:pointer; opacity:0; pointer-events:none;
+}
+.pick-mark svg { width:16px; height:16px; pointer-events:none; }
+.asset-card:is(:hover,:focus-visible) .pick-mark, .asset-picture .pick-mark[aria-pressed=true] { opacity:1; pointer-events:auto; }
+.asset-picture .pick-mark[aria-pressed=true] { background:#151518ca; }
+.asset-picture .pick-mark:hover { background:#141417e0; }
+.picking-tray {
+  position:absolute; z-index:6; left:50%; bottom:14px; width:max-content; max-width:calc(100% - 18px);
+  display:flex; align-items:center; gap:4px; padding:7px; color:var(--ink);
+  opacity:0; visibility:hidden; pointer-events:none; transform:translate(-50%,9px);
+  white-space:nowrap; font-size:12px; isolation:isolate;
+}
+.browser.is-viewing:has(#a2-film:not([hidden])) .picking-tray { bottom:102px; }
+.picking-tray.is-open { opacity:1; visibility:visible; transform:translate(-50%,0); pointer-events:auto; }
+.pick-skin {
+  position:absolute; inset:0; z-index:-1; border:1px solid var(--line); border-radius:14px;
+  box-shadow:0 4px 22px #0002,0 1px 4px #0001; background:var(--paper); transform-origin:left;
+}
+.picking-tray.is-target .pick-skin { border-color:var(--accent); background:var(--accent-tint); box-shadow:0 0 0 2px var(--accent),0 5px 24px #0002; }
+.picking-tray .icon-button {
+  flex:none; gap:6px; align-items:center; justify-content:center; display:inline-flex;
+  font:inherit; color:inherit; height:32px; width:auto; padding:0 7px; border-radius:7px;
+}
+.picking-tray .icon-button:enabled:hover { background:var(--hover); }
+.picking-tray .icon-button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.picking-tray .icon-button:disabled { opacity:.42; }
+.picking-tray svg { width:17px; height:17px; }
+.pick-number { font-variant-numeric:tabular-nums; color:var(--muted); }
+.pick-hint { padding:0 8px; overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
+.pick-list { display:flex; gap:4px; overflow-x:auto; scrollbar-width:thin; margin-inline:3px; padding:3px; }
+.picking-tray .pick-compare { background:var(--hover); }
+.picking-tray .pick-tile {
+  position:relative; overflow:hidden; background:var(--rail); color:var(--muted);
+  width:41px; height:34px; min-width:0; border-radius:5px; padding:0;
+}
+.pick-tile img, .pick-tile svg:last-child { position:absolute; inset:0; object-fit:cover; width:100%; height:100%; }
+.pick-tile svg:last-child { opacity:0; color:white; padding:8px; background:#171719a8; }
+.pick-tile:is(:hover,:focus-visible) svg:last-child { opacity:1; }
+.picking-tray [hidden] { display:none; }
+@container (max-width:570px) {
+  .picking-tray .pick-label { display:none; }
+  .picking-tray .icon-button { padding-inline:4px; }
+  .picking-tray .pick-tile { padding:0; width:32px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .picking-tray { transition:opacity 135ms, transform 200ms cubic-bezier(.2,.75,.24,1), visibility 0s 200ms; }
+  .picking-tray.is-open { transition-delay:0s; }
+  .pick-skin { transition:background-color .12s, border-color .12s, box-shadow .16s; }
+  .pick-tile svg:last-child, .pick-mark { transition:opacity .13s, background-color .13s, scale .15s; }
+  .picking-tray button:enabled, .pick-viewer, .pick-trigger { transition:scale .15s, background-color .14s; }
+  .picking-tray button:enabled:active, .pick-mark:active, .pick-viewer:active, .pick-trigger:active { scale:.94; }
+}
+
+@container (max-width:445px) {
+  .viewer .viewer-tools, .viewer .viewer-direct { gap:0; }
+  .viewer .viewer-toolbar .icon-button { width:25px; min-width:25px; padding-inline:3px; }
+  .viewer #viewer-position { display:none; }
+}
+@container (max-width:330px) {
+  .viewer .viewer-toolbar { flex-wrap:wrap; }
+  .viewer .viewer-tools { margin-left:auto; }
+}

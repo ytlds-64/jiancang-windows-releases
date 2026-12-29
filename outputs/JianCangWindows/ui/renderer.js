@@ -671,11 +671,13 @@ function updateSelectionStash(assets, action) {
   catch { showToast('暂存清单未能保存，请重试。'); return; }
   selectionStash.clear();
   for (const id of next) selectionStash.add(id);
+  pickingTray.changed(action);
   refreshNavigationCounts();
   if (section === 'stash') renderGallery({ animate: false, preserveViewport: true });
+  if (action === 'add') return; // The tray already confirms additions without covering the images.
   const quantity = counts.format(changed);
   showToast(action === 'clear' ? '已清空暂存选片。'
-    : action === 'add' ? `已暂存 ${quantity} 项素材。` : `已移出 ${quantity} 项暂存素材。`);
+    : `已移出 ${quantity} 项暂存素材。`);
 }
 
 function rememberView(asset) {
@@ -1029,6 +1031,7 @@ function renderTrashPreview() {
     trashPreviewScheduled = false;
     if (!browseCatalog) return;
     rebuildNavigation();
+    pickingTray.refresh();
     refreshNavigationCounts();
     renderGallery({ animate: false, preserveViewport: true });
     renderLocalControls();
@@ -1745,6 +1748,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
     visibleImports = intake.previewItems();
   }
   lastCatalogKey = connected ? key : null;
+  pickingTray.refresh();
   renderNavigationHistory();
   renderLocalControls();
   void intake.updateQueue();
@@ -2273,6 +2277,7 @@ function setCollectionDropRow(row) {
 }
 
 function clearCollectionDrag() {
+  if (collectionDrag) pickingTray.drag(false);
   collectionDrag?.restore?.();
   collectionDrag = null;
   setCollectionDropRow(null);
@@ -2364,6 +2369,7 @@ function liftDragSources(element, assets) {
 
 function dragTarget(target, asset) {
   if (!target || !asset) return null;
+  if (pickingTray.accepts(target)) return pickableAsset(asset.id) ? { stash:true } : null;
   if ((searchShell.contains(target) || imageOptions.contains(target)) && !target.closest('#search-options')) {
     return { search: true };
   }
@@ -2381,12 +2387,18 @@ function dragSource(session) {
 }
 
 function showDragTarget(target) {
+  pickingTray.drag(true, !!target?.stash);
   searchShell.classList.add('search-receptive');
   searchShell.classList.toggle('search-drop', !!target?.search);
   setCollectionDropRow(target?.row || null);
 }
 
 function dropInLibrary(target, asset, event) {
+  if (target.stash) {
+    pickingTray.drag(false);
+    updateSelectionStash([asset], 'add');
+    return;
+  }
   if (target.search) beginVisualDrop([], asset, { x:event.clientX, y:event.clientY });
   else void addAssetsToCollection(target.registrationId, target.item, [asset.sourceAssetId]);
 }
@@ -2446,7 +2458,7 @@ function startPreparedAssetDrag(element, asset, pointerId, start, pressedAt) {
     // starts hundreds of pixels away from the pointer.
     if (ghost) ghost.style.translate = (x-50) + 'px ' + (y-50) + 'px';
     const next = dragTarget(document.elementFromPoint(x, y), asset);
-    if (next?.row !== target?.row || next?.search !== target?.search) {
+    if (next?.row !== target?.row || next?.search !== target?.search || next?.stash !== target?.stash) {
       ghost?.classList.toggle('is-targeted', !!next);
       phase(next?.search ? 'over-search' : next?.row ? 'over-collection' : 'leave');
     }
@@ -2469,7 +2481,7 @@ function startPreparedAssetDrag(element, asset, pointerId, start, pressedAt) {
     }, 550);
     const result = await prepareAssetDrag(asset, { announceReady:false });
     if (signal.aborted) return;
-    if (!result) { finish(false, "unavailable"); return; }
+    if (!result) { if (!target) finish(false, "unavailable"); return; }
     phase("ready");
     clearTimeout(hint);
     prepared = result;
@@ -2529,6 +2541,7 @@ function bindAssetDrag(element, asset, { toCollection = false, collectionGrip = 
       }
       clearCollectionDrag();
       collectionDrag = { phase:window.jcInteractions.gesture(pressedAt), source:element, restore:liftDragSources(element,assets), registrationId: current.sourceLibraryId, ids: assets.map(item => item.sourceAssetId), references: assets.map(item => item.id) };
+      pickingTray.drag(true);
       event.dataTransfer.setData(collectionDragType, current.sourceLibraryId);
       event.dataTransfer.effectAllowed = 'copy';
       setCompactDragImage(event, element, assets);
@@ -3503,6 +3516,7 @@ function updateCard(button, asset) {
     stack.setAttribute('aria-label', stack.title + '，' + Math.abs(count) + ' 份素材');
   }
   if(!picture)return;
+  if (!button.classList.contains('asset-list-row')) pickingTray.card(picture, asset);
   const active=favoriteValue(asset),editable=writableAsset(asset)&&!asset.trashed;
   let favorite=picture.querySelector('.asset-favorite');
   if(!active&&!editable){favorite?.remove();return;}
@@ -3895,6 +3909,7 @@ function toggleBatchItem(id) {
 }
 
 function updateBatchActions() {
+  pickingTray.selection();
   if (!batchMode) {
     document.querySelector('.tauri-menu-layer:popover-open:has(> [aria-label="所选素材操作"])')?.hidePopover();
   }
@@ -4252,20 +4267,29 @@ function compareSelectedImages() {
   openImageComparison(selectedBatchAssets());
 }
 
-function openImageComparison(assets) {
-  if (compareDialog.open || !canCompareImages(assets)) return;
+function openImageComparison(assets, { fromStash = false } = {}) {
+  if (compareDialog.open || !canCompareImages(assets, fromStash ? 80 : 4)) return;
   preview.querySelector('video, audio')?.pause();
   comparison?.dispose();
-  comparison = window.createJianCangComparison({ items: assets.map(asset => ({
-    asset, name: asset.name, libraryName: asset.sourceName,
-    original: asset.available ? assetURL('original', asset) : null, thumbnail: assetURL('thumbnail', asset),
-  })) });
+  comparison = window.createJianCangComparison({
+    fromStash,
+    copyColor: color => bridge.copyVisualColor(color),
+    readColors: asset => {
+      const indexed = visual.record(asset)?.palette;
+      return indexed?.length ? indexed : cachedPalette(asset);
+    },
+    items: assets.map(asset => ({
+      asset, name: asset.name, libraryName: asset.sourceName,
+      original: asset.available ? assetURL('original', asset) : null, thumbnail: assetURL('thumbnail', asset),
+    })),
+  });
   byId('compare-content').replaceChildren(comparison.element);
   compareDialog.showModal();
+  if (fromStash) comparison.element.querySelectorAll('.comparison-stage')[1]?.focus({ preventScroll: true });
 }
 
-function canCompareImages(assets) {
-  return Array.isArray(assets) && assets.length >= 2 && assets.length <= 4 &&
+function canCompareImages(assets, limit = 4) {
+  return Array.isArray(assets) && assets.length >= 2 && assets.length <= limit &&
     assets.every(asset => asset && (asset.available || asset.thumbnailAvailable) && isProjectImage(asset));
 }
 
@@ -4937,6 +4961,7 @@ function finishCloseViewer(closing, restore, from) {
   mediaLoads.delete(viewerMedia);
   disposeDocumentPreview(viewerMedia);
   viewer = null;
+  pickingTray.selection();
   viewerRemoval = null;
   viewerElement.hidden = true;
   viewerMedia.replaceChildren();
@@ -4970,6 +4995,7 @@ function updateViewer() {
     return;
   }
   const asset = previewableAssets[index];
+  pickingTray.selection();
   warmViewer(index);
   desktopWorkspace?.follow(asset);
   viewerElement.setAttribute('aria-label', `预览 ${asset.name}`);
@@ -5967,27 +5993,32 @@ function inspectorPalette(asset, indexed) {
   }
   if (indexed?.length) show(indexed);
   else if ((asset.kind === 'image' || asset.extension === 'livp') && (asset.available || asset.thumbnailAvailable)) {
-    const key = assetURL('palette-image', asset);
-    if (!inspectorPalettes.has(key)) {
-      const sample = makePhoto('');
-      sample.crossOrigin = 'anonymous';
-      const colors = new Promise(resolve => {
-        sample.addEventListener('load', () => {
-          try { resolve(sampleInspectorColors(sample)); }
-          catch { resolve([]); }
-        }, { once: true });
-        sample.addEventListener('error', () => resolve([]), { once: true });
-        sample.src = key;
-      });
-      if (inspectorPalettes.size >= 64) inspectorPalettes.delete(inspectorPalettes.keys().next().value);
-      inspectorPalettes.set(key, colors);
-      void colors.then(value => {
-        if (!value.length && inspectorPalettes.get(key) === colors) inspectorPalettes.delete(key);
-      });
-    }
-    void inspectorPalettes.get(key).then(show);
+    void cachedPalette(asset).then(show);
   }
   return swatches;
+}
+
+// The inspector and comparison share a bounded, in-flight thumbnail decode.
+function cachedPalette(asset) {
+  const key = assetURL('palette-image', asset);
+  if (!inspectorPalettes.has(key)) {
+    const sample = makePhoto('');
+    sample.crossOrigin = 'anonymous';
+    const colors = new Promise(resolve => {
+      sample.addEventListener('load', () => {
+        try { resolve(sampleInspectorColors(sample)); }
+        catch { resolve([]); }
+      }, { once: true });
+      sample.addEventListener('error', () => resolve([]), { once: true });
+      sample.src = key;
+    });
+    if (inspectorPalettes.size >= 64) inspectorPalettes.delete(inspectorPalettes.keys().next().value);
+    inspectorPalettes.set(key, colors);
+    void colors.then(value => {
+      if (!value.length && inspectorPalettes.get(key) === colors) inspectorPalettes.delete(key);
+    });
+  }
+  return inspectorPalettes.get(key);
 }
 
 function sampleInspectorColors(image) {
@@ -8340,12 +8371,31 @@ function beginVisualDrop(files, asset, origin, refs) {
   if (!files.length) { showToast('请拖入本地图片或图库中的图片'); return; }
   void visual.dropImages(files, canvas => flyReference(canvas, origin));
 }
-function endSearchDrag() { searchShell.classList.remove('search-drop','search-receptive'); }
+function endSearchDrag() {
+  searchShell.classList.remove('search-drop','search-receptive');
+  pickingTray.drag(false);
+}
 for (const name of ['dragenter','dragover','drop']) {
   window.addEventListener(name,event => {
     const dt = event.dataTransfer;
     if (!dt || (!dt.types.includes('Files') && !collectionDrag && !nativeDrag)) return;
+    const trayTarget = pickingTray.accepts(event.target);
+    if (collectionDrag || nativeDrag) pickingTray.drag(true, trayTarget);
     if (name === 'drop') endSearchDrag();
+    if (trayTarget) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      window.dispatchEvent(new Event('jc-search-clear-import'));
+      const active = nativeDrag && dragSource(nativeDrag);
+      dt.dropEffect = active || collectionDrag ? 'copy' : 'none';
+      if (name === 'drop') {
+        setCollectionDropRow(null);
+        const items = active ? [pickableAsset(active.id)] : collectionDrag?.references.map(pickableAsset);
+        if (items?.length && items.every(Boolean)) updateSelectionStash(items, 'add');
+        else showToast('请拖入当前图库中可用的素材。');
+      }
+      return;
+    }
     else searchShell.classList.add('search-receptive');
     const target = event.target;
     if (!(searchShell.contains(target) || imageOptions.contains(target)) || target.closest?.('#search-options')) return;
@@ -8379,6 +8429,21 @@ for(const [title,icon,action] of [
   quickBar.append(b);
 }
 byId('a2-viewer-name').parentElement.after(quickBar);
+function pickableAsset(id) {
+  const asset = assetById.get(id);
+  return browseCatalog && asset && !asset.trashed && !asset.importing && !trashWrites.has(id) ? asset : null;
+}
+const pickingTray = window.createJianCangPickingTray({
+  browser, gallery, glyph, button:makeIconAction, stash:selectionStash,
+  lookup:pickableAsset, image:isProjectImage, current:() => viewer?.assetId,
+  thumbnail:(img, asset) => loadThumbnail(img, asset, false, { failed:() => img.remove() }),
+  selected:() => viewer ? [viewer.assetId] : [...currentSelectionIds()],
+  update:updateSelectionStash, openStash:() => selectView('stash'),
+  compare:assets => openImageComparison(assets, { fromStash:true }),
+  board:assets => boards.createFromSelection(assets, pickableAsset), notify:showToast,
+});
+byId('a2-view').before(pickingTray.triggers[0]);
+quickBar.append(pickingTray.viewerAdd, pickingTray.triggers[1]);
 function refreshDirectActions(a){
   const [similar,study,edit,save]=quickBar.children;
   similar.hidden=a.kind!=='image'||a.trashed;

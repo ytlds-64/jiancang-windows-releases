@@ -180,3 +180,20 @@
 }
 .comparison-name { font-weight: 620; }
 .comparison-source { max-width: 44%; color: var(--muted); font-size: 12px; }
+
+.comparison-queue, .comparison-colors { display: flex; align-items: center; gap: 4px; }
+.comparison-queue .comparison-control { min-width: 30px; font-size: 17px; line-height: 1; }
+.comparison-count, .comparison-color-value { flex: none; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+.comparison-count { min-width: 54px; text-align: center; }
+.comparison-color-value:empty { display: none; }
+.comparison-pinned { flex: none; color: var(--accent); font-size: 12px; }
+.comparison-from-stash .comparison-caption { align-items: center; }
+.comparison-from-stash .comparison-name { flex: 1; }
+.comparison-colors .comparison-control { min-width: 0; width: 17px; height: 17px; min-height: 0; padding: 0; border-radius: 50%; border: 1px solid #8883; }
+.comparison-colors .comparison-control:hover { outline: 1px solid var(--ink); outline-offset: 1px; }
+@media (max-width: 900px) { .comparison-from-stash .comparison-source { display: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .comparison-from-stash .comparison-image:not([hidden]) { animation: candidate-in 145ms ease-out; }
+  @keyframes candidate-in { from { opacity: .68; } }
+}
+.comparison-colors { order: 1; flex: none; }
