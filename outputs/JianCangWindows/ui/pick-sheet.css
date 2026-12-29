@@ -19,7 +19,10 @@ dialog.pick-sheet[open] {
 .pick-sheet .sheet-settings { margin:0; padding:0 4px; border:0; gap:8px 14px; }
 .sheet-settings label { display:flex; align-items:center; gap:4px; white-space:nowrap; }
 .sheet-settings select,.sheet-settings .sheet-mark { height:28px; font-size:12px; min-width:0; width:auto; }
-.sheet-settings .sheet-mark { width:110px; }
+.sheet-settings .sheet-mark {
+  width:110px; border:1px solid var(--line); border-radius:6px; padding-inline:8px;
+  background:var(--control-surface);
+}
 .sheet-settings input[type=checkbox] { margin:0; }
 .sheet-stage {
   display:flex; align-items:center; justify-content:center; overflow:hidden;
@@ -50,4 +53,52 @@ dialog.pick-sheet[open] {
 @media (prefers-reduced-motion:no-preference) {
   .sheet-paper canvas,.sheet-review:not([hidden]) { animation:sheet-show .17s cubic-bezier(.22,.74,.25,1); }
   @keyframes sheet-show { from {opacity:.35; translate:0 3px} }
+}
+
+/* Keep verification and recovery inside the proof. No nested dialog. */
+.sheet-bottom { display:grid; gap:5px; min-width:0; }
+.pick-sheet .sheet-bottom .text-button, .sheet-review-controls .text-button {
+  border:0; border-radius:6px; min-height:30px; padding:5px 8px;
+  font:inherit; background:transparent; color:inherit; white-space:nowrap;
+}
+.pick-sheet .sheet-bottom .sheet-png { background:var(--control-button); }
+.pick-sheet .sheet-bottom .sheet-locate, .pick-sheet .sheet-bottom .sheet-verify {
+  display:flex; gap:4px; align-items:center; color:var(--muted); font-size:12px;
+}
+.sheet-verify svg { width:16px; height:16px; }
+.pick-sheet .sheet-bottom .sheet-retry {
+  background:var(--paper); color:var(--active-ink); box-shadow:0 1px 2px #0001;
+}
+.pick-sheet .sheet-bottom .text-button:enabled:hover, .sheet-review-controls .text-button:enabled:hover {
+  background:var(--hover); color:var(--ink);
+}
+.sheet-stage { position:relative; }
+.sheet-meter {
+  position:absolute; inset:auto 0 0; height:2px;
+  background:var(--accent); transform-origin:left;
+}
+.sheet-audit,.sheet-review-controls {
+  display:flex; align-items:center; min-width:0; max-width:100%; gap:7px;
+}
+.sheet-audit {
+  padding:3px 7px; border-radius:8px;
+  background:color-mix(in srgb,var(--accent) 7%,var(--paper));
+}
+.sheet-issue-count { color:var(--active-ink); font-weight:550; }
+.sheet-locate { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sheet-retry { margin-inline-start:auto; }
+.sheet-missing {
+  position:absolute; border-radius:4px;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 40%,transparent);
+}
+.sheet-missing:focus { outline:2px solid var(--accent); outline-offset:1px; box-shadow:none; }
+.sheet-position { font-variant-numeric:tabular-nums; color:var(--muted); }
+.sheet-review-controls { padding-top:8px; gap:14px; }
+.sheet-review-controls button { flex:none; }
+.pick-sheet.is-presenting :is(.sheet-bottom,.sheet-missing) { display:none; }
+@media (prefers-reduced-motion:no-preference) {
+  .sheet-meter { transition:transform .14s linear; }
+  .sheet-audit:not([hidden]),.sheet-undo:not([hidden]) { animation:sheet-show .17s ease-out; }
+  .sheet-missing:focus { animation:sheet-locate .28s ease-out; }
+  @keyframes sheet-locate { from { outline-offset:8px; } }
 }

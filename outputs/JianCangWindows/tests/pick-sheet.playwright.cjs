@@ -98,6 +98,35 @@ const { pathToFileURL } = require('node:url');
     await page.waitForFunction(()=>document.querySelector('.sheet-review video')?.currentTime>3);
     await page.keyboard.press('Escape');
     await page.locator('.sheet-review').waitFor({state:'hidden'});
+    const stashKeys=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('jiancang.selection-stash.v1')));
+    const prior=await stashKeys();
+    const reviewSeek=async seconds=>{
+      await page.locator('.sheet-review video').evaluate((v,t)=>{ v.pause(); v.currentTime=t; },seconds);
+      await page.waitForFunction(t=>{
+        const v=document.querySelector('.sheet-review video');
+        return !v.seeking && v.readyState>=2 && Math.abs(v.currentTime-t)<.001;
+      },seconds);
+    };
+    await chips.nth(1).click();
+    await page.waitForFunction(()=>document.querySelector('.sheet-review video')?.currentTime>3);
+    await reviewSeek(1.2);
+    await page.locator('.sheet-replace').click();
+    assert.deepEqual(await stashKeys(),prior);
+    assert.ok(await page.locator('.sheet-review').isVisible());
+    await reviewSeek(2.6);
+    await page.locator('.sheet-replace').click();
+    await page.waitForFunction(()=>document.querySelectorAll('.sheet-time')[1]?.textContent.includes('00:02.600'));
+    const replaced=await stashKeys();
+    assert.deepEqual(replaced.slice(0,2),prior.slice(0,2));
+    assert.notEqual(replaced[2],prior[2]);
+    assert.equal(await page.evaluate(()=>document.activeElement?.className),'sheet-time');
+    await page.locator('.sheet-undo').click();
+    await page.waitForFunction(()=>document.querySelectorAll('.sheet-time')[1]?.textContent.includes('00:03.400'));
+    assert.deepEqual(await stashKeys(),prior);
+    const reads=await page.evaluate(()=>window.sheetFrames.length);
+    await page.locator('.sheet-title').fill('首轮选片');
+    await page.waitForFunction(()=>!document.querySelector('.sheet-pdf').disabled);
+    assert.equal(await page.evaluate(()=>window.sheetFrames.length),reads,'a title edit should not decode the frames again');
     await page.locator('.sheet-present').click();
     assert.equal(await page.locator('.sheet-settings').isVisible(),false);
     await page.keyboard.press('Escape');
@@ -147,7 +176,91 @@ const { pathToFileURL } = require('node:url');
     await page.waitForFunction(()=>window.saves.length===2);
     assert.deepEqual(await page.evaluate(()=>window.saves),[5,1]);
     await page.locator('.sheet-close').click();
+    await page.locator('.pick-sheet').waitFor({state:'detached'});
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.evaluate(()=>{
+      const canvas = document.createElement('canvas');
+      const assets = new Map(Array.from({length:61},(_,i)=>['item'+(i+1),
+        {id:'item'+(i+1),kind:'image',available:true,version:1}]));
+      window.proof={assets,broken:new Set(['item13','item61']),attempts:[],saved:[],outcomes:[],seen:[]};
+      const original=CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.fillText=function(text,...args){
+        if(this.canvas.width===1600 && /^\d+$/.test(text)) window.proof.seen.push(Number(text));
+        return original.call(this,text,...args);
+      };
+      window.openProof=()=>window.jcPickSheet.open({
+        ids:[...assets.keys()],lookup:key=>assets.get(key),revision:a=>a.version,button:makeIconAction,
+        async load(asset) {
+          if (window.proof.broken.has(asset.id)) throw Error('offline');
+          return canvas;
+        },
+        async save(p) {
+          const model=window.proof;
+          model.attempts.push(p.name);
+          const outcome=model.outcomes.shift();
+          const labels=model.seen.splice(0);
+          if(outcome==='cancel') return {cancelled:true};
+          if(outcome==='fail') throw Error('模拟保存失败');
+          model.saved.push(labels);
+          return {ok:true};
+        }
+      });
+      window.openProof();
+    });
+    const confirmPDF = async () => {
+      await page.locator('.sheet-pdf').click();
+      await page.locator('.sheet-pdf').click();
+    };
+    const ready=()=>page.waitForFunction(()=>!document.querySelector('.sheet-pdf').disabled);
+    const resume=()=>page.waitForFunction(()=>document.querySelector('.sheet-pdf')?.textContent.includes('继续第 2 批'));
+    await ready();
+    await confirmPDF();
+    await page.waitForFunction(()=>document.querySelector('.sheet-issue-count').textContent==='2 项异常');
+    assert.deepEqual(await page.evaluate(()=>window.proof.attempts),[],'checks precede the first save');
+    assert.equal(await page.locator('.sheet-page').textContent(),'2 / 6');
+    await page.locator('.sheet-other').click();
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')?.includes('61'));
+    assert.equal(await page.locator('.sheet-page').textContent(),'6 / 6');
+    if (process.env.SHEET_QA_PREFIX) await page.screenshot({path:process.env.SHEET_QA_PREFIX+'-audit.png'});
+    await page.locator('.sheet-skip').click();
+    await ready();
+    assert.equal(await page.locator('.sheet-count').textContent(),'59 项');
+    await page.locator('.sheet-restore').click();
+    await page.locator('.sheet-retry').waitFor();
+    await page.evaluate(()=>{ window.proof.broken.clear(); window.proof.outcomes=['ok','cancel','fail','ok']; });
+    await page.locator('.sheet-retry').click();
+    await ready();
+    await confirmPDF();
+    await resume();
+    await page.locator('.sheet-pdf').click();
+    await page.waitForFunction(()=>document.querySelector('.sheet-status').textContent.includes('模拟保存失败'));
+    await resume();
+    await page.locator('.sheet-pdf').click();
+    await page.waitForFunction(()=>window.proof.saved.length===2);
+    assert.deepEqual(await page.evaluate(()=>window.proof.attempts),['选片样张-01','选片样张-02','选片样张-02','选片样张-02']);
+    assert.deepEqual(await page.evaluate(()=>window.proof.saved.flat()),Array.from({length:61},(_,i)=>i+1));
+    await page.evaluate(()=>{window.proof.outcomes=['ok','cancel'];});
+    await confirmPDF();
+    await resume();
+    await page.locator('.sheet-title').fill('复核后');
+    await ready();
+    assert.match(await page.locator('.sheet-status').textContent(),/第一批/);
+    await confirmPDF();
+    await page.waitForFunction(()=>window.proof.saved.length===5);
+    assert.deepEqual(await page.evaluate(()=>window.proof.attempts.slice(-2)),['复核后-01','复核后-02']);
+    await page.evaluate(()=>{window.proof.outcomes=['ok','cancel'];});
+    await confirmPDF();
+    await resume();
+    const savedBefore=await page.evaluate(()=>window.proof.saved.length);
+    await page.evaluate(()=>{window.proof.assets.get('item1').version++;});
+    await page.locator('.sheet-pdf').click();
+    await page.waitForFunction(()=>document.querySelector('.sheet-locate').textContent.includes('原件已变化'));
+    assert.equal(await page.evaluate(()=>window.proof.saved.length),savedBefore);
+    assert.equal(await page.locator('.sheet-page').textContent(),'1 / 6');
+    assert.equal(await page.locator('.sheet-pdf').textContent(),'分页 PDF');
+    assert.equal(await page.locator('.sheet-pdf').isDisabled(),true);
+    await page.locator('.sheet-close').click();
     assert.deepEqual(errors,[]);
-    console.log('PASS ordered mixed sheet, video capture dedupe, playback, presentation, PNG/PDF encoding, offline recovery',times);
+    console.log('PASS ordered mixed sheet, video capture dedupe, playback, presentation, PNG/PDF encoding, offline recovery, replace/undo, preflight, retry, resume, invalidation',times);
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

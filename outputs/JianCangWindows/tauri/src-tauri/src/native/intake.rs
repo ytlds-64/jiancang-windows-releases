@@ -21,9 +21,19 @@ fn queue(c: &Context) -> Answer {
         Err(string(&c.get("intake-error")).to_owned())
     }
 }
-fn save(c: &Context, mut q: Value) -> Result<(), String> {
+// Under intake_lock the cached queue is authoritative. After a terminal
+// write fails, the next successful queue write also commits that result.
+const DEFERRED: &str = "intake:deferred-completion";
+fn persist(c: &Context, q: &mut Value) -> Result<(), String> {
     q["revision"] = json!(id());
-    write_json(&db(c), &q)?;
+    write_json(&db(c), q)?;
+    if let Some(path) = c.take(DEFERRED)["cleanup"].as_str() {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}
+fn save(c: &Context, mut q: Value) -> Result<(), String> {
+    persist(c, &mut q)?;
     c.set("intake", q);
     Ok(())
 }
@@ -88,8 +98,20 @@ fn inline_task(task: &Value, collections: &Value) -> bool {
     eligible && (!collections.is_array() || rows(collections).contains(&task["collectionId"]))
 }
 fn run_next(c: &Context) -> Result<bool, String> {
+    run_with(c, import_outcome)
+}
+fn run_with(
+    c: &Context,
+    import: impl FnOnce(&Context, &Value) -> Result<(Value, bool), String>,
+) -> Result<bool, String> {
     let task = {
         let _g = c.intake_lock.lock().map_err(|_| BUSY)?;
+        if !c.get(DEFERRED).is_null() {
+            // Retry persistence only. Re-importing would turn a new asset
+            // into a duplicate, and could repeat a network download.
+            save(c, queue(c)?)?;
+            return Ok(true);
+        }
         // Idle polling checks the cached queue without copying the catalog or watch history.
         if !c
             .cache
@@ -114,7 +136,7 @@ fn run_next(c: &Context) -> Result<bool, String> {
         save(c, q)?;
         t
     };
-    let result = import_outcome(c, &task);
+    let result = import(c, &task);
     let _g = c.intake_lock.lock().map_err(|_| BUSY)?;
     let mut q = queue(c)?;
     let list = q["tasks"].as_array_mut().ok_or(INVALID)?;
@@ -161,10 +183,20 @@ fn run_next(c: &Context) -> Result<bool, String> {
         }
     });
     list.reverse();
-    save(c, q)?;
+    let written = persist(c, &mut q);
+    if written.is_err() {
+        c.set(
+            DEFERRED,
+            json!({"targetId":task["targetId"],"cleanup":remove}),
+        );
+    }
+    // An import has already finished. Expose its real outcome exactly once,
+    // but retain staged input until the terminal status is durable.
+    c.set("intake", q);
     if let Some((asset_id, added)) = completed {
         record_completion(c, &task, asset_id, added);
     }
+    written?;
     if let Some(p) = remove {
         let _ = fs::remove_file(p);
     }
@@ -974,7 +1006,7 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
             }
             let rev = c.library()?.snapshot_revision(reg).map(str::to_owned);
             return Ok(
-                json!({"ok":true,"removed":if y["knownRevision"]==q["revision"]{json!([])}else{Value::Null},"tasks":tasks,"summary":summary,"paused":q["paused"][reg]==true,"refreshPending":false,"catalogRevision":rev,"previewCount":count,"inlineRevision":q["revision"]}),
+                json!({"ok":true,"removed":if y["knownRevision"]==q["revision"]{json!([])}else{Value::Null},"tasks":tasks,"summary":summary,"paused":q["paused"][reg]==true,"refreshPending":c.get(DEFERRED)["targetId"] == *x,"catalogRevision":rev,"previewCount":count,"inlineRevision":q["revision"]}),
             );
         }
         _ => (),
@@ -1029,6 +1061,47 @@ mod tests {
             .clone();
         c.set("intake", legacy::queue(&c.profile).unwrap());
         (d, c, reg)
+    }
+    #[test]
+    fn retries_terminal_write_without_reimport_or_early_staging_cleanup() {
+        let (_d, c, reg) = fixture();
+        let path = stage(&c, "test.jpg").unwrap();
+        fs::write(&path, b"jpeg").unwrap();
+        let source = json!({"kind":"file","name":"test.jpg","path":path});
+        let queued = enqueue(&c, string(&reg), &Value::Null, vec![source]).unwrap();
+        let backup = db(&c).with_extension("backup");
+        let result = run_with(&c, |c, task| {
+            let imported = import_outcome(c, task).unwrap();
+            assert!(imported.1);
+            // Block atomic replacement only after the running state is durable.
+            assert_eq!(read_json(&db(c)).unwrap()["tasks"][0]["status"], "running");
+            fs::rename(db(c), &backup).unwrap();
+            fs::create_dir(db(c)).unwrap();
+            Ok(imported)
+        });
+        assert!(result.is_err());
+        let list = || c.call("local-import:list", &[reg.clone()]).unwrap();
+        assert_eq!(list()["refreshPending"], true);
+        assert_eq!(list()["summary"]["running"], 0);
+        assert_eq!(list()["summary"]["done"], 1);
+        assert!(run_next(&c).is_err());
+        assert!(path.exists());
+        fs::remove_dir(db(&c)).unwrap();
+        fs::rename(backup, db(&c)).unwrap();
+        assert!(run_with(&c, |_, _| panic!("re-imported a completed task")).unwrap());
+        assert!(!run_next(&c).unwrap());
+        assert!(!path.exists());
+        assert_eq!(list()["refreshPending"], false);
+        let task = read_json(&db(&c)).unwrap()["tasks"][0].clone();
+        assert_eq!(task["status"], "done");
+        assert_eq!(task["resultId"], queued["tasks"][0]["assetId"]);
+        let receipt = receipt(&c, string(&reg), string(&queued["batchId"])).unwrap();
+        assert_eq!(receipt["newIds"], json!([task["resultId"]]));
+        assert_eq!(receipt["duplicates"], 0);
+        assert_eq!(
+            rows(&c.library().unwrap().state()["library"]["assets"]).len(),
+            1
+        );
     }
     #[test]
     fn receipt_survives_history_limit_and_rejects_other_targets() {

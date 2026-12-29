@@ -22,6 +22,12 @@ MSVC_X64 = 0x8664
 PE32_PLUS = 0x20B
 WINDOWS_GUI = 2
 WINDOWS_CONSOLE = 3
+# Keep the payload in sync with native/capture/extension.rs, which installs
+# exactly these files in the browser's unpacked extension directory.
+EXTENSION_FILES = {
+    "background.js", "collector.js", "capture-audio.html", "capture-audio.js",
+    "capture-success.wav", "icon.png", "options.css", "options.html", "options.js", "manifest.json",
+}
 
 
 def pe_info(path):
@@ -109,6 +115,37 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def verify_resources(backend):
+    """Compare the staged payload to the checkout, even on a standalone packaging run."""
+    source = SOURCE.parent
+    for root in (source, backend):
+        folder = root / "browser-extension"
+        if folder.is_symlink() or not folder.is_dir():
+            raise ValueError(f"Missing or invalid browser-extension directory: {folder}")
+        ignored = {".git", ".DS_Store"} if root == source else set()
+        names = {p.name for p in folder.iterdir()} - ignored
+        if names != EXTENSION_FILES:
+            changed = ", ".join(sorted(names ^ EXTENSION_FILES))
+            raise ValueError(f"Unexpected browser-extension file list ({changed}). Check the sources and run Prepare.mjs.")
+
+    for relative in ["update-trust.json", *(f"browser-extension/{name}" for name in sorted(EXTENSION_FILES))]:
+        original = source / relative
+        staged = backend / relative
+        for path in (original, staged):
+            if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+                raise ValueError(f"Missing or invalid {relative}. Check the sources and run Prepare.mjs.")
+        if sha256(original) != sha256(staged):
+            raise ValueError(f"Stale {relative} in the generated backend. Run Prepare.mjs again.")
+
+    manifest = json.loads((backend / "browser-extension" / "manifest.json").read_text(encoding="utf-8"))
+    if (not isinstance(manifest, dict) or manifest.get("manifest_version") != 3
+            or not isinstance(manifest.get("key"), str) or not manifest["key"].strip()
+            or not isinstance(manifest.get("version"), str)
+            or not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){0,3}", manifest["version"])
+            or any(int(part) > 65535 for part in manifest["version"].split("."))):
+        raise ValueError("Invalid browser-extension/manifest.json. Check the extension version and key.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True, help="Built jiancang-tauri.exe")
@@ -128,11 +165,6 @@ def main():
     for tool in ("ffmpeg.exe", "ffprobe.exe"):
         if pe_info(backend / "vendor" / "media" / "bin" / tool)[:2] != (MSVC_X64, PE32_PLUS):
             raise ValueError("Require an x64 media toolkit")
-    for relative in ("update-trust.json", "browser-extension/manifest.json"):
-        path = backend / relative
-        if not path.is_file() or not path.stat().st_size:
-            raise ValueError(f"Missing {relative} in the generated backend. Run Prepare.mjs first.")
-
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     artifact = f"JianCang-Windows-{version}-x64" if args.production else f"JianCang-Windows-{version}-Tauri-Candidate-x64"
@@ -143,6 +175,7 @@ def main():
         shutil.copyfile(args.exe, payload / APP)
         packaged_backend = payload / "backend"
         copy_backend(backend, packaged_backend)
+        verify_resources(packaged_backend)
         for metadata in ("release-mode.json", "install-state.json"):
             (packaged_backend / metadata).unlink(missing_ok=True)
         if args.production:

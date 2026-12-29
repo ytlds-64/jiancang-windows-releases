@@ -737,8 +737,19 @@ function updateSelectionStash(assets, action, order) {
   const previous = [...selectionStash];
   const sorting = action === 'reorder';
   const restoring = action === 'restore';
-  const next = new Set(sorting || restoring ? order : action === 'clear' ? [] : previous);
-  if (sorting || restoring) {
+  const replacing = action === 'replaceFrame';
+  const next = new Set(sorting || restoring || replacing ? order : action === 'clear' ? [] : previous);
+  if (replacing) {
+    // Only one key may change, at its original index, on the same video.
+    const stored = [...readSelectionStash()];
+    if (next.size !== previous.length || order.length !== previous.length || stored.length !== previous.length ||
+        previous.some((key,i) => stored[i] !== key)) return false;
+    const changed = order.filter((key,i) => previous[i] !== key);
+    if (changed.length !== 1) return false;
+    const before = resolvePick(previous[order.indexOf(changed[0])]);
+    const after = resolvePick(changed[0]);
+    if (!before || before.kind !== 'video' || before.id !== after?.id) return false;
+  } else if (sorting || restoring) {
     // Reorder may only permute the list. Undo restores an in-memory snapshot,
     // and can never remove a newer selection or touch any original file.
     if (next.size !== order.length || previous.some(id => !next.has(id)) ||
@@ -749,7 +760,7 @@ function updateSelectionStash(assets, action, order) {
       if (action === 'add' && resolvePick(asset.id)) next.add(asset.id);
     }
   }
-  if (next.size === previous.length && (!sorting || order.every((id, i) => previous[i] === id))) {
+  if (!replacing && next.size === previous.length && (!sorting || order.every((id, i) => previous[i] === id))) {
     if (action === 'add' && assets.length) pickingTray.highlight(assets[0].id);
     return false;
   }
@@ -8682,6 +8693,12 @@ function openPickSheet(ids) {
   viewer?.player?.pause();
   pickSheet.open({
     ids, lookup:pickableAsset, revision:assetContentRevision, load:studioImage, button:makeIconAction,
+    replaceFrame(index, from, to) {
+      const order = [...selectionStash];
+      if (order[index] !== from || order.includes(to)) return false;
+      order[index] = to;
+      return updateSelectionStash([], 'replaceFrame', order);
+    },
     source:a => assetURL('video', a, { playback:true }), save:payload => bridge.exportBoard(payload)
   });
 }

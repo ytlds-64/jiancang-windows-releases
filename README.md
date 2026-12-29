@@ -1,4 +1,4 @@
-# 见藏 Windows 0.95.8 源码
+# 见藏 Windows 0.95.9 源码
 
 此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.14、构建与安装打包脚本和自动化测试。
 
@@ -6,6 +6,13 @@
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.9 · 交付前复核
+
+- 导出样张前逐批核对素材，点编号回到缺图位置。可以重试，也可以跳过并保留原编号。
+- 同一视频可以直接换帧，支持撤销。多批导出只在保存成功后继续计数，取消后留在当前样张窗口就能续导。
+- 导入完成后若保存任务状态失败，恢复写入时只补存状态，避免任务一直显示导入中。
+- 减少浏览器扩展打包时混入旧文件的风险，同时核对脚本和清单。
 
 ## 0.95.8 · 边导入，边浏览
 
