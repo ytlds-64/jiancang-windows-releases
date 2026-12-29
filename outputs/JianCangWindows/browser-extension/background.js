@@ -879,17 +879,22 @@ function browserMessage(message, sender) {
       }
       return locateSavedCapture(message.requestId, receipt.canEditTitle && message.editTitle === true);
     }
-    case 'jiancang:collector-image':
+    case 'jiancang:collector-image': {
+      // A retry can happen after the user has moved to a different SPA post.
+      // Keep the original caption and path, never another origin's page URL.
+      const original = message.batch || message.retry === true ? sameOriginPage(message.pageURL, pageURL) : pageURL;
+      const previousTitle = message.retry === true && original === message.pageURL && typeof message.originalTitle === 'string';
       return capture({ kind: 'image', url: message.url,
-        pageTitle: imagePageTitle(pageURL, message.url, sender.tab.title),
+        pageTitle: imagePageTitle(original, message.url, previousTitle ? message.originalTitle : sender.tab.title),
         batchIndex: message.batch ? message.batchIndex : undefined,
         postIndex: message.postIndex, postNote: message.postNote,
-        pageURL: message.batch ? sameOriginPage(message.pageURL, pageURL) : pageURL, sourceLink: httpURL(message.sourceLink),
-        title: capturedTitle(pageURL, message),
+        pageURL: original, sourceLink: httpURL(message.sourceLink),
+        title: capturedTitle(original, message),
         target: message.target, requestId: message.requestId },
         { tabId: sender.tab.id, frameId: sender.frameId, documentId: sender.documentId },
         { quick: false, retry: message.retry === true, quiet: message.batch === true })
         .then(result => bindReceipt(result, sender, message));
+    }
     case 'jiancang:collector-page':
       return capture({ kind: 'page', url: pageURL, title: sender.tab.title || message.title, target: message.target, requestId: message.requestId },
         null, { quick: false, retry: message.retry === true });

@@ -789,6 +789,8 @@
       }
     });
     dialog.addEventListener('close', () => {
+      // A queued close event can arrive after the next opening.
+      if (dialog.open) return;
       ++context;
       if (consent.open) consent.close('cancel');
       if (localRun) { localRun.resume?.(); localRun = null; starting = false; }

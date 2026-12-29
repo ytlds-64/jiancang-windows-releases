@@ -58,7 +58,7 @@
   width:42px; height:36px; min-width:0; border-radius:5px; padding:0; touch-action:none;
 }
 .picking-tray .pick-tile[aria-pressed=true] { outline:2px solid var(--accent); outline-offset:1px; }
-.pick-tile img, .pick-ghost img { position:absolute; inset:0; object-fit:cover; width:100%; height:100%; pointer-events:none; }
+.pick-tile img, .pick-ghost img, .pick-ghost canvas { position:absolute; inset:0; object-fit:cover; width:100%; height:100%; pointer-events:none; }
 .picking-tray .pick-remove {
   position:absolute; top:-5px; right:0; opacity:0; pointer-events:none; width:18px; height:18px;
   border-radius:50%; background:#19191cdd; color:white; padding:0; box-shadow:0 1px 3px #0004;
@@ -133,4 +133,26 @@
 .pick-folder { position:relative; }
 .pick-folder:hover { background:var(--hover); }
 .pick-folder:focus-within { outline:2px solid var(--accent); }
-.pick-choose { position:absolute; inset:0; opacity:0; width:100%; min-width:0; height:100%; cursor:pointer; }
+.pick-destinations {
+  position:absolute; right:4px; bottom:calc(100% + 8px); width:min(320px,100%);
+  border-radius:12px; box-shadow:0 8px 24px #0002; padding:8px; background:var(--paper);
+  border:1px solid var(--line); color:var(--ink); white-space:normal;
+}
+.pick-destinations .pick-choose { width:100%; height:30px; font:inherit; }
+.pick-options { margin-top:5px; max-height:min(38vh,280px); overflow:auto; overscroll-behavior:contain; }
+.pick-options .pick-choice,.pick-empty {
+  display:block; width:100%; text-align:left; border:0; padding:8px; border-radius:6px;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:transparent; color:inherit; font:inherit;
+}
+.pick-options .pick-choice:hover,.pick-options .is-active { background:var(--hover); }
+.pick-options .is-active { color:var(--active-ink); }
+.pick-choice small { color:var(--muted); padding-left:8px; }
+.pick-time { position:absolute; bottom:0; inset-inline:0; background:#1119; color:white; font-size:9px; font-variant-numeric:tabular-nums; }
+@container (max-width:380px) {
+  .picking-tray > .icon-button { padding-inline:2px; }
+  .picking-tray { gap:2px; }
+  .pick-list { min-width:48px; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .pick-destinations { animation:pick-reveal .15s ease-out; transform-origin:bottom right; }
+}

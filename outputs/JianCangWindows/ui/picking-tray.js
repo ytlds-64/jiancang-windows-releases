@@ -4,7 +4,7 @@
 // original files, mutations of library metadata, or another copy of the catalog.
 window.createJianCangPickingTray = function ({
   browser, gallery, glyph, button, stash, lookup, image, thumbnail, current, selected,
-  update, openStash, compare, board, notify, preview, collectionTarget, collect, destinations, hasCollections
+  update, openStash, openSheet, frameImage, compare, board, notify, preview, collectionTarget, collect, destinations, hasCollections
 }) {
   const limit = 80; // Same as one project board.
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -32,26 +32,101 @@ window.createJianCangPickingTray = function ({
   project.append(make('span', 'pick-label', '参考板'));
   const close = button('收起暂存栏', 'chevronDown', 'pick-close');
   const expand = button('展开全部', 'expand', 'pick-expand');
-  const folder = make('label', 'pick-folder icon-button');
-  const choose = make('select', 'pick-choose');
-  folder.title = '将暂存选片加入集合';
-  choose.setAttribute('aria-label', folder.title);
-  folder.append(glyph('folder'), choose);
-  // Defer large directory trees until an actual folder interaction.
-  let choices = [];
-  function prepareChoices() {
-    choices = destinations(ids);
-    choose.replaceChildren(new Option(choices.length ? '选择目标集合' : '当前没有可写的同库集合', ''));
-    choose.options[0].disabled = true;
-    choices.forEach((entry, i) => choose.add(new Option(entry.label, String(i))));
-  }
-  choose.onpointerdown = choose.onfocus = prepareChoices;
-  choose.onchange = () => {
-    const dest = choices[choose.value];
-    choose.selectedIndex = 0;
-    if (dest && dest.members.every(id => stash.has(id))) collect(dest, dest.members);
+  const sample = button('按暂存顺序生成样张', 'document', 'pick-sample');
+  sample.append(make('span','pick-label','样张'));
+  sample.onclick = () => {
+    closePreview();
+    transient = false;
+    clearTimeout(timer);
+    openSheet([...stash]);
   };
-  tray.append(skin, all, list, hint, expand, add, match, project, folder, close);
+  const folder = button('将暂存选片加入集合', 'folder', 'pick-folder');
+  const chooser = make('div','pick-destinations');
+  chooser.hidden = true;
+  const choose = make('input', 'pick-choose');
+  choose.type = 'search';
+  choose.placeholder = '搜索集合或路径';
+  choose.setAttribute('aria-label', choose.placeholder);
+  const options = make('div','pick-options');
+  chooser.append(choose, options);
+  folder.setAttribute('aria-expanded','false');
+  const recentKey = 'jiancang.pick.recent-folders';
+  let choices = [], recent = [], selectedFolder = 0;
+  function closeFolder(focus = false) {
+    chooser.hidden = true;
+    folder.setAttribute('aria-expanded','false');
+    options.replaceChildren();
+    choices = [];
+    if (focus) folder.focus({preventScroll:true});
+  }
+  function useFolder(entry) {
+    const id = entry.item.id;
+    const target = destinations([...stash]).find(row => row.item.id === id);
+    closeFolder(true);
+    if (!target || target.members.length !== entry.members.length ||
+        target.members.some((member,i) => member !== entry.members[i])) {
+      notify('暂存或目标集合已变化，请重新选择。');
+      return;
+    }
+    try { localStorage.setItem(recentKey, JSON.stringify([id,...recent.filter(k=>k!==id)].slice(0,5))); } catch {}
+    collect(target,target.members);
+  }
+  function selectFolder(i) {
+    const rows = options.querySelectorAll('button');
+    if (!rows.length) return;
+    rows[selectedFolder]?.classList.remove('is-active');
+    selectedFolder = Math.max(0,Math.min(rows.length-1,i));
+    rows[selectedFolder].classList.add('is-active');
+    rows[selectedFolder].scrollIntoView({block:'nearest'});
+  }
+  function filterFolders() {
+    const query = choose.value.trim().toLowerCase();
+    const visible = query ? choices.filter(entry => entry.label.toLowerCase().includes(query)) : choices;
+    const items = visible.map(entry => {
+      const row = make('button','pick-choice',entry.label);
+      row.title = entry.label;
+      row.tabIndex = -1;
+      row.onclick = () => useFolder(entry);
+      if (!query && recent.includes(entry.item.id)) row.append(make('small','','最近'));
+      return row;
+    });
+    options.replaceChildren(...items);
+    if (!items.length) options.append(make('span','pick-empty',choices.length ? '没有匹配的集合' : '当前没有可写的同库集合'));
+    selectFolder(0);
+  }
+  folder.onclick = () => {
+    if (!chooser.hidden) { closeFolder(true); return; }
+    closePreview();
+    hideReceipt();
+    try {
+      const value = JSON.parse(localStorage.getItem(recentKey));
+      recent = Array.isArray(value) ? value.slice(0,5) : [];
+    } catch { recent = []; }
+    const rank = entry => recent.indexOf(entry.item.id) < 0 ? 6 : recent.indexOf(entry.item.id);
+    choices = destinations([...stash]).sort((a,b) => rank(a) - rank(b));
+    chooser.hidden = false;
+    folder.setAttribute('aria-expanded','true');
+    choose.value = '';
+    filterFolders();
+    choose.focus({preventScroll:true});
+  };
+  choose.oninput = filterFolders;
+  choose.onkeydown = e => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') selectFolder(selectedFolder + (e.key === 'ArrowDown'?1:-1));
+    else if (e.key === 'Enter') options.querySelector('.is-active')?.click();
+    else if (e.key === 'Escape') closeFolder(true);
+    else return;
+    e.preventDefault();
+  };
+  document.addEventListener('pointerdown', e => {
+    if (!chooser.hidden && !chooser.contains(e.target) && !folder.contains(e.target)) closeFolder();
+  }, true);
+  chooser.addEventListener('focusout', e => {
+    if (e.relatedTarget && !chooser.contains(e.relatedTarget) && !folder.contains(e.relatedTarget)) closeFolder();
+  });
+  tray.append(skin, all, list, hint, expand, add, match, project, sample, folder, close, chooser);
   let origin;
   browser.append(tray);
   const triggers = [0,1].map(() => {
@@ -79,7 +154,7 @@ window.createJianCangPickingTray = function ({
     open = value;
     transient = value && temporary;
     if (value) refresh();
-    else { finishSort(); closePreview(); hideReceipt(); }
+    else { finishSort(); closePreview(); closeFolder(); hideReceipt(); }
     display();
     schedule();
   }
@@ -132,7 +207,7 @@ window.createJianCangPickingTray = function ({
 
   // Capture current interpolated positions before interrupting a transition.
   // Only the dock and its visible children are measured, never the gallery.
-  const parts = () => [skin, all, ...Array.from(previews.values(), entry => entry.slot), hint, expand, add, match, project, folder, close];
+  const parts = () => [skin, all, ...Array.from(previews.values(), entry => entry.slot), hint, expand, add, match, project, sample, folder, close];
   const moving = new WeakMap();
   function capture() {
     return reduced.matches || !tray.classList.contains('is-open') ? null
@@ -284,6 +359,7 @@ window.createJianCangPickingTray = function ({
   }
   function closePreview(focus = false) {
     const id = peekId;
+    frame.controller?.abort();
     peekId = null;
     peek.hidden = true;
     frame.replaceChildren();
@@ -294,20 +370,33 @@ window.createJianCangPickingTray = function ({
     return !asset ? '当前库不可用' : !asset.available && !asset.thumbnailAvailable
       ? asset.name + ' · 文件暂不可用' : asset.name;
   }
+  function still(container, asset, shot, failed) {
+    const owner = new AbortController();
+    container.controller = owner;
+    frameImage(asset,shot.seconds,owner.signal).then(img => {
+      if (owner.signal.aborted || container.controller !== owner) return;
+      img.alt = asset.name;
+      img.draggable = false;
+      container.append(img);
+    }).catch(() => { if (!owner.signal.aborted) failed?.(); });
+  }
   function showPreview(id) {
     if (peekId === id) { closePreview(true); return; }
     closePreview();
     hideReceipt();
     peekId = id;
     const asset = lookup(id);
-    const title = titleFor(asset);
+    const shot = window.jcPickSheet.parseFrame(id);
+    const title = titleFor(asset) + (shot ? ' · '+window.jcPickSheet.clock(shot.seconds) : '');
     const i = ids.indexOf(id);
     caption.textContent = (i + 1) + ' / ' + ids.length + '   ' + title;
     caption.title = title;
     earlier.disabled = i <= 0;
     later.disabled = i >= ids.length - 1;
     const fallback = make('span', 'pick-fallback', asset ? '暂无可用预览' : '当前素材不可用，已保留位置');
-    if (asset && (image(asset) && asset.available || asset.thumbnailAvailable)) {
+    if (asset && shot) {
+      still(frame,asset,shot,() => frame.append(fallback));
+    } else if (asset && (image(asset) && asset.available || asset.thumbnailAvailable)) {
       const img = make('img', '');
       img.alt = title;
       img.draggable = false;
@@ -354,7 +443,8 @@ window.createJianCangPickingTray = function ({
     if (update([{id}], 'remove')) focusTile(Math.min(i, ids.length - 1));
   }
   function createSlot(id, asset) {
-    const title = titleFor(asset);
+    const shot = window.jcPickSheet.parseFrame(id);
+    const title = titleFor(asset) + (shot ? ' · '+window.jcPickSheet.clock(shot.seconds) : '');
     const slot = make('div', 'pick-slot');
     slot.dataset.pick = id;
     const tile = button('预览 · ' + title, asset ? 'document' : 'warning', 'pick-tile');
@@ -365,7 +455,10 @@ window.createJianCangPickingTray = function ({
     tile.onpointerdown = e => beginSort(e, id, tile);
     const remove = button('移出暂存 · ' + title, 'close', 'pick-remove');
     remove.onclick = () => removeAt(id);
-    if (asset && (image(asset) || asset.thumbnailAvailable)) {
+    if (asset && shot) {
+      still(tile,asset,shot,() => { tile.title = title + ' · 取帧失败'; });
+      tile.append(make('span','pick-time',window.jcPickSheet.clock(shot.seconds).split('.')[0]));
+    } else if (asset && (image(asset) || asset.thumbnailAvailable)) {
       const img = make('img','');
       img.draggable = false;
       img.alt = '';
@@ -384,6 +477,7 @@ window.createJianCangPickingTray = function ({
     for (const [id, entry] of previews) {
       if (!visible.has(id) || entry.asset !== lookup(id)) {
         if (entry.slot.contains(document.activeElement)) list.focus({preventScroll:true});
+        entry.tile.controller?.abort();
         entry.slot.remove();
         previews.delete(id);
       }
@@ -452,13 +546,26 @@ window.createJianCangPickingTray = function ({
 
   // Sorting owns a short-lived pointer capture on the stable scrollport. It
   // cannot accidentally start a native copy, even across a virtual window.
+  function dragThumbnail(tile) {
+    const img = tile.querySelector('img');
+    if (!img?.naturalWidth || !img.src.startsWith('blob:')) return (img || tile.firstElementChild).cloneNode(true);
+    // Decoded frame URLs have already been revoked; cloning their src would
+    // leave a blank drag image. Copy only the pixels needed for the ghost.
+    const image = make('canvas','');
+    image.width = 100;
+    image.height = 80;
+    const scale = Math.max(100 / img.naturalWidth,80 / img.naturalHeight);
+    const w = scale * img.naturalWidth, h = scale * img.naturalHeight;
+    image.getContext('2d').drawImage(img,(100-w)/2,(80-h)/2,w,h);
+    return image;
+  }
   function drawGap({from, to}) {
     gap.hidden = false;
     gap.style.left = (to - offset) * pitch + 'px';
     for (const {slot} of previews.values()) {
       const i = Number(slot.dataset.position);
       const shift = i > from && i <= to ? -pitch : i < from && i >= to ? pitch : 0;
-      slot.style.translate = shift ? shift + 'px' : '';
+      if (slot.style.translate !== (shift ? shift + 'px' : '')) slot.style.translate = shift ? shift + 'px' : '';
       slot.classList.toggle('is-moving', i === from);
     }
   }
@@ -495,23 +602,27 @@ window.createJianCangPickingTray = function ({
     const options = {capture:true, signal:g.control.signal};
     const x = event.clientX, y = event.clientY, start = list.scrollLeft;
     const rect = list.getBoundingClientRect();
-    function track() {
-      cancelAnimationFrame(g.raf);
+    function track(timestamp, final = false) {
+      g.raf = 0;
+      if (gesture !== g) return;
+      g.ghost.style.translate = (g.x - 25) + 'px ' + (g.y - 20) + 'px';
       const over = g.y >= rect.top - 12 && g.y <= rect.bottom + 12;
       g.inside = over && g.x >= rect.left - 6 && g.x <= rect.right + 6;
       g.destination = collectionTarget(g.inside ? null : document.elementFromPoint(g.x,g.y), lookup(id));
       g.ghost.classList.toggle('is-ready', !!g.destination);
-      if (g.inside && list.scrollWidth > list.clientWidth) {
-        const delta = g.x < rect.left + 18 ? -5 : g.x > rect.right - 18 ? 5 : 0;
-        if (delta) {
+      if (!final && g.inside && list.scrollWidth > list.clientWidth) {
+        const direction = g.x < rect.left + 18 ? -1 : g.x > rect.right - 18 ? 1 : 0;
+        if (direction) {
+          const dt = Math.min(40, g.time === undefined ? 16 : timestamp-g.time);
           const last = list.scrollLeft;
-          list.scrollLeft += delta;
+          list.scrollLeft += direction * dt * .3;
           if (last !== list.scrollLeft) g.raf = requestAnimationFrame(track);
         }
       }
-      g.to = g.inside ? Math.max(offset, Math.min(ids.length - 1,
+      g.time = timestamp;
+      const to = g.inside ? Math.max(offset, Math.min(ids.length - 1,
         g.from + Math.round((g.x - x + list.scrollLeft - start) / pitch))) : g.from;
-      drawGap(g);
+      if (to !== g.to) { g.to = to; drawGap(g); }
     }
     document.addEventListener('pointermove', e => {
       if (e.pointerId !== g.pointer) return;
@@ -524,18 +635,17 @@ window.createJianCangPickingTray = function ({
         g.active = true;
         g.ghost = make('div','pick-ghost');
         g.ghost.setAttribute('aria-hidden','true');
-        g.ghost.append((tile.querySelector('img') || tile.firstElementChild).cloneNode(true));
+        g.ghost.append(dragThumbnail(tile));
         document.body.append(g.ghost);
         rail.classList.add('is-sorting');
       }
       g.x = e.clientX;
       g.y = e.clientY;
-      g.ghost.style.translate = (g.x - 25) + 'px ' + (g.y - 20) + 'px';
-      track();
+      if (!g.raf) g.raf = requestAnimationFrame(track);
     }, options);
     document.addEventListener('pointerup', e => {
       if (e.pointerId !== g.pointer) return;
-      if (g.active) { g.x = e.clientX; g.y = e.clientY; track(); }
+      if (g.active) { cancelAnimationFrame(g.raf); g.x = e.clientX; g.y = e.clientY; track(performance.now(),true); }
       finishSort(true);
     }, options);
     document.addEventListener('pointercancel', e => { if (e.pointerId === g.pointer) finishSort(); }, options);
@@ -573,7 +683,7 @@ window.createJianCangPickingTray = function ({
     expand.setAttribute('aria-label', expand.title = expanded ? '仅显示最近 8 项' : '展开全部 ' + size + ' 项');
     list.hidden = !size;
     hint.hidden = !!size;
-    match.hidden = project.hidden = !size;
+    match.hidden = project.hidden = sample.hidden = !size;
     folder.hidden = !size || !hasCollections();
     match.disabled = items.length < 2;
     project.disabled = !items.length;
@@ -603,7 +713,7 @@ window.createJianCangPickingTray = function ({
       const img = tile.querySelector('img');
       if (img) {
         const avatar = make('div', 'pick-ghost');
-        avatar.append(img.cloneNode(true));
+        avatar.append(dragThumbnail(tile));
         avatar.setAttribute('aria-hidden','true');
         document.body.append(avatar);
         const at = r => 'translate(' + (r.x + r.width/2 - 25) + 'px,' + (r.y + r.height/2 - 20) + 'px)';
@@ -621,6 +731,7 @@ window.createJianCangPickingTray = function ({
   function changed(action, previous) {
     finishSort();
     closePreview();
+    closeFolder();
     hideReceipt();
     if (action !== 'reorder') {
       for (const control of gallery.querySelectorAll('.pick-mark')) {

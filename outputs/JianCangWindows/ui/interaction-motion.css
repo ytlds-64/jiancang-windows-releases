@@ -8,7 +8,7 @@
 }
 @media (prefers-reduced-motion:no-preference) {
   :is(.icon-button,.viewer-direct button,.asset-favorite,.inspector-tag-add,.inspector-tag-remove,
-      .search-options button,.summary-covers button,.background-task-actions button,.status-bar button) svg {
+      .search-options button,.library-summary .summary-open,.background-task-actions button,.status-bar button) svg {
     transform-origin: center;
     transition: scale var(--jc-answer) var(--jc-glide), translate var(--jc-answer) var(--jc-glide),
                 color 135ms, fill 135ms, rotate 165ms var(--jc-glide);
@@ -178,3 +178,18 @@
   .layout-rail button:active svg { transform:scale(.9); }
 }
 @container (max-width:740px) { .gallery-options .layout-rail { display:none; } }
+
+
+/* Keep the search tool attached to the field, even on a mid-transition reversal. */
+@media (prefers-reduced-motion:no-preference) {
+  @supports (transition-behavior:allow-discrete) {
+    dialog.search-tool-surface[open] {
+      transition:opacity .13s ease-out, translate .16s cubic-bezier(.22,1,.36,1);
+    }
+    dialog.search-tool-surface:not([open]):not(:popover-open) {
+      translate:0 -4px;
+      transition:opacity .10s ease-out, translate .12s var(--jc-glide), display .12s allow-discrete;
+    }
+    @starting-style { dialog.search-tool-surface[open] { opacity:0; translate:0 -4px; } }
+  }
+}

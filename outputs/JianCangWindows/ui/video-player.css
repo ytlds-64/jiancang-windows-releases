@@ -455,7 +455,7 @@
   to { opacity: 1; }
 }
 
-@container jiancang-player (max-width: 440px) {
+@container jiancang-player (max-width: 520px) {
   .desktop-video-controls {
     gap: 4px;
     padding-inline: 5px;
@@ -466,17 +466,17 @@
   }
 }
 
-@container jiancang-player (max-width: 345px) {
+@container jiancang-player (max-width: 390px) {
   .desktop-video-controls { gap: 2px; }
   .desktop-video-times { min-width: 0; max-width: 70px; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
   .desktop-video-button { min-width: 25px; padding-inline: 3px; }
 }
 
-@container jiancang-player (max-width: 304px) {
+@container jiancang-player (max-width: 320px) {
   .desktop-video-times { display: none; }
 }
 
-@container jiancang-player (max-width: 242px) {
+@container jiancang-player (max-width: 274px) {
   .desktop-video-controls { flex-wrap: wrap; }
   .desktop-video-seek { order: -1; flex-basis: 100%; }
 }

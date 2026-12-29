@@ -305,14 +305,15 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
 .asset-card[aria-pressed=true] .asset-frame { outline:2px solid var(--accent); outline-offset:-2px; }
 .library-summary { padding:20px; color:var(--muted); }
 .library-summary h2 { color:var(--ink); margin:6px 0 16px; font-size:22px; }
-.summary-covers { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; }
-.summary-covers button { background:var(--image-bed); aspect-ratio:1; border-radius:8px; padding:0; overflow:hidden; }
-.summary-covers img { width:100%; height:100%; object-fit:cover; }
+#gallery-count .pending-import { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.library-summary .summary-open { display:inline-flex; gap:6px; align-items:center; font-size:13px; padding:5px 8px; }
+.library-summary .summary-open svg { width:15px; height:15px; }
+
 .selection-kinds { display:flex; flex-wrap:wrap; justify-content:center; gap:6px; }
 .selection-kinds button { background:var(--accent-tint); color:var(--active-ink); border-radius:20px; font-size:12px; padding:4px 9px; }
 @media (prefers-reduced-motion:no-preference) {
-  .sidebar .navigation-button, .summary-covers button{ transition:transform 165ms ease-out,background-color 140ms; }
-  .sidebar .navigation-button:active, .summary-covers button:active { transform:scale(.97); }
+  .sidebar .navigation-button, .library-summary .summary-open{ transition:transform 165ms ease-out,background-color 140ms; }
+  .sidebar .navigation-button:active, .library-summary .summary-open:active { transform:scale(.97); }
   .library-summary,.inspector-selection { animation:jc-detail-in 180ms ease-out; }
   @keyframes jc-detail-in { from { opacity:.1; transform:translateY(5px); } }
 }
@@ -664,23 +665,26 @@ body .brand { font-size:16px; letter-spacing:0; gap:7px; }
 #quick-palette .palette-options select { min-width:0; width:100%; font:inherit; font-size:12px; color:var(--ink); background-color:var(--glyph-bed); border:none; border-radius:5px; padding:4px; }
 #quick-palette .palette-options .icon-button { min-height:24px; min-width:24px; padding:3px; }
 #quick-palette .palette-options select:disabled { opacity:.55; }
-dialog.search-tool-surface[open] {
+/* The browser removes [open] before its discrete display transition finishes.
+   Keep the anchored box and the internal metrics through the last visible frame. */
+dialog.search-tool-surface[open] { display:block; }
+dialog.search-tool-surface {
   position:fixed; inset:auto; z-index:1000; margin:0; padding:0; background:var(--paper);
   box-shadow:0 12px 35px #0003; border:1px solid var(--line); border-radius:12px;
   max-width:calc(100vw - 16px); min-width:0; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain;
-  --dialog-pad:14px; --dialog-gap:10px; height:auto; display:block;
+  --dialog-pad:14px; --dialog-gap:10px; height:auto;
 }
-dialog.search-tool-surface[open] .dialog-head { min-height:40px; padding:6px 10px 5px 14px; gap:10px; }
-dialog.search-tool-surface[open] .dialog-head h2 { font-size:14px; font-weight:550; }
-dialog.search-tool-surface[open] .visual-body { padding:10px 14px; gap:10px; overflow:visible; }
-dialog.search-tool-surface[open] .visual-actions { padding:9px 12px; gap:6px; flex-wrap:wrap; }
-dialog.search-tool-surface[open] :is(label,button,.visual-section-head h3,.intake-field,select,input,.visual-scope) { font-size:13px; }
-dialog.search-tool-surface[open] :is(button,input,select) { min-height:30px; }
-dialog.search-tool-surface[open] .curation-facets { grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr)); }
-dialog.search-tool-surface[open] .visual-actions button { font-size:13px; padding:5px 9px; }
-dialog.search-tool-surface[open] .visual-actions .primary-button { font-weight:550; }
-dialog.search-tool-surface[open] [hidden] { display:none!important; }
-dialog.search-tool-surface[open] .visual-scope:empty { display:none; }
+dialog.search-tool-surface .dialog-head { min-height:40px; padding:6px 10px 5px 14px; gap:10px; }
+dialog.search-tool-surface .dialog-head h2 { font-size:14px; font-weight:550; }
+dialog.search-tool-surface .visual-body { padding:10px 14px; gap:10px; overflow:visible; }
+dialog.search-tool-surface .visual-actions { padding:9px 12px; gap:6px; flex-wrap:wrap; }
+dialog.search-tool-surface :is(label,button,.visual-section-head h3,.intake-field,select,input,.visual-scope) { font-size:13px; }
+dialog.search-tool-surface :is(button,input,select) { min-height:30px; }
+dialog.search-tool-surface .curation-facets { grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr)); }
+dialog.search-tool-surface .visual-actions button { font-size:13px; padding:5px 9px; }
+dialog.search-tool-surface .visual-actions .primary-button { font-weight:550; }
+dialog.search-tool-surface [hidden] { display:none!important; }
+dialog.search-tool-surface .visual-scope:empty { display:none; }
 dialog.search-tool-surface .natural-search-results { max-height:min(34vh,330px); }
 
 #a2-display .project-tools { gap: 4px; }

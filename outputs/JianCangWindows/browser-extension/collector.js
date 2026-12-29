@@ -182,6 +182,15 @@
   let openTimer;
   let dismissNotice;
   let dismissReceipt;
+  let refreshReceipt;
+  // Recent drags stay in this document only. A success never retains its
+  // source (which might be a large data URL) or a detached shadow root.
+  const recentDrops = [];
+  let clearRecentTimer;
+  function clearRecent() {
+    clearTimeout(clearRecentTimer);
+    recentDrops.length = 0;
+  }
   let card;
   let lastPointer;
   let lastImagePress;
@@ -194,6 +203,7 @@
   function contextActive() {
     if (chrome.runtime?.id) return true;
     inputListeners.abort();
+    clearRecent();
     cancelOpen();
     collector?.dismiss(true);
     dismissNotice?.();
@@ -637,7 +647,8 @@
   window.addEventListener('pointerdown', event => {
     if (!event.isTrusted || !contextActive()) return;
     lastPointer = { x: event.clientX, y: event.clientY };
-    if (event.button !== 0 || !event.isPrimary || event.composedPath().includes(collector?.host)) return;
+    if (event.button !== 0 || !event.isPrimary || event.composedPath().includes(collector?.host)
+        || event.target instanceof Element && event.target.hasAttribute('data-jiancang-receipt')) return;
     if (pointerDrag) endImageDrag();
     let slide;
     if (event.pointerType === 'mouse' && (automatic || collector)) {
@@ -703,7 +714,7 @@
     if (!contextActive() || !event.isTrusted) return;
     endImageDrag();
   }, { capture: true, signal: inputListeners.signal });
-  window.addEventListener('pagehide', () => { endImageDrag(); dismissReceipt?.(); dismissNotice?.(); }, { signal: inputListeners.signal });
+  window.addEventListener('pagehide', () => { clearRecent(); endImageDrag(); dismissReceipt?.(); dismissNotice?.(); }, { signal: inputListeners.signal });
 
   const css = `
     :host {
@@ -829,7 +840,28 @@
     .receipt[data-locatable] { pointer-events: auto; }
     .receipt button { border: 0; font: inherit; background: transparent; cursor: pointer;
       text-align: start; color: inherit; padding: 0; min-width: 0; border-radius: 6px; }
-    .receipt button:first-of-type { flex: 1; }
+    .receipt .locate { flex: 1; }
+    .receipt .recent-count {
+      flex: none; font-size: 12px; font-weight: 600; padding: 5px 7px;
+      color: var(--accent); background: var(--hot); font-variant-numeric: tabular-nums;
+    }
+    .receipt .recent-count[data-errors], .receipt-list .retry-save, .receipt .retry-save { color: var(--error); }
+    .receipt .recent-count::after { content: ' ▾'; }
+    .receipt .recent-count[aria-expanded="true"]::after { content: ' ▴'; }
+    .receipt .retry-save { padding: 5px; flex: none; }
+    .receipt-list {
+      position: absolute; left: 0; right: 0; border-radius: 12px; padding: 5px;
+      pointer-events: auto; overscroll-behavior: contain; font-size: 12px;
+    }
+    .receipt-list > div { display: flex; align-items: center; padding: 5px; gap: 6px; }
+    .receipt-list > div + div { border-top: 1px solid var(--line); }
+    .receipt-list span, .receipt-list .locate { min-width: 0; display: grid; flex: 1; text-align: start; }
+    .receipt-list strong, .receipt-list small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .receipt-list small { font-size: 11px; color: var(--muted); }
+    .receipt-list button { background: transparent; border: 0; padding: 3px; }
+    .receipt-list button:hover { background: var(--hot); }
+    .receipt-list .rename, .receipt-list .retry-save { flex: none; }
+    .receipt-list .rename { color: var(--accent); }
     .receipt button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .receipt button:hover strong { color: var(--accent); }
     .receipt .rename { padding: 6px; font-size: 12px; color: var(--accent); flex-shrink: 0; }
@@ -851,6 +883,7 @@
       .quick .row > *, .quick .row::after { transition: transform 145ms cubic-bezier(.2,.78,.26,1), opacity 120ms; }
       .quick .row[data-over] > * { transform: translateX(4px); }
       .quick .row:not([data-over])::after { transform: translateX(4px); }
+      .receipt-list { animation: enter 145ms ease-out; }
       .receipt:not([data-done]) i { animation: spin .8s linear infinite; }
       @keyframes spin { to { transform: rotate(360deg); } }
       .receipt[data-done] i { animation: check 200ms ease-out; }
@@ -940,15 +973,31 @@
     }
   }
 
-  async function saveDroppedImage(payload, retry = false, receipt) {
+  function retryDrop(entry) {
+    if (!entry.failed) return;
+    const { payload } = entry.failed;
+    entry.failed = undefined;
+    refreshReceipt?.(entry);
+    void saveDroppedImage(payload, true, entry);
+  }
+
+  async function saveDroppedImage(payload, retry = false, entry) {
+    let result;
     try {
-      const result = await send('image', { ...payload, retry });
-      if (receipt) receipt.finish(result, payload.requestId);
-      else showCaptureNotice(savedNotice(result));
+      result = await send('image', { ...payload, retry });
     } catch (error) {
-      receipt?.remove();
-      showCaptureNotice(error.message, () => void saveDroppedImage(payload, true));
+      if (!entry) return showCaptureNotice(error.message, () => void saveDroppedImage(payload, true));
+      if (!recentDrops.includes(entry)) return;
+      entry.failed = { message: error.message, payload };
+      // Active receipts own their retry button. An older failure must never
+      // replace the latest title or open an unrelated second notification.
+      if (refreshReceipt) refreshReceipt(entry);
+      else if (!collector && entry === recentDrops[0]) showCaptureNotice(error.message, () => retryDrop(entry));
+      return;
     }
+    if (!entry) return showCaptureNotice(savedNotice(result));
+    entry.result = result;
+    refreshReceipt?.(entry);
   }
 
   function requestId() {
@@ -1464,7 +1513,7 @@
       return dropTargets.has(node) && !!imageURL && !busy && (loaded || (fromDrag && node === well));
     }
 
-    function beginReceipt(node, point) {
+    function beginReceipt(node, point, payload) {
       const bounds = panel.getBoundingClientRect();
       const row = node.getBoundingClientRect();
       const top = Math.max(0, Math.min(bounds.height - 52, row.top - bounds.top + (row.height - 52) / 2));
@@ -1496,15 +1545,37 @@
         receipt.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 135, delay: 70, fill: 'both' });
         card?.settle(receipt, point);
       } else panel.remove();
-      let timer = setTimeout(remove, 30000);
+      const current = { requestId: payload.requestId, name: payload.name, where: description.textContent };
+      clearTimeout(clearRecentTimer);
+      recentDrops.unshift(current);
+      if (recentDrops.length > 10) recentDrops.pop();
+      clearRecentTimer = setTimeout(() => { remove(); clearRecent(); }, 120000);
+      const count = button('recent-count', '');
+      count.setAttribute('aria-expanded', 'false');
+      count.setAttribute('aria-controls', 'recent-receipts');
+      const list = element('div', 'panel receipt-list');
+      list.id = 'recent-receipts';
+      list.hidden = true;
+      list.setAttribute('role', 'list');
+      list.setAttribute('aria-label', '最近拖入');
+      shadow.append(list);
+      receipt.append(count);
+      const rows = new Map();
+      let timer;
       let closing;
+      let locating = false;
       const lifetime = new AbortController();
       dismissReceipt = remove;
+      refreshReceipt = refresh;
       function remove() {
         clearTimeout(timer);
         lifetime.abort();
         host.remove();
-        if (dismissReceipt === remove) dismissReceipt = undefined;
+        if (dismissReceipt === remove) {
+          dismissReceipt = refreshReceipt = undefined;
+          clearTimeout(clearRecentTimer);
+          clearRecentTimer = setTimeout(clearRecent, 30000);
+        }
       }
       function hold() {
         clearTimeout(timer);
@@ -1513,68 +1584,136 @@
       function release(delay) {
         hold();
         timer = setTimeout(() => {
-          if (shadow.activeElement || receipt.matches(':hover')) return;
+          if (!list.hidden || shadow.activeElement || receipt.matches(':hover')) return;
           if (!animate) return remove();
           closing = receipt.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-4px)' }],
             { duration: 150, fill: 'both' });
           closing.finished.then(remove, () => {});
         }, delay);
       }
-      return {
-        remove,
-        finish(result, requestId) {
-          if (!host.isConnected) return;
-          const waiting = result.waiting || result.pending;
-          const status = result.existing ? '已在库中' : '已保存';
-          const name = result.title?.trim();
-          label.textContent = waiting ? '等待保存' : name || status;
-          const where = result.destination || description.textContent;
-          description.textContent = waiting ? result.message || '稍后请查看采集记录' :
-            [name && status, where].filter(Boolean).join(' · ');
-          receipt.toggleAttribute('data-done', !waiting);
-          if (!waiting && result.assetId) {
-            let locating = false;
-            function action(caption, editTitle) {
-              const button = element('button', editTitle ? 'rename' : '', caption);
-              button.type = 'button';
-              button.addEventListener('click', async event => {
-                event.stopPropagation();
-                if (!event.isTrusted || locating) return;
-                locating = true;
-                hold();
-                try {
-                  await send('locate', { requestId, editTitle });
-                  remove();
-                } catch (error) {
-                  if (host.isConnected) { remove(); showCaptureNotice(error.message); }
-                } finally { locating = false; }
-              });
-              return button;
-            }
-            const open = action('', false);
-            open.title = '在见藏中查看 · ' + [name, where].filter(Boolean).join(' / ');
-            text.replaceWith(open);
-            open.append(text);
-            if (result.canEditTitle) icon.replaceWith(action('补标题', true));
-            receipt.setAttribute('data-locatable', '');
-            receipt.addEventListener('pointerenter', hold);
-            receipt.addEventListener('pointerleave', () => release(1500));
-            receipt.addEventListener('focusin', hold);
-            receipt.addEventListener('focusout', () => release(1500));
-            document.addEventListener('keydown', e => {
-              if (e.key === 'Escape') remove();
-            }, { signal: lifetime.signal, capture: true });
-          }
-          release(waiting ? 3200 : result.canEditTitle ? 6000 : 3600);
+      function locate(entry, editTitle) {
+        const open = button(editTitle ? 'rename' : 'locate', editTitle ? '补标题' : '');
+        open.addEventListener('click', async event => {
+          event.stopPropagation();
+          if (!event.isTrusted || locating) return;
+          locating = true;
+          hold();
+          try {
+            await send('locate', { requestId: entry.requestId, editTitle });
+            remove();
+          } catch (error) {
+            if (host.isConnected) { remove(); showCaptureNotice(error.message); }
+          } finally { locating = false; }
+        });
+        return open;
+      }
+      function render(entry, row) {
+        const result = entry.result;
+        const waiting = result?.waiting || result?.pending;
+        const status = result?.existing ? '已在库中' : '已保存';
+        const name = result?.title?.trim();
+        const where = result?.destination || entry.where;
+        const done = result && !waiting;
+        const caption = entry.failed ? '保存失败' : !result ? '正在保存' : waiting ? '等待保存' : name || status;
+        const detail = entry.failed ? entry.failed.message : waiting ? result.message || '稍后请查看采集记录'
+          : [name && status, where].filter(Boolean).join(' · ');
+        const canLocate = done && result.assetId;
+        const body = canLocate ? locate(entry, false) : element('span');
+        const retry = entry.failed && button('retry-save', '重试');
+        if (retry) retry.addEventListener('click', e => { if (e.isTrusted) retryDrop(entry); });
+        body.title = [canLocate && '在见藏中查看', name || entry.name, where, entry.failed?.message].filter(Boolean).join(' · ');
+        if (row) {
+          body.append(element('strong', '', name || entry.name || caption),
+            element('small', '', [entry.failed?.message || (done ? status : caption), where].filter(Boolean).join(' · ')));
+          row.replaceChildren(body);
+          if (retry) row.append(retry);
+          else if (canLocate && result.canEditTitle) row.append(locate(entry, true));
+          return;
         }
+        label.textContent = caption;
+        description.textContent = detail;
+        if (entry.failed) description.setAttribute('role', 'alert');
+        else description.removeAttribute('role');
+        receipt.toggleAttribute('data-done', !!done);
+        receipt.toggleAttribute('data-locatable', !!canLocate || recentDrops.length > 1 || !!retry);
+        // Leave the thumbnail, count and any in-flight landing animation intact.
+        receipt.querySelector('.locate, .info')?.remove();
+        receipt.querySelector('.rename, .retry-save, i')?.remove();
+        text.remove();
+        body.classList.add('info');
+        body.append(text);
+        const trailing = retry || (canLocate && result.canEditTitle ? locate(entry, true) : icon);
+        receipt.insertBefore(body, count);
+        receipt.insertBefore(trailing, count);
+      }
+      function refresh(changed) {
+        if (!host.isConnected || !recentDrops.includes(changed)) return;
+        if (changed === current) render(current);
+        if (rows.has(changed)) render(changed, rows.get(changed));
+        const failed = recentDrops.filter(e => e.failed).length;
+        count.hidden = recentDrops.length < 2;
+        count.textContent = failed ? failed + ' 失败' : recentDrops.length + ' 项';
+        count.toggleAttribute('data-errors', !!failed);
+        count.title = '最近拖入 ' + recentDrops.length + ' 项' + (failed ? '，' + failed + ' 项失败' : '');
+        count.setAttribute('aria-label', count.title);
+        if (recentDrops.some(e => !e.result && !e.failed)) {
+          hold();
+          timer = setTimeout(remove, 30000);
+        } else release(failed ? 15000 : current.result?.canEditTitle ? 6000 : 3600);
+      }
+      function expand(open) {
+        count.setAttribute('aria-expanded', String(open));
+        list.hidden = !open;
+        if (!open) return release(1500);
+        hold();
+        if (!rows.size) for (const entry of recentDrops.slice(1)) {
+          const row = element('div');
+          row.setAttribute('role', 'listitem');
+          rows.set(entry, row);
+          render(entry, row);
+          list.append(row);
+        }
+        const r = receipt.getBoundingClientRect();
+        const viewport = window.visualViewport;
+        const above = r.top - (viewport?.offsetTop || 0);
+        const below = (viewport?.height || innerHeight) - above - r.height;
+        list.style.maxHeight = Math.max(0, Math.min(280, Math.max(above, below) - 16)) + 'px';
+        list.style.bottom = above > below ? (6 - top) + 'px' : 'auto';
+        list.style.top = above > below ? 'auto' : (top + 58) + 'px';
+      }
+      count.addEventListener('click', e => { if (e.isTrusted) expand(list.hidden); });
+      const reposition = () => {
+        resize();
+        if (!list.hidden) expand(true);
       };
+      window.addEventListener('resize', reposition, { signal: lifetime.signal });
+      window.visualViewport?.addEventListener('resize', reposition, { signal: lifetime.signal });
+      for (const item of [receipt, list]) {
+        item.addEventListener('pointerenter', hold);
+        item.addEventListener('pointerleave', () => release(1500));
+        item.addEventListener('focusin', hold);
+        item.addEventListener('focusout', () => release(1500));
+      }
+      document.addEventListener('keydown', e => {
+        if (!e.isTrusted || e.key !== 'Escape') return;
+        if (list.hidden) remove();
+        else { expand(false); count.focus(); }
+      }, { signal: lifetime.signal, capture: true });
+      document.addEventListener('pointerdown', e => {
+        if (!e.composedPath().includes(host)) {
+          if (!list.hidden) expand(false);
+          else if (current.result || current.failed) remove();
+        }
+      }, { signal: lifetime.signal, capture: true });
+      refresh(current);
+      return current;
     }
 
     function commitDrop(node, point) {
-      const payload = { ...imageDetails, url: imageURL, target: captureTarget(dropTargets.get(node)(), node !== well), requestId: requestId() };
+      const payload = { ...imageDetails, url: imageURL, pageURL: location.href, originalTitle: document.title.slice(0, 180), target: captureTarget(dropTargets.get(node)(), node !== well), requestId: requestId() };
       let receipt;
       if (fromDrag) {
-        try { receipt = beginReceipt(node, point); }
+        try { receipt = beginReceipt(node, point, payload); }
         catch { dismiss(); } // Unsupported animations cannot block a capture.
       }
       endImageDrag();
@@ -1651,7 +1790,7 @@
       if (collector?.host === host) collector = undefined;
     }
     close.addEventListener('click', event => { if (event.isTrusted) dismiss(); });
-    shadow.addEventListener('keydown', event => { if (event.isTrusted && event.key === 'Escape') dismiss(); });
+    panel.addEventListener('keydown', event => { if (event.isTrusted && event.key === 'Escape') dismiss(); });
     filter.addEventListener('input', renderRows);
     library.addEventListener('change', () => {
       chosenId = null;

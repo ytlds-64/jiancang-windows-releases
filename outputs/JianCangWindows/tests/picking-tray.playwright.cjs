@@ -229,8 +229,15 @@ const { pathToFileURL } = require('node:url');
     assert.deepEqual((await saved()).boards[0].entries.map(item => 'test:' + item.id), after);
     await page.locator('.board-dismiss').click();
     const choose = tray.locator('.pick-choose');
-    await choose.focus();
-    await choose.selectOption({label:'拍摄记录'});
+    await tray.locator('.pick-folder').click();
+    await choose.fill('不匹配的路径');
+    await choose.press('Enter');
+    assert.equal(await choose.isVisible(),true);
+    await choose.press('Escape');
+    assert.equal(await choose.isVisible(),false);
+    await tray.locator('.pick-folder').click();
+    await choose.fill('拍摄');
+    await choose.press('Enter');
     await tray.getByLabel('撤销加入集合').click();
     const writes = await page.evaluate(() => window.writes);
     assert.deepEqual(writes, [

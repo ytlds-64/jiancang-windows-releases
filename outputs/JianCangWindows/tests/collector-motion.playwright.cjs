@@ -112,9 +112,9 @@ const image = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="580">
     await overRow();
     await page.mouse.up();
     await respond(3, { ok: false, message: '磁盘空间不足' });
-    assert.equal(await page.evaluate(() => notice.querySelector('[role=alert]').textContent), '磁盘空间不足');
+    assert.equal(await page.evaluate(() => panel.querySelector('.receipt [role=alert]').textContent), '磁盘空间不足');
     const retry = await page.evaluate(() => {
-      const b = notice.querySelector('.retry-save').getBoundingClientRect();
+      const b = panel.querySelector('.receipt .retry-save').getBoundingClientRect();
       return [b.x + b.width / 2, b.y + b.height / 2];
     });
     await page.mouse.click(...retry);
@@ -138,6 +138,46 @@ const image = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="580">
       assert(await page.evaluate(i => located.at(-1)?.requestId === sent[i].requestId, index));
       assert.equal(await page.evaluate(() => located.at(-1).editTitle), generic);
     }
+    // Each drop owns its immutable request and destination. A stale failure
+    // must not replace the newest title, even while the list is expanded.
+    for (let n = 0; n < 10; n++) {
+      await page.evaluate(i => { document.querySelector('img').alt = '作品 ' + i; }, n);
+      await overRow();
+      await page.mouse.up();
+    }
+    for (const n of [9, 1, 3, 5, 0, 7, 2, 8, 4]) {
+      await respond(n + 7, { ok: true, title: '作品 ' + n, assetId: 'asset-' + n, destination: '作品库 / 旅拍' });
+    }
+    const clickInPanel = async selector => {
+      const point = await page.evaluate(s => {
+        const el = panel.querySelector(s);
+        el.scrollIntoView({ block: 'nearest' });
+        const b = el.getBoundingClientRect();
+        return [b.x + b.width / 2, b.y + b.height / 2];
+      }, selector);
+      await page.mouse.click(...point);
+    };
+    await clickInPanel('.recent-count');
+    await respond(13, { ok: false, message: '保存失败' });
+    assert.equal(await state(), '作品 9');
+    assert.equal(await page.locator('[data-jiancang-receipt]').count(), 1);
+    assert.equal(await page.locator('[data-jiancang-capture-notice]').count(), 0);
+    assert.equal(await page.evaluate(() => panel.querySelectorAll('.receipt-list > div').length), 9);
+    assert.equal(await page.evaluate(() => panel.querySelector('.receipt-list strong')?.textContent), '作品 8');
+    assert.equal(await page.evaluate(() => panel.querySelector('.receipt-list > div:nth-child(3) .retry-save')?.textContent), '重试');
+    await snapshot('history');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => panel.querySelector('.receipt-list').hidden), true);
+    await clickInPanel('.recent-count');
+    await clickInPanel('.receipt-list .retry-save');
+    assert(await page.evaluate(() => sent.length === 18 && sent[17].retry && sent[17].requestId === sent[13].requestId &&
+      sent[17].target.collectionId === sent[13].target.collectionId && sent[17].name === sent[13].name));
+    await respond(17, { ok: true, title: '作品 6', assetId: 'asset-6', destination: '作品库 / 旅拍' });
+    assert.equal(await state(), '作品 9');
+    assert.equal(await page.evaluate(() => !!panel.querySelector('.receipt-list .retry-save')), false);
+    await clickInPanel('.receipt-list > div:nth-child(3) .locate');
+    assert(await page.evaluate(() => located.at(-1).requestId === sent[13].requestId));
+    console.log('PASS last 10 drops, out-of-order titles, failure, targeted retry, locate');
     await page.evaluate(() => window.toggle());
     assert(await page.evaluate(() => panel.querySelector('.batch-toggle').offsetWidth > 0 && panel.querySelector('.fields').offsetWidth > 0));
     assert.deepEqual(errors, []);

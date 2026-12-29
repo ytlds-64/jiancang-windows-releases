@@ -1,11 +1,18 @@
-# 见藏 Windows 0.95.6 源码
+# 见藏 Windows 0.95.7 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.13、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.14、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.7 · 排序后直接出样
+
+- 展开暂存条即可预览样张。可从同一段视频暂存多个时刻，再与照片混排。导出前请检查画面和分享字段。
+- 搜索面板收起期间保留锚点。待导入的项目在计数旁显示进度，待正式素材可用再加入图库。
+- 浏览器扩展 1.4.14 支持连续采集回执和单项重试。覆盖实际加载的插件目录后，在浏览器扩展页重新加载并刷新采集网页。
+- 在支持 Playwright 的环境里运行 `node tests/search-import-stability.playwright.cjs`，检查按钮、关闭键、Esc、点外部、快速切换和队列状态变化。用 `CHROMIUM_PATH` 指定本机浏览器。
 
 ## 0.95.6 · 连续选片
 

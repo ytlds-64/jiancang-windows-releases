@@ -291,6 +291,23 @@ test('collector forwards image description, page title and separate batch order 
   assert.equal(item.postIndex, undefined);
 });
 
+test('retry after an in-page post switch keeps only a same-origin original page and title', async () => {
+  const received = [];
+  const pageURL = 'https://example.invalid/posts/2';
+  const save = await worker({ captureToken: 'synthetic' }, (operation, payload, reply) => {
+    if (operation === 'capture-status') return reply({ ok: false }, 404);
+    received.push(payload);
+    return reply({ ok: true, assetId: payload.requestId, target: payload.target });
+  }, { pageURL });
+  await save('targets');
+  for (const original of ['https://example.invalid/posts/1', 'https://other.invalid/posts/1']) {
+    await save('image', { url: 'https://example.invalid/a.jpg', target: target(0, 'parent'),
+      pageURL: original, originalTitle: '🍃☀️🐈', retry: true, requestId: randomUUID() });
+  }
+  assert.deepEqual(received.filter(row => row.kind === 'image').map(row => [row.pageURL, row.pageTitle]),
+    [['https://example.invalid/posts/1', '🍃☀️🐈'], [pageURL, '冬日写真']]);
+});
+
 test('dragged Douyin feed images retain the active work title, note, position and permalink', async () => {
   const received = [];
   const pageURL = 'https://www.douyin.com/follow';

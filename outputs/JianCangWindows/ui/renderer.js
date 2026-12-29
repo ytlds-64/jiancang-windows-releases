@@ -621,6 +621,10 @@ const preferencesKey = window.jiancangAppearance.storageKey;
 const preferences = loadPreferences();
 const selectionStashKey = 'jiancang.selection-stash.v1';
 const selectionStash = readSelectionStash();
+const pickSheet = window.jcPickSheet;
+// Gallery rows and library writes always use real IDs. A reel can contain
+// several stills from the same original without duplicating catalog rows.
+let stashOriginals = new Set([...selectionStash].map(pickSheet.original));
 const savedWorkspaces = window.createJianCangBrowseWorkspace(localStorage);
 const collectionLayouts = window.createJianCangCollectionLayouts(localStorage);
 let scopeId = preferences.scopeId;
@@ -728,7 +732,7 @@ function updateSelectionStash(assets, action, order) {
   } else {
     for (const asset of assets) {
       if (action === 'remove') next.delete(asset.id);
-      if (action === 'add' && pickableAsset(asset.id)) next.add(asset.id);
+      if (action === 'add' && resolvePick(asset.id)) next.add(asset.id);
     }
   }
   if (next.size === previous.length && (!sorting || order.every((id, i) => previous[i] === id))) {
@@ -739,6 +743,7 @@ function updateSelectionStash(assets, action, order) {
   catch { showToast('暂存清单未能保存，请重试。'); return false; }
   selectionStash.clear();
   for (const id of next) selectionStash.add(id);
+  stashOriginals = new Set([...selectionStash].map(pickSheet.original));
   pickingTray.changed(action, previous);
   if (!sorting) refreshNavigationCounts();
   if (section === 'stash') renderGallery({ animate: false, preserveViewport: true });
@@ -3289,7 +3294,7 @@ function membershipIncludes(asset, folder, folders = directories) {
 function insideView(asset, viewSection, folderId, folders) {
   if (!!asset.trashed !== (viewSection === 'trash')) return false;
   if (!asset.trashed && trashWrites.has(asset.id)) return false;
-  if (viewSection === 'stash') return selectionStash.has(asset.id);
+  if (viewSection === 'stash') return stashOriginals.has(asset.id);
   if (viewSection === 'favorites') return favoriteWrites.get(asset.id)?.listed ?? asset.favorite;
   if (viewSection === 'unfiled') return !asset.collectionIds.some(id => folders.has(id));
   if (viewSection === 'untagged') return !asset.tags.length;
@@ -3359,7 +3364,7 @@ function browseAssets({ withoutSearch = false } = {}) {
   // Ordered rank maps already use stable IDs, including a refined result.
   // Resolve only those IDs against the current catalog, never old snapshots.
   const source = comparison ? Array.from(comparison.ranks.keys(), id => assetById.get(id))
-    : section === 'stash' ? Array.from(selectionStash, id => assetById.get(id))
+    : section === 'stash' ? Array.from(stashOriginals, id => assetById.get(id))
     : cached ? browseOrder.ordered : assets;
   const candidates = source.filter(asset => {
     if (!asset) return false;
@@ -3833,8 +3838,11 @@ function galleryTitle() {
   desktopWorkspace?.rename(title.textContent);
 }
 
-function updatePositions(positions, rows) {
-  if (positions.size === rows.length && rows.every((row, i) => positions.get(row.id) === i)) return;
+function updatePositions(positions, rows, previous) {
+  // Retain the index on metadata-only revisions. Comparing adjacent array
+  // entries avoids doing a map lookup for every item in a large library.
+  if (positions.size === rows.length && previous.length === rows.length &&
+      (rows === previous || rows.every((row, i) => previous[i].id === row.id))) return;
   positions.clear();
   rows.forEach((row, index) => positions.set(row.id, index));
 }
@@ -3850,16 +3858,18 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   byId('sort-select').querySelector('option[value="recent"]').textContent = section === 'recent' ? '最近查看' : '最近添加';
   // Switching grouping off clears its projection. Capture those covers first.
   let stackCovers = animateStacks && !photoStacks.enabled ? photoStacks.memberCovers() : null;
+  const previousRows = visibleAssets;
   visibleAssets = photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
   if (animateStacks && photoStacks.enabled) stackCovers = photoStacks.memberCovers();
-  updatePositions(visiblePositions, visibleAssets);
+  updatePositions(visiblePositions, visibleAssets, previousRows);
   if (batchMode) {
     const remaining = new Set([...batchIds].filter(id => visiblePositions.has(id)));
     storeAssetSelection(remaining, remaining.has(selectedId) ? selectedId : remaining.values().next().value);
     if (!visiblePositions.has(batchAnchor)) batchAnchor = selectedId;
   }
+  const previousPreview = previewableAssets;
   previewableAssets = visibleAssets.filter(canPreview);
-  updatePositions(previewIndices, previewableAssets);
+  updatePositions(previewIndices, previewableAssets, previousPreview);
   if (viewer && !previewIndices.has(viewer.assetId)) {
     if (viewerRemoval?.id === viewer.assetId) {
       const replacementIndex = Math.min(viewerRemoval.index, previewableAssets.length - 1);
@@ -3888,6 +3898,14 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   }
 }
 
+function updateImportCount(counter, pending) {
+  const existing = counter.querySelector('.pending-import');
+  if (!pending) { existing?.remove(); return; }
+  const status = existing || node('span', 'pending-import');
+  status.textContent = ' · ' + counts.format(pending) + ' 份导入中';
+  if (!existing) counter.append(status);
+}
+
 function scheduleImportPreviews() {
   if (importPreviewFrame) return;
   importPreviewFrame = requestAnimationFrame(() => {
@@ -3903,16 +3921,21 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
   }
   if (!browseCatalog) return;
   const importing = intake.previewItems();
-  if (importsOnly && importing.length === visibleImports.length &&
-      importing.every((asset, index) => asset === visibleImports[index])) return;
+  // Pending drops have no reliable aspect ratio or final sort position. Keep
+  // them out of masonry until the catalog publishes the actual asset once.
+  if (importsOnly && importing.length === visibleImports.length) return;
   visibleImports = importing;
-  const presented = importing.length ? [...importing, ...visibleAssets] : visibleAssets;
+  if (importsOnly) {
+    updateImportCount(byId('gallery-count'), importing.length);
+    return;
+  }
+  const presented = visibleAssets;
   const layout = galleryLayout();
   syncGalleryLayout(layout);
   continuous.render(presented, { ...layout, captions: layout.captions || Boolean(searchInput.value.trim()), selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport, stackCovers, stackAnchor });
   const inStash = section === 'stash';
   const unavailable = inStash ? [...selectionStash].filter(id => {
-    const asset = assetById.get(id);
+    const asset = resolvePick(id);
     return !asset || asset.trashed || trashWrites.has(id);
   }).length : 0;
   const unavailableText = unavailable ? ` · ${counts.format(unavailable)} 项暂不可用` : '';
@@ -3942,6 +3965,7 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
       counter.append(' · ',expand);
     }
   }
+  updateImportCount(counter, importing.length);
   renderEmptyResults(presented.length === 0);
 }
 
@@ -4871,6 +4895,13 @@ function mountMedia(element, asset, onMediaChange) {
       poster, noteSync, resourceKey: asset.id, onPosition: browseHandoff.videoTime,
       fetchSeekFrame: window.jiancangTauriPlatform?.fetchThumbnail && ((seekAt, signal) =>
         window.jiancangTauriPlatform.fetchThumbnail(assetURL('thumbnail', asset), { seekAt, signal })),
+      stashFrame: !asset.trashed && (seconds => {
+        const key = pickSheet.frameKey(asset.id, seconds, assetContentRevision(asset));
+        if (!resolvePick(key)) return '原件已变化，请重新打开视频';
+        const existed = selectionStash.has(key);
+        return updateSelectionStash([{id:key}], 'add') ? '已暂存 ' + pickSheet.clock(seconds)
+          : existed ? '这一帧已在暂存中' : '未能暂存，请重试';
+      }),
       saveFrame: (png, { width, height, seconds }) => bridge.saveVideoFrame({
         id: asset.sourceAssetId, registrationId: asset.sourceLibraryId,
         contentRevision: assetContentRevision(asset), png, width, height, seconds,
@@ -5697,7 +5728,7 @@ async function studioImage(a,t,signal){
   try{
     if(a.kind==='video' && !window.jiancangTauriPlatform?.fetchThumbnail)throw Error('无法取帧');
     if(a.kind==='video'){
-      const res=await window.jiancangTauriPlatform.fetchThumbnail(assetURL('thumbnail',a),{seekAt:Math.round(t*1000),signal});
+      const res=await window.jiancangTauriPlatform.fetchThumbnail(assetURL('thumbnail',a),{seekAt:Math.floor(t*1000),signal});
       if(!res.ok)throw Error('无法取帧');
       i.src=url=URL.createObjectURL(await res.blob());
     }else i.src=assetURL('board-image',a);
@@ -5706,33 +5737,8 @@ async function studioImage(a,t,signal){
   }finally{if(url)URL.revokeObjectURL(url);}
 }
 async function studioSheet(rows,options,format,signal){
-  const {cols,title,mark,gap,dark}=options;
-  const sheets=[],per=format==='png'?rows.length:cols*4;
-  for(let start=0;start<rows.length;start+=per){
-    const part=rows.slice(start,start+per), canvas=node('canvas');
-    canvas.width=1600;canvas.height=100+Math.ceil(part.length/cols)*340;
-    if(canvas.height>14000)throw Error('长图过高，请增加列数或使用 PDF');
-    const ctx=canvas.getContext('2d');
-    ctx.fillStyle=dark?'#202124':'#fff';ctx.fillRect(0,0,1600,canvas.height);
-    ctx.fillStyle=dark?'#fff':'#222';ctx.font='bold 34px sans-serif';ctx.fillText(title,32,57,1040);
-    ctx.font='22px sans-serif';ctx.fillText(new Date().toLocaleDateString()+'    '+(sheets.length+1),1240,57);
-    for(const [j,{a,t}] of part.entries()){
-      signal.throwIfAborted();
-      const im=await studioImage(a,t,signal),w=1540/cols-gap,x=30+j%cols*(w+gap),y=90+Math.floor(j/cols)*340;
-      const s=Math.min(w/im.width,250/im.height);
-      ctx.drawImage(im,x+(w-im.width*s)/2,y+(250-im.height*s)/2,im.width*s,im.height*s);
-      ctx.save();ctx.fillStyle='rgba(0,0,0,.5)';
-      if(mark){ctx.fillRect(x,y+210,w,40);ctx.fillStyle='white';ctx.fillText(mark,x+8,y+238,w-16);}
-      ctx.restore();ctx.fillText((start+j+1)+'  '+a.name+'  ★'+(a.rating||0),x,y+279,w);
-      ctx.fillText((a.kind==='video'?t.toFixed(1)+'s  ':'')+(a.note||'').slice(0,70),x,y+307,w);
-    }
-    const blob=await new Promise(resolve=>canvas.toBlob(resolve,format==='png'?'image/png':'image/jpeg',.91));
-    if(!blob)throw Error('无法生成样张');
-    sheets.push({width:canvas.width,height:canvas.height,data:new Uint8Array(await blob.arrayBuffer())});
-    canvas.width=0;
-  }
-  signal.throwIfAborted();
-  return format==='png'?{name:title,format,data:sheets[0].data}:{name:title,format,pages:sheets};
+  return pickSheet.render(rows.map((row,i) => ({...row,n:i+1})),options,format,signal,
+    ({a,t},signal) => studioImage(a,t,signal));
 }
 function openStudio(initial){
   const dialog=node('dialog','jc-studio'),head=node('div','js-row'),refs=node('div','js-refs'),filters=node('div','js-row'),
@@ -7039,6 +7045,30 @@ function updateInspectorDimensions(asset, image) {
 const inspectorVideoMetadata = new Map();
 const videoNumbers = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, useGrouping: false });
 
+// The player and inspector share a single metadata request per source revision.
+function videoInfoFor(asset, key = JSON.stringify([asset.id, assetContentRevision(asset), asset.sourceRevision])) {
+    if (!asset.sourceRevision || !bridge.getVideoMetadata) return null;
+    let pending = inspectorVideoMetadata.get(key);
+    if (!pending) {
+      pending = bridge.getVideoMetadata({ id: asset.sourceAssetId, registrationId: asset.sourceLibraryId,
+        revision: asset.sourceRevision }).catch(() => null).then(info => {
+        if (!info && inspectorVideoMetadata.get(key) === pending) inspectorVideoMetadata.delete(key);
+        return info;
+      });
+      if (inspectorVideoMetadata.size >= 64) inspectorVideoMetadata.delete(inspectorVideoMetadata.keys().next().value);
+      inspectorVideoMetadata.set(key, pending);
+    }
+    return pending;
+}
+
+async function nudgeVideo(asset, player, direction) {
+  player.pause();
+  const rate = asset.frameRate || (await videoInfoFor(asset))?.frameRate;
+  if (viewer?.player !== player || currentViewerAsset()?.id !== asset.id) return;
+  if (Number.isFinite(rate) && rate > 0) player.seekBy(direction / rate);
+  else showToast('未读取到帧率，请使用进度条微调');
+}
+
 function updateInspectorVideoMetadata() {
   const dimensions = byId('inspector-dimensions');
   const frameRate = byId('inspector-frame-rate');
@@ -7063,17 +7093,7 @@ function updateInspectorVideoMetadata() {
       if (frameRate.dataset.probe === key) delete frameRate.dataset.probe;
       return;
     }
-    let pending = inspectorVideoMetadata.get(key);
-    if (!pending) {
-      pending = bridge.getVideoMetadata({ id: asset.sourceAssetId, registrationId: asset.sourceLibraryId,
-        revision: asset.sourceRevision }).catch(() => null).then(info => {
-        if (!info && inspectorVideoMetadata.get(key) === pending) inspectorVideoMetadata.delete(key);
-        return info;
-      });
-      if (inspectorVideoMetadata.size >= 64) inspectorVideoMetadata.delete(inspectorVideoMetadata.keys().next().value);
-      inspectorVideoMetadata.set(key, pending);
-    }
-    const info = await pending;
+    const info = await videoInfoFor(asset, key);
     if (!info || !current()) return;
     const set = (row, value) => {
       row.textContent = value;
@@ -7108,28 +7128,23 @@ function renderInspector() {
   if (showBatch) { renderBatchInspector(); return; }
   batchInspectorDraft = undefined;
   if (!asset) {
-    const samples = visibleAssets.slice(0, 6);
-    const summaryKey = JSON.stringify([visibleAssets.length, samples.map(item => [item.id, assetContentRevision(item)])]);
+    const first = previewableAssets[0];
+    const viewName = byId('gallery-title').textContent;
+    const summaryKey = JSON.stringify([viewName, visibleAssets.length, first?.id]);
     if (selectionKey || preview.querySelector('.library-summary')?.dataset.key !== summaryKey) {
       disposeInspectorAudio();
       disposeDocumentPreview(preview.querySelector('.preview-stage'));
       const panel = node('section', 'library-summary');
       panel.dataset.key = summaryKey;
-      panel.append(node('small', '', '当前视图'), node('h2', '', counts.format(visibleAssets.length) + ' 项素材'));
-      const strip = node('div', 'summary-covers');
-      for (const item of samples) {
-        const button = node('button');
-        button.type = 'button';
-        button.title = item.name || '查看素材';
-        button.setAttribute('aria-label', button.title);
-        button.onclick = () => { selectAsset(item.id); continuous.focus(item.id); };
-        const image = node('img');
-        image.alt = '';
-        button.append(image);
-        loadThumbnail(image, item, false, { failed: () => button.replaceChildren(glyph(kindIcon(item.kind))) });
-        strip.append(button);
+      panel.append(node('small', '', viewName), node('h2', '', counts.format(visibleAssets.length) + ' 项素材'));
+      if (first) {
+        const id = first.id;
+        const open = makeButton('开始浏览', 'image', 'text-button summary-open', () => {
+          if (visiblePositions.has(id)) openViewer(assetById.get(id), continuous.focus(id));
+        });
+        panel.append(open);
       }
-      panel.append(strip, node('p', '', '选择素材查看详情'));
+      panel.append(node('p', '', '选择素材查看详情'));
       preview.replaceChildren(panel);
     }
     selectionKey = '';
@@ -7660,6 +7675,12 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (viewer && !shortcut && !event.altKey && !formFocused) {
+    if (!event.shiftKey && (event.code === 'Comma' || event.code === 'Period') &&
+        viewer.player && currentViewerAsset()?.kind === 'video' && !document.querySelector('[popover]:popover-open')) {
+      event.preventDefault();
+      void nudgeVideo(currentViewerAsset(), viewer.player, event.code === 'Comma' ? -1 : 1);
+      return;
+    }
     if (key === 'j' || key === 'k' || key === 'l') {
       const kind = currentViewerAsset()?.kind;
       const player = viewer.player;
@@ -7945,7 +7966,7 @@ byId('cloud-originals-button').addEventListener('click', () => {
 byId('project-boards-button').addEventListener('click', () => boards.open());
 byId('picking-shortlists-button').addEventListener('click', () => {
   const selection = currentSelectionIds();
-  const ids = selection.size ? selection : selectionStash;
+  const ids = selection.size ? selection : stashOriginals;
   pickingShortlists.open([...ids].map(id => assetById.get(id)).filter(Boolean));
 });
 byId('tag-manager-button').addEventListener('click', () => visual.openCuration('tags'));
@@ -8256,7 +8277,7 @@ window.showJianCangSearchTool = (panel, button) => {
   }, {once:true});
   panel.show();
   placeSearchTool();
-  motion(panel, [{ opacity:0, transform:'translateY(-4px)' }, { opacity:1, transform:'none' }],145);
+  // CSS owns both directions so a second click can reverse the transition.
 };
 for (const control of [naturalSearch]) control.addEventListener('click', event => {
   if (activeSearchTool?.button === control) { event.stopImmediatePropagation(); closeSearchTool(); }
@@ -8564,9 +8585,23 @@ function pickableAsset(id) {
   const asset = assetById.get(id);
   return browseCatalog && asset && !asset.trashed && !asset.importing && !trashWrites.has(id) ? asset : null;
 }
+function resolvePick(id) {
+  const shot = pickSheet.parseFrame(id);
+  if (!shot) return pickableAsset(id);
+  const a = pickableAsset(shot.id);
+  return a?.kind === 'video' && assetContentRevision(a) === shot.revision ? a : null;
+}
+function openPickSheet(ids) {
+  viewer?.player?.pause();
+  pickSheet.open({
+    ids, lookup:pickableAsset, revision:assetContentRevision, load:studioImage, button:makeIconAction,
+    source:a => assetURL('video', a, { playback:true }), save:payload => bridge.exportBoard(payload)
+  });
+}
 const pickingTray = window.createJianCangPickingTray({
   browser, gallery, glyph, button:makeIconAction, stash:selectionStash,
-  lookup:pickableAsset, image:isProjectImage, current:() => viewer?.assetId,
+  lookup:resolvePick, image:isProjectImage, current:() => viewer?.assetId,
+  openSheet:openPickSheet, frameImage:studioImage,
   thumbnail:(img, asset) => loadThumbnail(img, asset, false, { failed:() => img.remove() }),
   preview:(img, asset, failed) => loadImageSources(img, [
     isProjectImage(asset) && asset.available && assetURL('original', asset), assetURL('thumbnail', asset)
@@ -8578,9 +8613,9 @@ const pickingTray = window.createJianCangPickingTray({
     return dest?.row ? dest : null;
   },
   hasCollections:() => directories.size > 0,
-  destinations:pickDestinations,
+  destinations:ids => pickDestinations([...new Set(ids.map(id => resolvePick(id)?.id || id))]),
   collect:(dest, members) => {
-    const assets = members.map(pickableAsset);
+    const assets = [...new Set(members.map(resolvePick))];
     if (assets.some(asset => !asset || asset.sourceLibraryId !== dest.registrationId || !writableAsset(asset))) {
       showToast('暂存选片已变化，请重新选择。');
       return;

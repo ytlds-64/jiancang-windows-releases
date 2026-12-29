@@ -9,6 +9,7 @@
     repeat: 'M18 3l3 3-3 3m3-3H7a4 4 0 0 0-4 4m3 11-3-3 3-3m-3 3h14a4 4 0 0 0 4-4',
     notes: 'M4 5h16v11h-7l-4 3v-3H4zM8 9h8m-8 3h5',
     frame: 'M8 5H4v4m12-4h4v4M4 15v4h4m12-4v4h-4M9 9h6v6H9z',
+    stash: 'M4 8h3m10 0h3l2 8v3H2v-3l2-8M2 16h6l2 2h4l2-2h6M12 4v8m-4-4h8',
     chevron: 'm6 9 6 6 6-6',
     fullscreen: 'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
     exitFullscreen: 'M4 9h5V4m6 0v5h5M9 20v-5H4m16 0h-5v5',
@@ -768,7 +769,7 @@
     signal.addEventListener('abort', hide, { once: true });
   }
 
-  function createMediaPlayer(media, { poster, autoplay = true, resourceKey, saveFrame, saveNotes, noteSync, audio, fetchSeekFrame, onPosition } = {}) {
+  function createMediaPlayer(media, { poster, autoplay = true, resourceKey, saveFrame, stashFrame, saveNotes, noteSync, audio, fetchSeekFrame, onPosition } = {}) {
     const controller = new AbortController();
     const { signal } = controller;
     const element = makeElement('div', 'desktop-video-player');
@@ -786,6 +787,8 @@
     setIcon(repeat, 'repeat', '循环播放');
     repeat.setAttribute('aria-pressed', String(media.loop));
     const notesButton = resourceKey && !audio ? makeButton('desktop-video-notes-trigger') : null;
+    const stashButton = typeof stashFrame === 'function' ? makeButton('desktop-video-stash') : null;
+    if (stashButton) setIcon(stashButton, 'stash', '暂存此帧');
     const frameButton = typeof saveFrame === 'function' ? makeButton('desktop-video-frame') : null;
     const fullscreenButton = !audio && document.fullscreenEnabled ? makeButton('desktop-video-fullscreen') : null;
     if (notesButton) setIcon(notesButton, 'notes', '时间点备注');
@@ -825,6 +828,7 @@
     picture.append(media, loading, feedback);
     controls.append(playback, times, seek, speaker, volume, rate.button, repeat);
     if (notesButton) controls.append(notesButton);
+    if (stashButton) controls.append(stashButton);
     if (frameButton) controls.append(frameButton);
     if (fullscreenButton) controls.append(fullscreenButton);
     element.append(picture, controls, rate.menu);
@@ -874,6 +878,7 @@
       notes?.refreshTime();
       if (notesButton) notesButton.disabled = !length;
       if (frameButton) frameButton.disabled = !canCaptureFrame() || frameSaving;
+      if (stashButton) stashButton.disabled = !canCaptureFrame();
     }
 
     function seekTo(seconds) {
@@ -1074,6 +1079,29 @@
       repeat.setAttribute('aria-pressed', String(media.loop));
     });
     if (frameButton) listen(frameButton, 'click', exportFrame);
+    if (stashButton) {
+      stashButton.title = '暂存当前帧 · 逗号后退、句号前进一个标称帧间隔';
+      // The presentation timestamp identifies the displayed frame even with
+      // variable frame rates. One outstanding callback per active player.
+      let frameTime, frameToken;
+      const sample = (_, meta) => {
+        if (signal.aborted) return;
+        frameTime = meta.mediaTime;
+        frameToken = media.requestVideoFrameCallback(sample);
+      };
+      if (media.requestVideoFrameCallback) frameToken = media.requestVideoFrameCallback(sample);
+      signal.addEventListener('abort', () => {
+        if (frameToken !== undefined) media.cancelVideoFrameCallback(frameToken);
+      }, {once:true});
+      listen(media,'seeking',() => { frameTime = undefined; });
+      listen(stashButton,'click',() => {
+        if (!canCaptureFrame()) return;
+        pause();
+        const seconds = Number.isFinite(frameTime) && frameTime >= 0 ? frameTime :
+          Math.max(0,Math.min(media.currentTime, duration()-.001));
+        showFeedback(stashFrame(seconds));
+      });
+    }
     if (fullscreenButton) {
       syncFullscreen();
       listen(fullscreenButton, 'click', toggleFullscreen);
