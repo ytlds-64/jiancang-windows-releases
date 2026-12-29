@@ -758,6 +758,16 @@ function imagePageTitle(pageURL, imageURL, tabTitle) {
   return tabTitle?.slice(0, 180);
 }
 
+function capturedTitle(pageURL, item) {
+  let name = typeof item?.name === 'string' ? item.name.trim() : '';
+  if (!name && /(^|\.)douyin\.com$/i.test(URL.parse(pageURL)?.hostname || '') && typeof item?.postNote === 'string') {
+    const line = item.postNote.trim().split(/[\r\n]/, 1)[0];
+    name = line.replace(/(?:\s*#\s*[^#\s]+)+\s*$/, '').trim() || line;
+  }
+  // A one-character or emoji-only caption is still a complete title.
+  return name.slice(0, 140).replace(/[\uD800-\uDBFF]$/, '') || undefined;
+}
+
 function sameOriginPage(value, fallback) {
   const url = httpURL(value);
   return url && new URL(url).origin === new URL(fallback).origin ? url : fallback;
@@ -853,7 +863,7 @@ function browserMessage(message, sender) {
         batchIndex: message.batch ? message.batchIndex : undefined,
         postIndex: message.postIndex, postNote: message.postNote,
         pageURL: message.batch ? sameOriginPage(message.pageURL, pageURL) : pageURL, sourceLink: httpURL(message.sourceLink),
-        title: typeof message.name === 'string' ? message.name.slice(0, 140) : undefined,
+        title: capturedTitle(pageURL, message),
         target: message.target, requestId: message.requestId },
         { tabId: sender.tab.id, frameId: sender.frameId, documentId: sender.documentId },
         { quick: false, retry: message.retry === true, quiet: message.batch === true });
@@ -877,7 +887,7 @@ async function captureContextImage(info, tab) {
   const pageURL = httpURL(info.frameUrl || info.pageUrl || tab?.url);
   const context = Number.isInteger(clicked.tabId) ? await chrome.tabs.sendMessage(clicked.tabId,
     { type: 'jiancang:context-image-source', url: info.srcUrl }, { frameId: clicked.frameId }).catch(() => null) : null;
-  return capture({ kind: 'image', url: info.srcUrl, pageURL, title: context?.name, pageTitle: imagePageTitle(pageURL, info.srcUrl, tab?.title),
+  return capture({ kind: 'image', url: info.srcUrl, pageURL, title: capturedTitle(pageURL, context), pageTitle: imagePageTitle(pageURL, info.srcUrl, tab?.title),
     postIndex: context?.postIndex, postNote: context?.postNote, sourceLink: httpURL(context?.sourceLink || info.linkUrl) }, clicked);
 }
 

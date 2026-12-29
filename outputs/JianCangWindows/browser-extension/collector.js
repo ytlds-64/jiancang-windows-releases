@@ -4,7 +4,7 @@
   if (globalThis.jiancangCollectorListening) return;
   globalThis.jiancangCollectorListening = true;
   const inputListeners = new AbortController();
-  const dragOpenDelay = 200;
+  const dragOpenDelay = 105;
   const douyin = /^(?:[a-z0-9-]+\.)*douyin\.com$/i.test(location.hostname);
   const socialHosts = /^(?:(?:www|mobile)\.)?(?:x|twitter)\.com$/i;
   const social = socialHosts.test(location.hostname);
@@ -30,12 +30,57 @@
   const dyPostSelector = '[data-e2e="feed-active-video"],[data-e2e="feed-video"],[data-e2e="note-detail"],.feed-active-video,.sliderVideo,article,[role="article"]';
   const dyExcluded = 'aside,[data-e2e*="comment"],[class*="comment-list"],.detailrelatedVideoCard,.related-list-item-in-small-card';
   function douyinCaption(raw) {
-    const text = raw?.replace(/[\u200b-\u200f\ufeff]/g, '').trim().replace(/\s+/g, ' ')
+    const text = raw?.replace(/[\u200b\u200e\u200f\ufeff]/g, '').trim().replace(/\s+/g, ' ')
       .replace(/\s*[-_|]\s*抖音(?:\s*[-_|]\s*记录美好生活)?$/, '')
       .replace(/(?:展开|收起)$/, '').trim();
-    if (!text || /^(?:图片|图文|视频|抖音|抖音关注|关注|记录美好生活|image|photo|slide)(?:\s*\d+)?$/i.test(text) ||
+    if (!text || /^(?:图片|图文|视频|抖音|抖音关注|关注|评论|推荐|点赞|收藏|分享|转发|看相关|点击推荐|识别画面|展开|收起|记录美好生活|image|photo|slide)(?:\s*\d+)?$/i.test(text) ||
         /~tplv-|^https?:|^[a-z0-9_-]{24,}(?:\.\w+)?$/i.test(text)) return;
-    return text.slice(0, 1800);
+    return text.slice(0, 1800).replace(/[\uD800-\uDBFF]$/, '');
+  }
+
+  const dyAuthor = '[data-e2e*="author"],a[href*="/user/"],[class*="author" i]';
+  const dyActions = 'button,[role="button"],[hidden],[aria-hidden="true"],script,style,[data-e2e*="action"],[data-e2e*="toolbar"]';
+  const dyStamp = /^(?:@[^\n]{1,100}?)?\s*[·•]?\s*(?:\d{1,2}月\d{1,2}日|\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?|\d+\s*(?:分钟|小时|天)前|刚刚|昨天)(?:\s*\d{1,2}:\d{2})?\s*[·•]?\s*图文\s*$/;
+  // innerText drops emoji rendered as inline images. Walk only the local
+  // description so an avatar's alt or a comment cannot become a title.
+  function captionText(node) {
+    if (node.nodeType === Node.TEXT_NODE) return node.nodeValue;
+    if (!(node instanceof Element) || node.matches(dyExcluded + ',' + dyActions)) return '';
+    if (node.matches('br')) return '\n';
+    if (node.matches('img,[role="img"]')) {
+      const alt = node.alt || node.getAttribute('aria-label') || node.title || '';
+      return /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(alt) ? alt : '';
+    }
+    if (node.matches('[style]') && node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) return '';
+    return Array.from(node.childNodes, captionText).join('');
+  }
+
+  function nextToAuthor(root, belongs) {
+    const candidates = new Set();
+    const header = node => dyStamp.test(node.innerText?.trim()) ||
+      dyStamp.test(node.innerText?.trim().replace(/^[^·•\n]{1,100}[·•]/, ''));
+    // The recommendation feed sometimes uses generated class names and
+    // renders only an author/date row followed by an unlabelled caption.
+    const anchors = [...root.querySelectorAll(dyAuthor)];
+    if (!anchors.length) {
+      for (const node of root.querySelectorAll('span,div,p')) {
+        if (Array.from(node.childNodes).some(n => n.nodeType === Node.TEXT_NODE && n.nodeValue.includes('图文'))) anchors.push(node);
+      }
+    }
+    for (const anchor of anchors) {
+      if (!belongs(anchor) || anchor.closest(dyActions)) continue;
+      let row = anchor;
+      for (let depth = 0; depth < 5 && row && row !== root; depth++, row = row.parentElement) {
+        if (!header(row) || !row.nextElementSibling) continue;
+        const next = row.nextElementSibling;
+        if (!belongs(next) || next.matches(dyActions) || next.querySelector(dyAuthor + ',video,.dySwiperSlide') ||
+            next.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) break;
+        const line = douyinCaption(captionText(next));
+        if (line && !header(next) && !/^@/.test(line)) candidates.add(line);
+        break;
+      }
+    }
+    if (candidates.size === 1) return candidates.values().next().value;
   }
 
   function douyinPosition(slide) {
@@ -72,8 +117,8 @@
     let root = post;
     if (!root) {
       for (let el = slide?.parentElement ?? image.parentElement; el && el !== document.body; el = el.parentElement) {
-        if (el.querySelector(caption)) { root = el; break; }
         if (el.matches('main,#root,[data-e2e="feed-list"]')) break;
+        if (el.querySelector(caption + ',' + dyAuthor)) { root = el; break; }
       }
     }
     const belongs = node => !node.closest(dyExcluded) && node.closest(dyPostSelector) === post;
@@ -81,7 +126,7 @@
       const found = new Set();
       for (const el of root?.querySelectorAll(selector) ?? []) {
         if (!belongs(el) || el.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
-        const value = douyinCaption(el.innerText || el.textContent);
+        const value = douyinCaption(captionText(el));
         if (value) found.add(value);
         if (found.size > 1) return;
       }
@@ -103,6 +148,7 @@
     }
     if (!work && /^\d{8,32}$/.test(modal)) work = ['note', modal];
     let text = unique(caption);
+    if (!text && root) text = nextToAuthor(root, belongs);
     // Some players expose the description only next to the hashtag links.
     if (!text && root) {
       const lines = new Set();
@@ -122,7 +168,7 @@
     text ||= douyinCaption(descriptionForImage(image));
     const name = text?.replace(/(?:\s*#\s*[^#\s]+)+\s*$/, '').trim() || text;
     return {
-      name: name?.slice(0, 140), postNote: text,
+      name: name?.slice(0, 140).replace(/[\uD800-\uDBFF]$/, ''), postNote: text,
       sourceLink: work ? location.origin + '/' + work.join('/') : undefined,
       postIndex: douyinPosition(slide)
     };
@@ -135,6 +181,8 @@
   let lastContextImage;
   let openTimer;
   let dismissNotice;
+  let dismissReceipt;
+  let card;
   let lastPointer;
   let lastImagePress;
   let warmCatalog;
@@ -149,6 +197,8 @@
     cancelOpen();
     collector?.dismiss(true);
     dismissNotice?.();
+    dismissReceipt?.();
+    card?.remove();
     return false;
   }
 
@@ -160,6 +210,8 @@
   function endImageDrag() {
     cancelOpen();
     pointerDrag = undefined;
+    card?.remove();
+    card = undefined;
     imageURL = '';
     imageDetails = undefined;
     collector?.endDrag();
@@ -234,11 +286,108 @@
     return null;
   }
 
+  // Snapshot only the already decoded frame. Never fetch the image a second
+  // time or read its pixels back (a cross-origin canvas can still be drawn).
+  function dragCard(image, anchor, native) {
+    const host = element('div');
+    host.setAttribute('data-jiancang-drag-card', '');
+    host.setAttribute('aria-hidden', 'true');
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+      :host { all: initial !important; display: block !important; position: fixed !important;
+        top: 0 !important; left: 0 !important; width: 0 !important; height: 0 !important;
+        z-index: 2147483647 !important; pointer-events: none !important; }
+      canvas { display: block; pointer-events: none; }
+      @media (prefers-reduced-motion: no-preference) {
+        canvas { animation: lift 170ms cubic-bezier(.2,.85,.2,1) both; }
+        @keyframes lift { from { opacity: .45; scale: .85; } to { opacity: .96; scale: 1; } }
+      }
+    `);
+    shadow.adoptedStyleSheets = [sheet];
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const canvas = element('canvas');
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const scale = Math.min(94 / image.naturalWidth, 94 / image.naturalHeight);
+    const w = Math.max(1, image.naturalWidth * scale);
+    const h = Math.max(1, image.naturalHeight * scale);
+    ctx.translate(64, 64);
+    if (!reduced) ctx.rotate(.114);
+    ctx.beginPath();
+    ctx.roundRect(-w / 2, -h / 2, w, h, 7);
+    ctx.save();
+    ctx.shadowColor = '#16121c52';
+    ctx.shadowOffsetY = 5;
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+    ctx.restore();
+    ctx.clip();
+    ctx.drawImage(image, -w / 2, -h / 2, w, h);
+    ctx.strokeStyle = '#ffffffa8';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const hotX = anchor.x > innerWidth / 2 ? 14 : 114;
+    const hotY = anchor.y < 108 ? 16 : 88;
+    const move = ({ x, y }) => {
+      canvas.style.transform = 'translate3d(' + (x - hotX) + 'px,' + (y - hotY) + 'px,0)';
+    };
+    if (native?.dataTransfer) {
+      // Use the OS drag surface for native drags so crossing windows keeps
+      // working. Leave the page's URI, files and effects untouched.
+      canvas.style.animation = 'none';
+      const holder = element('div');
+      holder.style.transform = 'translateX(-2048px)';
+      holder.append(canvas);
+      shadow.append(holder);
+      document.documentElement.append(host);
+      try { native.dataTransfer.setDragImage(canvas, hotX, hotY); }
+      finally { setTimeout(() => host.remove(), 0); }
+    } else {
+      move(anchor);
+      shadow.append(canvas);
+      document.documentElement.append(host);
+    }
+    return {
+      move: native ? undefined : move,
+      remove: () => host.remove(),
+      thumbnail() {
+        const mini = element('canvas', 'thumb');
+        mini.width = mini.height = 72;
+        const edge = Math.min(w, h);
+        mini.getContext('2d')?.drawImage(canvas, 64 - edge / 2, 64 - edge / 2, edge, edge, 0, 0, 72, 72);
+        return mini;
+      },
+      settle(container, point) {
+        if (reduced || !point) return;
+        const rect = container.getBoundingClientRect();
+        const x = point.x - hotX + 64 - rect.left - 27;
+        const y = point.y - hotY + 64 - rect.top - rect.height / 2;
+        canvas.className = 'landing';
+        canvas.style.removeProperty('transform');
+        container.append(canvas);
+        const animation = canvas.animate([
+          { transform: `translate(${x}px, ${y}px) scale(1)`, opacity: 1 },
+          { transform: 'rotate(-6deg) scale(.28)', opacity: .1 }
+        ], { duration: 250, easing: 'cubic-bezier(.23,.8,.25,1)', fill: 'both' });
+        animation.finished.then(() => canvas.remove(), () => canvas.remove());
+      }
+    };
+  }
+
   function startImageDrag(image, anchor, native) {
     imageURL = visibleImageURL(image);
     imageDetails = imageURL ? captureDetails(image) : undefined;
     if (!imageURL) return;
     cancelOpen();
+    dismissReceipt?.();
+    card?.remove();
+    // Preview rendering is optional. A site can destroy the source mid-drag.
+    try { card = dragCard(image, anchor, native); }
+    catch { card = undefined; }
     if (collector) collector.startDrag(anchor);
     else if (automatic) {
       openTimer = setTimeout(() => {
@@ -479,7 +628,10 @@
       drag.started = true;
       startImageDrag(drag.image, drag.anchor);
     }
-    if (drag.started) collector?.movePointer(drag.point);
+    if (drag.started) {
+      card?.move?.(drag.point);
+      collector?.movePointer(drag.point);
+    }
   }, { capture: true, passive: true, signal: inputListeners.signal });
   window.addEventListener('pointerdown', event => {
     if (!event.isTrusted || !contextActive()) return;
@@ -519,7 +671,7 @@
     else endImageDrag();
   }, { capture: true, passive: true, signal: inputListeners.signal });
   window.addEventListener('keydown', event => {
-    if (event.isTrusted && event.key === 'Escape' && pointerDrag) endImageDrag();
+    if (event.isTrusted && event.key === 'Escape' && (pointerDrag || imageURL)) endImageDrag();
   }, { capture: true, signal: inputListeners.signal });
   window.addEventListener('blur', () => { if (pointerDrag) endImageDrag(); }, { signal: inputListeners.signal });
 
@@ -550,25 +702,25 @@
     if (!contextActive() || !event.isTrusted) return;
     endImageDrag();
   }, { capture: true, signal: inputListeners.signal });
-  window.addEventListener('pagehide', endImageDrag, { signal: inputListeners.signal });
+  window.addEventListener('pagehide', () => { endImageDrag(); dismissReceipt?.(); dismissNotice?.(); }, { signal: inputListeners.signal });
 
   const css = `
     :host {
       all: initial !important; position: fixed !important; z-index: 2147483647 !important;
       inset: var(--jiancang-top) auto auto var(--jiancang-left) !important; display: block !important;
-      width: var(--jiancang-width) !important; color-scheme: light dark;
+      width: var(--jiancang-width) !important; color-scheme: light dark !important;
     }
     *, *::before { box-sizing: border-box; }
     [hidden] { display: none !important; }
     .panel {
-      --surface: light-dark(#fffaf2, #23211e); --field: light-dark(#f8f2e8, #2e2b26);
-      --ink: light-dark(#2c251d, #faf1e3); --muted: light-dark(#6f6254, #c4b7a4);
-      --line: light-dark(#e2d7c8, #51483b); --accent: light-dark(#995129, #f0b480);
-      --hot: light-dark(#f5e0c8, #49352a); --error: light-dark(#9c342c, #f29d90);
+      --surface: light-dark(#fff, #262629); --field: light-dark(#f4f4f5, #333336);
+      --ink: light-dark(#252429, #f5f5f6); --muted: light-dark(#716f77, #bbb9c1);
+      --line: light-dark(#19141d1c, #ffffff21); --accent: light-dark(#bc4024, #ff9d83);
+      --hot: light-dark(#fff0ea, #4b332e); --error: light-dark(#b12c2c, #ff9a9a);
       display: flex; flex-direction: column; max-height: var(--jiancang-panel-height);
       overflow: auto; border: 1px solid var(--line); border-radius: 14px;
       color: var(--ink); background: var(--surface);
-      box-shadow: 0 12px 36px #160e0850; font: 15px/1.45 system-ui, "Microsoft YaHei", sans-serif;
+      box-shadow: 0 2px 5px #1815240d, 0 12px 36px #18152426; font: 15px/1.45 system-ui, "Microsoft YaHei", sans-serif;
     }
     header, footer { display: flex; flex: none; gap: 10px; align-items: center; padding: 12px 15px; }
     header { border-bottom: 1px solid var(--line); }
@@ -631,6 +783,69 @@
     .status[data-error], .well [data-error] { color: var(--error); }
     .create-form { display: flex; gap: 7px; }
     .create-form input { flex: 1; }
+    /* Keep drag targets fixed throughout the gesture. Only their contents
+       move, so a drop never lands on a neighbour during a transition. */
+    .quick {
+      background: color-mix(in srgb, var(--surface) 95%, transparent);
+      backdrop-filter: blur(18px); border-radius: 17px; font-size: 14px;
+      overflow: hidden; transform-origin: var(--entry, left) 24px;
+    }
+    .quick .body { padding: 6px; gap: 4px; overflow: hidden; }
+    .quick .well {
+      grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto;
+      column-gap: 10px; row-gap: 1px; padding: 7px 9px; min-height: 54px;
+      border: 0; border-radius: 11px; color: inherit; background: transparent;
+    }
+    .quick .well > :first-child { grid-row: 1 / 3; align-self: center; }
+    .thumb { width: 34px; height: 34px; border-radius: 8px; object-fit: cover; display: block; }
+    .quick .well strong { font-size: 14px; font-weight: 600; }
+    .quick .well strong, .quick .well > span, .quick .row span, .receipt span {
+      white-space: nowrap; text-overflow: ellipsis; overflow: hidden; min-width: 0;
+    }
+    .quick .well[data-over] strong { color: var(--accent); }
+    .quick .destinations {
+      padding: 5px 0 0; gap: 1px; max-height: min(45vh, 274px);
+      border-top: 1px solid var(--line); overscroll-behavior: contain;
+      scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+    }
+    .quick .row { height: 37px; gap: 11px; padding-inline: 11px; border: 0; border-radius: 9px; }
+    .quick .row[aria-pressed="true"] { background: var(--field); }
+    .quick .row .folder { color: var(--muted); }
+    .quick .row[data-over], .quick .well[data-over] { background: var(--hot); color: var(--accent); }
+    .quick .row[data-over] .folder { color: var(--accent); }
+    .quick .row::after {
+      content: '松手保存'; margin-left: auto; flex: none; font-size: 11px;
+      color: var(--accent); opacity: 0;
+    }
+    .quick .row[data-over]::after { opacity: 1; }
+    .quick .status { padding: 3px 10px 6px; max-height: 5em; overflow: auto; }
+    .receipt {
+      position: absolute; left: 0; right: 0; gap: 10px; padding: 8px 10px;
+      display: flex; flex-direction: row; align-items: center; overflow: visible;
+      border-radius: 15px; height: 52px; font-size: 13px;
+    }
+    .receipt span { display: grid; gap: 1px; flex: 1; }
+    .receipt strong, .receipt small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .receipt small { font-size: 12px; color: var(--muted); }
+    .receipt i { width: 15px; height: 15px; margin-right: 5px;
+      border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; }
+    .receipt[data-done] i {
+      width: 13px; height: 7px; border: 2px solid var(--accent); border-radius: 1px;
+      border-top: 0; border-right: 0; transform: translateY(-2px) rotate(-45deg);
+    }
+    .receipt .landing { position: absolute; top: -38px; left: -37px; pointer-events: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      .quick { animation: enter 180ms cubic-bezier(.18,.8,.28,1) both; }
+      @keyframes enter { from { opacity: .1; transform: translateY(4px) scale(.97); } to { opacity: 1; transform: none; } }
+      .quick .row, .quick .well { transition: background-color 115ms, color 115ms; }
+      .quick .row > *, .quick .row::after { transition: transform 145ms cubic-bezier(.2,.78,.26,1), opacity 120ms; }
+      .quick .row[data-over] > * { transform: translateX(4px); }
+      .quick .row:not([data-over])::after { transform: translateX(4px); }
+      .receipt:not([data-done]) i { animation: spin .8s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      .receipt[data-done] i { animation: check 200ms ease-out; }
+      @keyframes check { from { scale: .4; opacity: 0; } 75% { scale: 1.1; } }
+    }
     @media (max-height: 430px) { .body { padding-block: 7px; gap: 5px; } .well { min-height: 52px; } }
   `;
 
@@ -646,6 +861,7 @@
   }
 
   function savedNotice(result) {
+    if (result.waiting || result.pending) return result.message || '等待保存';
     const title = typeof result.title === 'string' ? result.title.trim() : '';
     const prefix = result.existing ? '已在库中' : '已保存';
     if (title) return prefix + ' · ' + (title.length > 38 ? title.slice(0, 37) + '…' : title) +
@@ -665,7 +881,7 @@
       :host {
         all: initial !important; position: fixed !important; z-index: 2147483647 !important;
         inset: auto auto 20px 50% !important; transform: translateX(-50%) !important;
-        display: block !important; max-width: calc(100vw - 32px) !important; color-scheme: light dark;
+        display: block !important; max-width: calc(100vw - 32px) !important; color-scheme: light dark !important;
       }
       .notice {
         display: flex; align-items: center; gap: 10px; padding: 9px 12px;
@@ -710,11 +926,13 @@
     }
   }
 
-  async function saveDroppedImage(payload, retry = false) {
+  async function saveDroppedImage(payload, retry = false, receipt) {
     try {
       const result = await send('image', { ...payload, retry });
-      showCaptureNotice(savedNotice(result));
+      if (receipt) receipt.finish(result);
+      else showCaptureNotice(savedNotice(result));
     } catch (error) {
+      receipt?.remove();
       showCaptureNotice(error.message, () => void saveDroppedImage(payload, true));
     }
   }
@@ -728,7 +946,7 @@
     return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
   }
 
-  function positionCollector(host, anchor) {
+  function positionCollector(host, anchor, compact) {
     const viewport = window.visualViewport;
     const width = viewport?.width ?? window.innerWidth;
     const height = viewport?.height ?? window.innerHeight;
@@ -739,9 +957,9 @@
     const rightEdge = viewportLeft + width - margin;
     const topEdge = viewportTop + margin;
     const bottomEdge = viewportTop + height - margin;
-    const panelWidth = Math.min(470, rightEdge - leftEdge);
-    const reservedHeight = Math.min(460, bottomEdge - topEdge);
-    const gap = 22;
+    const panelWidth = Math.min(compact ? 284 : 470, rightEdge - leftEdge);
+    const reservedHeight = Math.min(compact ? 372 : 460, bottomEdge - topEdge);
+    const gap = compact ? 58 : 22;
     let left = (leftEdge + rightEdge - panelWidth) / 2;
     let top = (topEdge + bottomEdge - reservedHeight) / 2;
     if (anchor) {
@@ -749,7 +967,8 @@
       const roomLeft = anchor.x - leftEdge;
       const openRight = roomRight >= panelWidth + gap || roomRight >= roomLeft;
       left = openRight ? anchor.x + gap : anchor.x - panelWidth - gap;
-      top = anchor.y - 46;
+      top = anchor.y - (compact ? 33 : 46);
+      host.style.setProperty('--entry', openRight ? 'left' : 'right');
     }
     left = Math.max(leftEdge, Math.min(left, rightEdge - panelWidth));
     top = Math.max(topEdge, Math.min(top, bottomEdge - reservedHeight));
@@ -762,7 +981,7 @@
   function mount(fromDrag, anchor) {
     const host = element('div');
     const viewportListeners = new AbortController();
-    const resize = () => positionCollector(host, anchor);
+    const resize = () => positionCollector(host, anchor, fromDrag);
     host.setAttribute('data-jiancang-collector', '');
     host.setAttribute('lang', 'zh-CN');
     const shadow = host.attachShadow({ mode: 'closed' });
@@ -770,7 +989,7 @@
     sheet.replaceSync(css);
     shadow.adoptedStyleSheets = [sheet];
 
-    const panel = element('section', 'panel');
+    const panel = element('section', fromDrag ? 'panel quick' : 'panel');
     panel.setAttribute('role', 'region');
     panel.setAttribute('aria-label', '见藏采集面板');
     const head = element('header');
@@ -787,7 +1006,9 @@
     const body = element('div', 'body');
     const well = element('div', 'well');
     const currentLabel = element('span');
-    well.append(element('strong', '', fromDrag ? '松手保存图片' : '拖入网页图片'), currentLabel);
+    if (fromDrag) well.append(card?.thumbnail() || mark);
+    const heading = element('strong', '', fromDrag ? '见藏' : '拖入网页图片');
+    well.append(heading, currentLabel);
     const fields = element('div', 'fields');
     const library = element('select');
     library.setAttribute('aria-label', '素材库');
@@ -863,7 +1084,10 @@
     batchToggle.setAttribute('aria-expanded', 'false');
     batchToggle.hidden = fromDrag;
     foot.append(retry, create, batchToggle, save, retrySave, enable);
-    panel.append(head, body, foot);
+    // Only drop zones belong to the transient panel. Search, batch, library
+    // switching and creation remain on the manually opened panel.
+    if (fromDrag) panel.append(body);
+    else panel.append(head, body, foot);
     shadow.append(panel);
     resize();
     document.documentElement.append(host);
@@ -887,6 +1111,17 @@
     let collectionsById = new Map();
     const dropTargets = new WeakMap();
     let pointerOver;
+    let defaultLabel = '';
+
+    function describeDrop() {
+      if (fromDrag && pointerOver && pointerOver !== well) {
+        currentLabel.textContent = pointerOver.textContent;
+        currentLabel.removeAttribute('data-error');
+      } else {
+        currentLabel.textContent = defaultLabel;
+        currentLabel.toggleAttribute('data-error', loaded && usesRules() && Boolean(route?.error));
+      }
+    }
 
     function report(text, error = false) {
       status.textContent = text;
@@ -936,16 +1171,17 @@
     }
 
     function setInteractive(enabled) {
-      fields.hidden = !enabled;
-      destinations.hidden = !enabled;
+      if (fromDrag) heading.textContent = enabled ? '见藏 · ' + currentLibrary().name : '见藏';
+      fields.hidden = fromDrag || !enabled;
+      destinations.hidden = !enabled || (fromDrag && !destinations.childElementCount);
       create.hidden = !enabled || catalog?.canCreate !== true;
       useRules.hidden = !enabled || catalog?.canRouteCapture !== true || !manualTarget;
       useRules.disabled = busy;
       save.disabled = !enabled || busy;
-      currentLabel.textContent = enabled ? (usesRules() ? (route?.error ||
+      defaultLabel = enabled ? (usesRules() ? (route?.error ||
         (route?.destination ? (route.ruleName ? `${route.ruleName} · ` : '') + route.destination : '按采集规则归档')) :
         collectionName(chosenId)) : fromDrag ? '见藏默认接收位置' : '连接见藏后可选择集合';
-      currentLabel.toggleAttribute('data-error', enabled && usesRules() && Boolean(route?.error));
+      describeDrop();
       if (!enabled) createForm.hidden = true;
       library.disabled = busy;
       filter.disabled = busy;
@@ -965,11 +1201,15 @@
       collectionsById = new Map(row?.collections.map(entry => [entry.id, entry]));
       const term = filter.value.trim().toLocaleLowerCase('zh-CN');
       const entries = row ? [{ id: null }, ...row.collections] : [];
-      const matches = entries.map(entry => ({ id: entry.id, path: collectionName(entry.id) }))
+      // The header accepts a drop at the default destination. Don't repeat
+      // it as a row unless a routing rule may choose a different target.
+      const choices = fromDrag && !usesRules() ? entries.filter(entry => entry.id !== chosenId) : entries;
+      const matches = choices.map(entry => ({ id: entry.id, path: collectionName(entry.id) }))
         .filter(entry => entry.path.toLocaleLowerCase('zh-CN').includes(term));
       destinations.replaceChildren();
       for (const entry of matches.slice(0, 180)) {
         const choice = button('row', '');
+        choice.title = entry.path;
         choice.setAttribute('aria-pressed', String(entry.id === chosenId && !usesRules()));
         choice.append(element('i', 'folder'), element('span', '', entry.path));
         choice.addEventListener('click', event => {
@@ -984,7 +1224,7 @@
         dropArea(choice, () => entry.id);
         destinations.append(choice);
       }
-      if (!matches.length) destinations.append(element('p', 'empty', '没有匹配的集合'));
+      if (!matches.length && !fromDrag) destinations.append(element('p', 'empty', '没有匹配的集合'));
       if (matches.length > 180) destinations.append(element('p', 'empty', '显示前 180 项，可输入名称缩小范围。'));
       setInteractive(Boolean(row) && loaded);
     }
@@ -1210,11 +1450,74 @@
       return dropTargets.has(node) && !!imageURL && !busy && (loaded || (fromDrag && node === well));
     }
 
-    function commitDrop(node) {
+    function beginReceipt(node, point) {
+      const bounds = panel.getBoundingClientRect();
+      const row = node.getBoundingClientRect();
+      const top = Math.max(0, Math.min(bounds.height - 52, row.top - bounds.top + (row.height - 52) / 2));
+      const receipt = element('div', 'panel receipt');
+      const label = element('strong', '', '正在保存');
+      const description = element('small', '', node === well ? currentLabel.textContent : node.textContent);
+      const text = element('span');
+      text.append(label, description);
+      const icon = element('i');
+      icon.setAttribute('aria-hidden', 'true');
+      receipt.setAttribute('role', 'status');
+      receipt.style.top = top + 'px';
+      receipt.append(card?.thumbnail() || element('b', 'mark', '见'), text, icon);
+      dismissReceipt?.();
+      viewportListeners.abort();
+      host.removeAttribute('data-jiancang-collector');
+      host.setAttribute('data-jiancang-receipt', '');
+      host.style.setProperty('pointer-events', 'none', 'important');
+      panel.inert = true;
+      shadow.append(receipt);
+      collector = undefined;
+      const animate = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (animate) {
+        panel.animate([
+          { clipPath: 'inset(0 round 17px)', opacity: 1 },
+          { clipPath: `inset(${top}px 0 ${Math.max(0, bounds.height - 52 - top)}px round 15px)`, opacity: 0 }
+        ], { duration: 230, easing: 'cubic-bezier(.21,.76,.22,1)', fill: 'both' })
+          .finished.then(() => panel.remove(), () => panel.remove());
+        receipt.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 135, delay: 70, fill: 'both' });
+        card?.settle(receipt, point);
+      } else panel.remove();
+      let timer = setTimeout(remove, 30000);
+      dismissReceipt = remove;
+      function remove() {
+        clearTimeout(timer);
+        host.remove();
+        if (dismissReceipt === remove) dismissReceipt = undefined;
+      }
+      return {
+        remove,
+        finish(result) {
+          if (!host.isConnected) return;
+          const waiting = result.waiting || result.pending;
+          label.textContent = waiting ? '等待保存' : result.existing ? '已在库中' : '已保存';
+          description.textContent = waiting ? result.message || '稍后请查看采集记录' :
+            result.destination || result.title || description.textContent;
+          receipt.toggleAttribute('data-done', !waiting);
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            if (!animate) return remove();
+            receipt.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-4px)' }],
+              { duration: 150, fill: 'both' }).finished.then(remove, remove);
+          }, waiting ? 3200 : 2100);
+        }
+      };
+    }
+
+    function commitDrop(node, point) {
       const payload = { ...imageDetails, url: imageURL, target: captureTarget(dropTargets.get(node)(), node !== well), requestId: requestId() };
+      let receipt;
+      if (fromDrag) {
+        try { receipt = beginReceipt(node, point); }
+        catch { dismiss(); } // Unsupported animations cannot block a capture.
+      }
       endImageDrag();
-      dismiss();
-      void saveDroppedImage(payload);
+      if (!fromDrag) dismiss();
+      void saveDroppedImage(payload, false, receipt);
     }
 
     function pointerTarget({ x, y }) {
@@ -1224,16 +1527,20 @@
     }
 
     function movePointer(point) {
-      const node = pointerTarget(point);
+      setOver(pointerTarget(point));
+    }
+
+    function setOver(node) {
       if (node === pointerOver) return;
       pointerOver?.removeAttribute('data-over');
       node?.setAttribute('data-over', '');
       pointerOver = node;
+      describeDrop();
     }
 
     function dropPointer(point) {
       const node = pointerTarget(point);
-      if (node) commitDrop(node);
+      if (node) commitDrop(node, point);
     }
 
     function dropArea(node, collection) {
@@ -1243,17 +1550,17 @@
         event.preventDefault();
         event.stopPropagation();
         event.dataTransfer.dropEffect = 'copy';
-        node.setAttribute('data-over', '');
+        setOver(node);
       });
       node.addEventListener('dragleave', event => {
-        if (!(event.relatedTarget instanceof Node) || !node.contains(event.relatedTarget)) node.removeAttribute('data-over');
+        if (pointerOver === node && (!(event.relatedTarget instanceof Node) || !node.contains(event.relatedTarget))) setOver(null);
       });
       node.addEventListener('drop', event => {
-        node.removeAttribute('data-over');
         if (!event.isTrusted || !canDrop(node)) return;
+        setOver(node);
         event.preventDefault();
         event.stopImmediatePropagation();
-        commitDrop(node);
+        commitDrop(node, { x: event.clientX, y: event.clientY });
       });
     }
 

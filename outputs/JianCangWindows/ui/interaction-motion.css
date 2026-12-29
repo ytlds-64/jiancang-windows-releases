@@ -149,3 +149,32 @@
   /* The host covers the entire window. Animate each menu at its own anchor. */
   .tauri-menu-layer[popover]:popover-open { transition:none; translate:none; }
 }
+
+/* The gallery retains a single position for its layout choice. Narrow windows
+   still have all four modes under View without squeezing the collection title. */
+.gallery-options .layout-rail {
+  display:flex; position:relative; isolation:isolate; padding:2px;
+  background:color-mix(in srgb, var(--ink) 5%, transparent);
+  border-radius:9px; margin-inline-end:3px;
+}
+.layout-rail::before {
+  content:""; position:absolute; inset:2px auto 2px 2px; width:30px;
+  background:var(--canvas); border-radius:7px; box-shadow:0 1px 3px #0002;
+  transform:translateX(calc(100% * var(--layout-index, 0))); pointer-events:none;
+}
+.gallery-options .layout-rail button {
+  display:grid; place-items:center; width:30px; height:26px; min-height:0;
+  border:0; border-radius:7px; background:transparent; color:var(--muted);
+  position:relative; padding:0;
+}
+.gallery-options .layout-rail button:is(:hover,[aria-checked=true]) { color:var(--ink); }
+.layout-rail svg {
+  width:16px; height:16px; stroke:currentColor; stroke-width:1.5; fill:none;
+  stroke-linecap:round; stroke-linejoin:round; pointer-events:none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .layout-rail::before { transition:transform 290ms cubic-bezier(.23,.78,.23,1); }
+  .layout-rail svg { transition:transform 145ms ease-out; }
+  .layout-rail button:active svg { transform:scale(.9); }
+}
+@container (max-width:740px) { .gallery-options .layout-rail { display:none; } }

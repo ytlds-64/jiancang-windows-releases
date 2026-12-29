@@ -236,6 +236,12 @@
             <button id="retry-local-trash" type="button" class="outline-button" hidden>继续清理</button>
             <button id="empty-local-trash" type="button" class="outline-button is-local-action" hidden>清空回收站</button>
             <button id="clear-selection-stash" type="button" class="outline-button" hidden>清空暂存</button>
+            <div class="layout-rail" role="radiogroup" aria-label="切换素材布局" id="layout-rail">
+              <button type="button" role="radio" data-mode="masonry" aria-label="瀑布流" title="瀑布流"><svg viewBox="0 0 20 20"><path d="M3 3h5.5v8H3zM3 14h5.5v3H3zM11.5 3H17v4h-5.5zM11.5 10H17v7h-5.5z"/></svg></button>
+              <button type="button" role="radio" data-mode="grid" aria-label="方格" title="方格"><svg viewBox="0 0 20 20"><path d="M3 3h5.5v5.5H3zM3 11.5h5.5V17H3zM11.5 3H17v5.5h-5.5zM11.5 11.5H17V17h-5.5z"/></svg></button>
+              <button type="button" role="radio" data-mode="rows" aria-label="等高" title="等高"><svg viewBox="0 0 20 20"><path d="M3 3h8v5.5H3zM14 3h3v5.5h-3zM3 11.5h4V17H3zM10 11.5h7V17h-7z"/></svg></button>
+              <button type="button" role="radio" data-mode="list" aria-label="列表" title="列表"><svg viewBox="0 0 20 20"><path d="M3 4h1m3 0h10M3 10h1m3 0h10M3 16h1m3 0h10"/></svg></button>
+            </div>
             <button type="button" class="tool-button" id="a2-view" popovertarget="a2-display" aria-label="视图" title="视图与排序" aria-expanded="false"><span data-icon="adjust"></span></button>
             <div id="a2-display" popover="auto" aria-label="视图与筛选">
               <select id="kind-filter" aria-label="文件类型">

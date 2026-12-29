@@ -41,7 +41,7 @@ const errors=[];
   page.setDefaultTimeout(3500);
   page.on('pageerror',e=>errors.push(e.message));
   const fixtureImage=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=1920;c.height=1440;const ctx=c.getContext('2d');ctx.fillStyle='#694f46';ctx.fillRect(0,0,c.width,c.height);return c.toDataURL('image/webp').split(',')[1]});
-  await context.route('**/*',r=>r.request().url()==='https://www.douyin.com/follow'?r.fulfill({body:fixture,contentType:'text/html;charset=utf-8'}):r.request().url().startsWith(cdn)?r.fulfill({body:Buffer.from(fixtureImage,'base64'),contentType:'image/webp'}):r.abort());
+  await context.route('**/*',r=>['https://www.douyin.com/follow','https://www.douyin.com/?recommend=1'].includes(r.request().url())?r.fulfill({body:fixture,contentType:'text/html;charset=utf-8'}):r.request().url().startsWith(cdn)?r.fulfill({body:Buffer.from(fixtureImage,'base64'),contentType:'image/webp'}):r.abort());
   await page.addInitScript(()=>{
     const attach=Element.prototype.attachShadow;
     // Preserve closed roots. Keep a test-only reference to locate the visual drop zone for Playwright.
@@ -73,7 +73,7 @@ const errors=[];
       window.events=[];
     },{k,native});
   }
-  async function drag(k,native=false,change=false,opened=false) {
+  async function drag(k,native=false,change=false,opened=false,expected) {
     await choose(k,native);
     const which=rows.find(r=>r.k===k);
     const index=await page.evaluate(()=>window.sent.length);
@@ -94,17 +94,38 @@ const errors=[];
     assert(events.includes('pointerdown-true'));
     if(native){assert(events.includes('dragstart-true'));assert(events.includes('drop-true'))}
     else assert(events.includes('pointerup-true'));
-    assert.equal(m.name||'',which.title);
-    assert.equal(m.postIndex,1);
+    assert.equal(m.name||'',expected ?? which.title);
+    assert.equal(m.postIndex,expected === undefined ? 1 : 7);
     assert(!m.sourceLink,'An author or comment link must not become the work URL');
-    if(which.title)assert(m.postNote.includes('#海岸'));
+    if (expected !== undefined) assert.equal(m.postNote || '', expected);
+    else if(which.title)assert(m.postNote.includes('#海岸'));
   }
   await drag('one');
   await drag('two',true);
   await drag('one',true,false,true);
   await drag('two',false,true,true);
   await drag('empty');
+  await page.goto('https://www.douyin.com/?recommend=1');
+  await page.addScriptTag({content:collector});
+  await page.evaluate(()=>Promise.all(Array.from(document.images,img=>img.decode())));
+  const author = '<div><a href="/user/example">@见藏！示例号</a> · 11月25日 <span>图文</span></div>';
+  const emoji = '<img alt="🍃"><img aria-label="☀️"><img alt="🐈">';
+  for (const [markup, expected, native] of [
+    [author + '<div>🍃☀️🐈</div>', '🍃☀️🐈', false],
+    [author + '<div>' + emoji + '<button>展开</button></div>', '🍃☀️🐈', true],
+    ['<div data-e2e="video-desc">' + emoji + '</div>', '🍃☀️🐈', false],
+    ['<div>@见藏！示例号 · 11月25日 图文</div><div>海</div>', '海', true],
+    [author + '<div>👩‍🎨</div>', '👩‍🎨', false],
+    [author + '<div data-e2e="comment-item">别人的评论</div>', '', true],
+    [author + '<div><button>点赞</button><button>看相关</button></div>', '', false],
+  ]) {
+    await page.evaluate(html => {
+      document.querySelector('#one .caption').innerHTML = html;
+      document.querySelector('#one .dySwiperSlide').dataset.swiperSlideIndex = '6';
+    }, markup);
+    await drag('one', native, false, false, expected);
+  }
   assert.deepEqual(errors,[]);
-  console.log('PASS Douyin feed, native and overlay drag, title and ordinal, switch item, empty post');
+  console.log('PASS Douyin feed, native and overlay drag, title and ordinal, switch item, empty post, recommendation #07 emoji, inline images, short captions, comments and actions');
  } finally {await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});

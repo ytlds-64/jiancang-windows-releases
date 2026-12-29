@@ -1,11 +1,19 @@
-# 见藏 Windows 0.95.4 源码
+# 见藏 Windows 0.95.5 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.11、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.12、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.5 · 快速切换布局与选片
+
+- 宽窗口在图库右上角直接切换瀑布流、方格、等高和列表。方向键操作聚焦的布局按钮。窄窗口使用原有「视图」菜单。切换时尽量保持选中图的垂直位置。
+- 双图并排或从暂存连续选片时，按住眼睛或 R 查看参照。松开、移出按钮或切出窗口会恢复候选图。滑动分割时不叠加此操作。底部可直接点选候选缩略图。
+- 浏览器采集 1.4.12 支持拖到集合直接保存。浮层显示目标，等待写入回执后再提示结果。手动打开面板仍可批量采集。升级已解压的扩展后，核对浏览器加载目录并点「重新加载」，再刷新原网页。
+- 同时更新桌面端和插件后，抖音图文能保留纯表情标题与多图序号。已入库的图片可用「批量重命名 → 按原帖标题修复」预览。没有备注或同帖标题的图片，请只选中同一组，用「查找并替换」替换“抖音图文”，保留末尾序号。
+- 在桌面端目录运行 `node tests/gallery-switch.playwright.cjs`、`node tests/image-comparison.playwright.cjs` 和 `node tests/collector-motion.playwright.cjs`。需要 Playwright，可用 CHROMIUM_PATH 指定浏览器。测试使用隔离数据和模拟接口。
 
 ## 0.95.4 · 视频预览修复
 

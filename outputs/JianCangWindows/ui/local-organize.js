@@ -988,8 +988,8 @@
     function title(raw) {
       if (typeof raw !== 'string' || raw.length > 250 || /[\x00-\x1f\u202a-\u202e\u2066-\u2069]|https?:|www\.|~tplv-|^\s*@/i.test(raw)) return;
       const clean = raw.split('#')[0].replace(/\s+/g, ' ').trim().replace(/[\\/:*?"<>|]/g, '_').replace(/[. ]+$/, '');
-      if (!/\p{L}/u.test(clean) || clean.length < 2 || /^[a-z0-9_-]{25,}$/i.test(clean) || hash.test(clean) || xhsCode.test(clean) ||
-          /^(?:图片|网页图片|网页采集|未命名|无标题|抖音|小红书|图文|关注|首页|推荐|image|img|photo|screenshot|抖音-记录美好生活|小红书-你的生活指南)(?:[-_ ]?\d+)*$/i.test(clean)) return;
+      if (!/[\p{L}\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(clean) || /^[a-z0-9_-]{25,}$/i.test(clean) || hash.test(clean) || xhsCode.test(clean) ||
+          /^(?:图片|网页图片|网页采集|未命名|无标题|抖音|抖音图文|小红书|图文|关注|首页|推荐|image|img|photo|screenshot|抖音-记录美好生活|小红书-你的生活指南)(?:[-_ ]?\d+)*$/i.test(clean)) return;
       return Array.from(clean).slice(0, 96).join('');
     }
     assets.forEach((asset, i) => {
@@ -999,15 +999,20 @@
       const direct = /^(?:dy|xhs)\//.test(post || '');
       const position = asset.postPosition;
       if (position && position.key !== post) return;
-      if (!direct && !(dyCode.test(name) && /^https?:\/\/(?:www\.)?douyin\.com\/follow\/?(?:[?#]|$)/i.test(asset.sourceURL))) return;
+      const fallback = /^抖音图文(-\d{2,4})?$/.exec(name);
+      // A feed is shared by unrelated posts. Never use it as a grouping key.
+      const feed = /^https?:\/\/(?:www\.)?douyin\.com\/(?:follow\/?)?(?:[?#]|$)/i.test(asset.sourceURL);
+      if (!direct && !(feed && (dyCode.test(name) || fallback))) return;
       const group = direct && asset.sourceLibraryId ? JSON.stringify([asset.sourceLibraryId, post]) : null;
       const n = position?.index;
-      const serial = Number.isSafeInteger(n) && n > 0 && n <= 999 ? '-' + String(n).padStart(2, '0') : '';
       const isDy = !direct || post.startsWith('dy/');
-      const coded = (isDy ? dyCode : xhsCode).test(name) || hash.test(name);
+      const serial = Number.isSafeInteger(n) && n > 0 && n <= 999 ? '-' + String(n).padStart(2, '0') :
+        (isDy && fallback?.[1]) || '';
+      const coded = (isDy ? dyCode.test(name) || fallback : xhsCode.test(name)) || hash.test(name);
       if (coded) {
-        // A note on a feed needs additional caption evidence such as a topic.
-        const caption = direct || /#[^\s#]/.test(asset.note || '') ? title(asset.note) : undefined;
+        const note = asset.note || '';
+        const emojiOnly = /^[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}\u200d\ufe0f ]+$/u.test(note);
+        const caption = direct || /#[^\s#]/.test(note) || emojiOnly ? title(note) : undefined;
         candidates.push({ i, group, serial, caption });
       } else if (group && serial && name.endsWith(serial)) {
         const caption = title(name.slice(0, -serial.length));
@@ -1209,7 +1214,7 @@
       const replace = element('div', 'organize-pair');
       replace.append(field('查找文字', search), field('替换为', replacement, '留空可移除匹配的文字。'));
       const describe = element('p', 'organize-hint', '根据本机主色、标签或备注拟名。缺少线索的素材保留原名，确认后才会修改。');
-      const captureTitle = element('p', 'organize-hint', '仅修复抖音、小红书的编码名称。使用本机备注或所选同帖图片的标题，请核对预览。');
+      const captureTitle = element('p', 'organize-hint', '根据本机备注或同帖图片修复采集名。缺少标题时，可在「查找并替换」中替换“抖音图文”，保留序号。');
       const groups = { affixes, sequence, replace, describe, captureTitle };
       const sync = () => {
         for (const [key, group] of Object.entries(groups)) {

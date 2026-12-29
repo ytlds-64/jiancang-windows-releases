@@ -362,7 +362,14 @@ fn readable_title(raw: &str) -> Option<String> {
         .take(96)
         .collect();
     let name = clean.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-    name.chars().any(char::is_alphanumeric).then_some(name)
+    // Captions can be a single emoji or a ZWJ sequence. Test for a visible
+    // base character and keep the original sequence, including selectors.
+    static PICTOGRAPH: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    (name.chars().any(char::is_alphanumeric)
+        || PICTOGRAPH
+            .get_or_init(|| regex::Regex::new(r"[\p{Extended_Pictographic}\p{Regional_Indicator}]").unwrap())
+            .is_match(&name))
+    .then_some(name)
 }
 
 fn image_title(b: &Value) -> String {
@@ -720,6 +727,22 @@ pub fn handle(c: &Context, name: &str, a: &[Value]) -> Answer {
 mod tests {
     use super::*;
     #[test]
+    fn emoji_captions_survive_on_douyin_feed_and_note() {
+        let mut feed = json!({
+            "kind":"image", "pageURL":"https://www.douyin.com/?recommend=1",
+            "title":"🍃☀️🐈", "pageTitle":"抖音图文", "postIndex":7
+        });
+        assert_eq!(image_title(&feed), "🍃☀️🐈-07");
+        feed["postNote"] = feed["title"].take();
+        assert_eq!(image_title(&feed), "🍃☀️🐈-07");
+        assert_eq!(readable_title("👩‍🎨").as_deref(), Some("👩‍🎨"));
+        assert_eq!(readable_title("🇨🇳").as_deref(), Some("🇨🇳"));
+        assert_eq!(readable_title("☀").as_deref(), Some("☀"));
+        for invalid in ["...", "／", " - ", "␣", "️", "‍", "???", "|||"] {
+            assert_eq!(readable_title(invalid), None);
+        }
+    }
+    #[test]
     fn capture_names_are_readable_without_exposing_url_parameters() {
         let mut b = json!({"kind":"image","title":"雪景 / 蓝围巾","pageTitle":"冬日写真 - 小红书","batchIndex":2,"url":"https://img.example.com/%E9%9B%AA.jpg?token=private"});
         assert_eq!(image_title(&b), "雪景 _ 蓝围巾-02");
@@ -810,6 +833,24 @@ mod tests {
         assert_eq!(named["note"], "雨后的海岸。#海边");
         assert_eq!(named["sourceURL"], feed["sourceLink"]);
         assert_eq!(named["postPosition"]["index"], 2);
+        feed["title"] = json!("🍃☀️🐈");
+        feed["postIndex"] = json!(7);
+        let emoji = metadata(&ctx, &feed, &Value::Null);
+        assert_eq!(emoji["name"], "🍃☀️🐈-07");
+        assert_eq!(emoji["postPosition"]["index"], 7);
+        // Recommendation URLs have no note ID. Exercise actual persisted names,
+        // including the return value used by the extension's receipt.
+        feed["sourceLink"] = Value::Null;
+        feed["pageURL"] = json!("https://www.douyin.com/?recommend=1");
+        feed["requestId"] = json!(uuid());
+        feed["postNote"] = feed["title"].clone();
+        feed["imageData"] = json!("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGNwmNEwsTUAAAmMAr9Ogl/NAAAAAElFTkSuQmCC");
+        let receipt = request(&ctx, "/v1/capture", &feed, &auth).unwrap();
+        assert_eq!(receipt["title"], "🍃☀️🐈-07");
+        let library = ctx.library().unwrap();
+        let stored = library.asset("", string(&receipt["assetId"])).unwrap();
+        assert_eq!(stored["name"], "🍃☀️🐈-07");
+        drop(library);
         request(&ctx, "/v1/locate", &b, &auth).unwrap();
         assert_eq!(ctx.get("locateRequest")["assetId"], saved["assetId"]);
         ctx.call("browser-capture:disconnect", &[json!(true)])

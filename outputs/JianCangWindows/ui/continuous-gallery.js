@@ -196,7 +196,7 @@
       const scrollerTop = scrollerBox.top + scroller.clientTop;
       const galleryTop = gallery.getBoundingClientRect().top;
       const contentTop = listHeader && !listHeader.hidden ? Math.max(scrollerTop, listHeader.getBoundingClientRect().bottom) : scrollerTop;
-      return { top: contentTop - galleryTop, bottom: scrollerTop + scroller.clientHeight - galleryTop };
+      return { top: contentTop - galleryTop, bottom: scrollerTop + scroller.clientHeight - galleryTop, contentTop };
     }
 
     function placeCard(element, tile) {
@@ -344,11 +344,28 @@
       // before starting motion, including cards resized by the slider.
       const finalBoxes = visible.map(tile => ({
         id: tile.asset.id, box: cards.get(tile.asset.id).element.getBoundingClientRect(),
+        image: previousBoxes.get(tile.asset.id)?.image &&
+          cards.get(tile.asset.id).element.querySelector('.asset-frame'),
       }));
-      for (const [i, { id, box }] of finalBoxes.entries()) {
+      for (const entry of finalBoxes) entry.to = entry.image?.getBoundingClientRect();
+      for (const [i, { id, box, image, to }] of finalBoxes.entries()) {
         if (!box.width || !box.height) continue;
         const card = cards.get(id);
         const previous = previousBoxes.get(id);
+        if (previous?.image?.width && to?.width && to.height) {
+          const from = previous.image;
+          const x = from.left - to.left + (from.width - to.width) / 2;
+          const y = from.top - to.top + (from.height - to.height) / 2;
+          // Uniform zoom preserves the picture's proportions. Never stretch
+          // captions, ratings or the columns of the destination list.
+          const scale = bound(Math.min(from.width / to.width, from.height / to.height), .18, 4);
+          if (Math.abs(x) + Math.abs(y) < .7 && Math.abs(scale-1) < .004) continue;
+          card.motion = image.animate([
+            {transform: `translate(${x}px, ${y}px) scale(${scale})`},
+            {transform: 'none'}
+          ], {duration: 330, easing: 'cubic-bezier(.23,.78,.23,1)'});
+          continue;
+        }
         if (!previous || switchingMode) {
           if (replacing || switchingMode) {
             card.motion?.cancel();
@@ -387,6 +404,7 @@
       const useMotion = animate && !reducedMotion.matches && scroller.clientHeight > 0 &&
         getComputedStyle(scroller).visibility === 'visible';
       const boxes = useMotion ? new Map() : null;
+      const changingLayout = !replacing && scroller.dataset.layout && scroller.dataset.layout !== options.layout;
       if (boxes) {
         for (const [id, card] of cards) {
           if (card.tile.bottom >= previous.top && card.tile.y <= previous.bottom) {
@@ -394,7 +412,10 @@
             if (box.width > 0 && box.height > 0) {
               const opacity = card.motion?.playState === 'running' ?
                 Number(getComputedStyle(card.element).opacity) : 1;
-              boxes.set(id, {left:box.left, top:box.top, width:box.width, height:box.height, opacity});
+              // Only sample the image itself during explicit view switches. This
+              // captures the current frame even when the last switch is unfinished.
+              const image = changingLayout ? card.element.querySelector?.('.asset-frame')?.getBoundingClientRect() : null;
+              boxes.set(id, {left:box.left, top:box.top, width:box.width, height:box.height, opacity, image});
             }
           }
         }
@@ -407,7 +428,9 @@
         dirtyLayout = true;
         return;
       }
-      const canAnchor = (!replacing || preserveViewport) && scroller.scrollTop > 16;
+      const selected = changingLayout && layout.tiles.get(options.selectedId);
+      const trackSelection = selected && selected.y < previous.bottom && selected.bottom > previous.top;
+      const canAnchor = (!replacing || preserveViewport) && (scroller.scrollTop > 16 || trackSelection);
       const anchors = canAnchor ? inRange(layout.lanes, previous.top, preserveViewport ? previous.bottom : previous.top + 4)
         .filter(tile => tile.bottom > previous.top) : [];
       if (preserveViewport) {
@@ -434,6 +457,17 @@
       for (const anchor of anchors) {
         const target = layout.tiles.get(anchor.asset.id) || layout.tiles.get(stackCovers?.get(anchor.asset.id));
         if (!target) continue;
+        // Hold the selected picture at the same visual centre. A partially
+        // visible item gets pulled into view, never a stale off-screen selection.
+        if (trackSelection && anchor === selected) {
+          const after = viewport();
+          const radius = target.imageHeight / 2;
+          const safe = Math.min(radius, (after.bottom - after.top) / 2);
+          const centre = bound(anchor.y + anchor.imageHeight / 2 - previous.top + previous.contentTop - after.contentTop,
+            safe, after.bottom - after.top - safe);
+          scroller.scrollTop += target.y + radius - centre - after.top;
+          break;
+        }
         const offset = previous.top - anchor.y;
         const lastPixel = target.bottom - target.y - 1;
         const safeOffset = switchingMode ? bound(offset, 0, lastPixel) : preserveViewport ? Math.min(offset, lastPixel) : offset;

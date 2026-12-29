@@ -567,6 +567,23 @@ const intake = window.createJianCangLocalIntake({ bridge, getLibraries: writable
   }, notify: showToast });
 const preferredSize = byId('thumbnail-size');
 const layoutSelect = byId('layout-select');
+const layoutRail = byId('layout-rail');
+const layoutChoices = Array.from(layoutRail.children);
+layoutRail.addEventListener('click', event => {
+  const mode = event.target.closest('button[data-mode]')?.dataset.mode;
+  if (mode && mode !== layoutSelect.value) applyGalleryLayout({ layout: mode });
+});
+layoutRail.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const i = layoutChoices.indexOf(event.target), n = layoutChoices.length;
+  const next = {ArrowLeft:i-1, ArrowRight:i+1, ArrowUp:i-1, ArrowDown:i+1, Home:0, End:n-1}[event.key];
+  if (i < 0 || !Number.isInteger(next)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const choice = layoutChoices[(next+n)%n];
+  choice.focus({preventScroll:true});
+  choice.click();
+});
 const inspectorHandle = byId('inspector-resize');
 const sidebarHandle = byId('sidebar-resize');
 const librarySidebar = byId('library-sidebar');
@@ -628,6 +645,15 @@ function galleryLayout() {
 function syncGalleryLayout(layout = galleryLayout()) {
   const key = collectionLayoutKey();
   layoutSelect.value = layout.layout;
+  if (layoutRail.dataset.mode !== layout.layout) {
+    layoutRail.dataset.mode = layout.layout;
+    layoutChoices.forEach((choice, i) => {
+      const current = choice.dataset.mode === layout.layout;
+      choice.tabIndex = current ? 0 : -1;
+      choice.setAttribute('aria-checked', String(current));
+      if (current) layoutRail.style.setProperty('--layout-index', i);
+    });
+  }
   preferredSize.value = layout.tileSize;
   byId('tile-gap').value = layout.gap;
   byId('gap-value').value = layout.gap;

@@ -34,3 +34,13 @@ test('XHS post title, invalid filename characters', () => {
     name: '1040g00abcdef1234567890123456', note: '晴天/我的日记 #蓝天' };
   assert.deepEqual([...repair([xhs])], [[0, '晴天_我的日记']]);
 });
+test('Douyin emoji captions retain the feed ordinal and cannot leak across slideshows', () => {
+  const row = {...image, sourceURL:'https://www.douyin.com/?recommend=1', name:'抖音图文-07', note:'🍃☀️🐈'};
+  const other = {...row, name:'抖音图文-08', note:''};
+  assert.deepEqual([...repair([row, other])], [[0,'🍃☀️🐈-07']]);
+  assert.deepEqual([...repair([{...post, name:'抖音图文-02'}, {...peer, name:'👩‍🎨-01'}])], [[0,'👩‍🎨-02']]);
+  for (const diff of [{name:'手动命名-07'}, {sourceURL:'https://douyin.com.example.com/?recommend=1'},
+    {note:'️'}, {note:'...'}, {note:'随手写下的备注'}, {note:'抖音图文-07'}]) {
+    assert.equal(repair([{...row,...diff}]).size, 0);
+  }
+});

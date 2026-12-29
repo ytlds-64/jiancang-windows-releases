@@ -321,3 +321,25 @@ test('connection check reports the running extension version from the browser', 
   assert.equal((await send('capture-connection-check')).ok, true);
   assert.equal(version, '1.4.11');
 });
+
+test('Douyin recommendation slide 07 preserves very short, joined or inline emoji descriptions', async () => {
+  const received = [];
+  const pageURL = 'https://www.douyin.com/?recommend=1';
+  const save = await worker({ captureToken: 'synthetic' }, (operation, payload, reply) => {
+    if (operation === 'capture-status') return reply({ ok: false }, 404);
+    received.push(payload);
+    return reply({ ok: true, assetId: payload.requestId, target: payload.target });
+  }, { pageURL });
+  await save('targets');
+  for (const [name, postNote, expected] of [
+    ['🍃☀️🐈', '🍃☀️🐈', '🍃☀️🐈'], ['海', '海', '海'], ['', '👩‍🎨 #画画', '👩‍🎨'],
+  ]) {
+    await save('image', { url: 'https://cdn.example.com/sample~tplv-dy-aweme-images-v2_1920_1440_q75.webp',
+      name, postNote, target: target(0, 'parent'), postIndex: 7, requestId: randomUUID() });
+    const item = received.at(-1);
+    assert.equal(item.title, expected);
+    assert.equal(item.postNote, postNote);
+    assert.equal(item.pageURL, pageURL);
+    assert.equal(item.postIndex, 7);
+  }
+});

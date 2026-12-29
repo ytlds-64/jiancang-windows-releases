@@ -18,6 +18,180 @@
     return action;
   }
 
+  function tool(label, path) {
+    const control = button('', label);
+    control.title = label;
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const stroke = document.createElementNS(ns, 'path');
+    stroke.setAttribute('d', path);
+    svg.append(stroke);
+    control.append(svg);
+    return control;
+  }
+
+  // Paint the already decoded left viewport. The right image, its transform,
+  // palette and outstanding load never change during a hold.
+  function installReferenceHold(control, element, panels, signal) {
+    control.classList.add('comparison-hold');
+    control.title = '按住看参照 (R)';
+    control.setAttribute('aria-keyshortcuts', 'R');
+    control.setAttribute('aria-pressed', 'false');
+    const layer = node('div', 'comparison-reference');
+    const canvas = node('canvas');
+    canvas.setAttribute('aria-hidden', 'true');
+    const label = node('span', 'comparison-message', '参照');
+    layer.append(canvas, label);
+    let hold, timer;
+
+    function end() {
+      if (!hold) return;
+      const { pointer } = hold;
+      hold = null;
+      clearTimeout(timer);
+      layer.remove();
+      canvas.width = canvas.height = 0;
+      control.setAttribute('aria-pressed', 'false');
+      if (pointer != null && control.hasPointerCapture(pointer)) control.releasePointerCapture(pointer);
+    }
+    function start(input) {
+      if (hold || control.disabled || signal.aborted || panels.some(p => p.pointer || !p.fitWidth)) return;
+      const [left, right] = panels;
+      const { width, height } = left;
+      if (!width || !height) return;
+      const ratio = Math.min(window.devicePixelRatio, 2, Math.sqrt(4000000 / (width * height)));
+      canvas.width = Math.ceil(width * ratio);
+      canvas.height = Math.ceil(height * ratio);
+      const context = canvas.getContext('2d');
+      if (!context) return;
+      context.scale(canvas.width / width, canvas.height / height);
+      const w = left.fitWidth * left.scale, h = left.fitHeight * left.scale;
+      context.drawImage(left.image, (width - w) / 2 + left.x * w, (height - h) / 2 + left.y * h, w, h);
+      hold = input;
+      right.stage.append(layer);
+      control.setAttribute('aria-pressed', 'true');
+    }
+    function on(target, event, handler) {
+      target.addEventListener(event, handler, { capture: true, signal });
+    }
+    on(control, 'pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      control.focus({ preventScroll: true });
+      start({ pointer: event.pointerId });
+      if (hold?.pointer === event.pointerId) control.setPointerCapture(event.pointerId);
+    });
+    on(control, 'pointermove', event => {
+      if (hold?.pointer !== event.pointerId) return;
+      const box = control.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX >= box.right ||
+          event.clientY < box.top || event.clientY >= box.bottom) end();
+    });
+    for (const event of ['pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) {
+      on(control, event, e => { if (e.target === control && hold?.pointer === e.pointerId) end(); });
+    }
+    // A virtual activation from assistive technology lacks a keyup or pointerup.
+    on(control, 'click', event => {
+      if (event.detail !== 0 || event.pointerType) return;
+      if (hold) return end();
+      start({ virtual: true });
+      timer = setTimeout(end, 1800);
+    });
+    on(document, 'keydown', event => {
+      if (!element.contains(event.target) && !element.closest('dialog[open]')?.contains(event.target)) return;
+      const key = event.key.toLowerCase();
+      if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+          !(key === 'r' || (event.target === control && [' ', 'enter'].includes(key)))) {
+        end();
+        return;
+      }
+      if (control.disabled) return;
+      event.preventDefault();
+      if (!event.repeat) start({ key });
+    });
+    on(window, 'keyup', event => { if (hold?.key === event.key.toLowerCase()) end(); });
+    on(window, 'pointerdown', end);
+    on(window, 'blur', end);
+    on(window, 'resize', end);
+    on(document, 'visibilitychange', end);
+    on(element, 'focusout', end);
+    on(element, 'wheel', end);
+    signal.addEventListener('abort', end, { once: true });
+    return end;
+  }
+
+  function candidateRail(element, queue, choose, signal) {
+    const rail = node('div', 'comparison-rail');
+    rail.setAttribute('role', 'group');
+    rail.setAttribute('aria-label', '暂存图片，左右键切换候选');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    // Only fetch near-visible thumbnails. Never fall back to the originals here.
+    const observer = new IntersectionObserver(entries => {
+      if (signal.aborted) return;
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) continue;
+        observer.unobserve(target);
+        target.src = queue[target.dataset.index].thumbnail;
+      }
+    }, { root: rail, rootMargin: '0px 120px' });
+    const tiles = queue.map((item, index) => {
+      const name = item.name || '图片 ' + (index + 1);
+      const tile = node('button', 'comparison-tile', String(index + 1));
+      tile.type = 'button';
+      tile.title = name;
+      tile.setAttribute('aria-label', '选择候选图 ' + name);
+      tile.tabIndex = -1;
+      if (item.thumbnail && item.thumbnail !== item.original) {
+        const image = node('img');
+        image.alt = '';
+        image.draggable = false;
+        image.decoding = 'async';
+        image.dataset.index = index;
+        image.addEventListener('error', () => image.remove(), { once: true });
+        tile.append(image);
+        observer.observe(image);
+      }
+      tile.addEventListener('click', () => choose(index), { signal });
+      rail.append(tile);
+      return tile;
+    });
+    rail.addEventListener('wheel', event => {
+      if (event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY || rail.scrollWidth <= rail.clientWidth) return;
+      event.preventDefault();
+      rail.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rail.clientWidth : 1);
+    }, { signal, passive: false });
+    element.append(rail);
+    let current, pinned, raf;
+    signal.addEventListener('abort', () => {
+      observer.disconnect();
+      cancelAnimationFrame(raf);
+    }, { once: true });
+    return (reference, candidate) => {
+      const moveFocus = rail.contains(document.activeElement);
+      if (pinned) {
+        pinned.disabled = false;
+        pinned.setAttribute('aria-label', '选择候选图 ' + pinned.title);
+      }
+      if (current) {
+        current.removeAttribute('aria-current');
+        current.tabIndex = -1;
+      }
+      pinned = tiles[reference];
+      pinned.disabled = true;
+      pinned.setAttribute('aria-label', '固定参照 ' + pinned.title);
+      current = tiles[candidate];
+      current.setAttribute('aria-current', 'true');
+      current.tabIndex = 0;
+      if (moveFocus) current.focus({ preventScroll: true });
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const left = current.offsetLeft - (rail.clientWidth - current.offsetWidth) / 2;
+        rail.scrollTo({ left, behavior: reduced.matches ? 'instant' : 'smooth' });
+      });
+    };
+  }
+
   function newImage() {
     const image = node('img', 'comparison-image');
     image.alt = '';
@@ -66,7 +240,7 @@
     if (!Array.isArray(queue) || queue.length < 2 || queue.length > (fromStash ? 80 : 4)) {
       throw new TypeError(fromStash ? '暂存对照需要 2–80 张图片' : '对照需要 2–4 张图片');
     }
-    // Keep just the displayed pair decoded, even for a long selection.
+    // Only the displayed pair uses full-size originals, even for a long queue.
     const items = fromStash ? queue.slice(0, 2) : queue;
     let reference = 0;
     let candidate = 1;
@@ -76,24 +250,26 @@
     const toolbar = node('div', 'comparison-toolbar');
     toolbar.setAttribute('role', 'group');
     toolbar.setAttribute('aria-label', '对照工具');
-    const wipeButton = items.length === 2 ? button('滑动对照') : null;
+    const wipeButton = items.length === 2 ? tool('滑动对照', 'M12 2v20M8 5H3v14h5m8 0h5V5h-5') : null;
+    const holdButton = items.length === 2 ? tool('按住看参照',
+      'M2 12S5 5 12 5s10 7 10 7-3 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0') : null;
     if (wipeButton) {
       wipeButton.classList.add('comparison-wipe-toggle');
-      toolbar.append(wipeButton);
+      toolbar.append(holdButton, wipeButton);
     }
-    const toggle = button('联动缩放');
+    const toggle = tool('联动缩放', 'm9 15 6-6M8 11l-3 3a4 4 0 0 0 5 6l3-3m3-4 3-3a4 4 0 0 0-5-6l-3 3');
     toggle.classList.add('comparison-link');
     toggle.title = '联动缩放和拖动';
     const zoomOut = button('−', '缩小');
     const zoomIn = button('+', '放大');
     const zoomValue = node('span', 'comparison-zoom-value', '适应');
     zoomValue.setAttribute('aria-label', '当前缩放');
-    const reset = button('适应窗口');
+    const reset = tool('适应窗口', 'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5');
     const zoomTools = node('div', 'comparison-zoom-tools');
     zoomTools.append(zoomOut, zoomValue, zoomIn);
     toolbar.append(toggle, zoomTools, reset);
     if (window.jianCangArtworkReview && items.every(item => item.asset)) {
-      const review = button('版本与审片');
+      const review = tool('版本与审片', 'M5 3h14v18H5zM8 12l3 3 5-6');
       review.onclick = () => window.jianCangArtworkReview.open(items.map(item => item.asset),{
         selected:items.map(item => item.asset.sourceAssetId)
       });
@@ -128,6 +304,7 @@
     let linked = true;
     let wipe = false;
     let frame = 0;
+    const endHold = holdButton ? installReferenceHold(holdButton, element, panels, signal) : () => {};
 
     function paint() {
       frame = 0;
@@ -143,6 +320,7 @@
       if (wipeButton) {
         wipeButton.disabled = !panels.every(panel => panel.fitWidth > 0);
         wipeButton.setAttribute('aria-pressed', String(wipe));
+        holdButton.disabled = wipe || wipeButton.disabled;
       }
       toggle.disabled = wipe;
       toggle.setAttribute('aria-pressed', String(wipe || linked));
@@ -157,6 +335,7 @@
     }
 
     function measure(panel) {
+      endHold();
       const { stage, image } = panel;
       panel.width = stage.clientWidth;
       panel.height = stage.clientHeight;
@@ -204,6 +383,22 @@
         panel.y + pointY / panel.fitHeight * difference);
     }
 
+    // Bridge the wait for a large original with a loaded thumbnail of *that*
+    // candidate only. A zoomed or wiped pair requires exact geometry.
+    function bridgeLoad(panel) {
+      if (wipe || panel.scale !== 1) return;
+      const thumb = element.querySelector('.comparison-tile[aria-current] img');
+      if (!thumb?.naturalWidth || thumb.getAttribute('src') !== panel.item.thumbnail) return;
+      const preview = thumb.cloneNode();
+      preview.className = 'comparison-loading-preview';
+      panel.stage.prepend(preview);
+      const remove = () => preview.remove();
+      const signal = panel.loading.signal;
+      signal.addEventListener('abort', remove, { once: true });
+      panel.image.addEventListener('load', remove, { signal, once: true });
+      panel.image.addEventListener('error', remove, { signal, once: true });
+    }
+
     function startLoad(panel) {
       panel.loading?.abort();
       panel.loading = new AbortController();
@@ -212,12 +407,12 @@
 
     if (fromStash) {
       const tools = node('div', 'comparison-queue');
-      const prev = button('‹', '上一张候选图');
-      const next = button('›', '下一张候选图');
-      const swap = button('⇄', '将候选图固定在左侧');
+      const prev = tool('上一张候选图', 'm15 5-7 7 7 7');
+      const next = tool('下一张候选图', 'm9 5 7 7-7 7');
+      const swap = tool('将候选图固定在左侧', 'M4 8h16l-4-4M20 16H4l4 4');
+      const selectTile = queue.length > 2 ? candidateRail(element, queue, choose, signal) : null;
       const counter = node('span', 'comparison-count');
       counter.setAttribute('aria-live', 'polite');
-      for (const control of [prev, next, swap]) control.title = control.getAttribute('aria-label');
       if (queue.length > 2) tools.append(prev, counter, next);
       tools.append(swap);
       toolbar.prepend(tools);
@@ -229,6 +424,7 @@
       function describePair() {
         colorTask++;
         countAndName();
+        selectTile?.(reference, candidate);
         panels[0].caption.prepend(pinned);
         colorValue.textContent = '';
         panels[1].caption.append(colorValue);
@@ -274,9 +470,16 @@
 
       function advance(direction) {
         if (queue.length <= 2 || panels.some(panel => panel.pointer)) return;
+        let target = candidate;
         do {
-          candidate = (candidate + direction + queue.length) % queue.length;
-        } while (candidate === reference);
+          target = (target + direction + queue.length) % queue.length;
+        } while (target === reference);
+        choose(target);
+      }
+      function choose(index) {
+        if (index === candidate || index === reference || panels.some(panel => panel.pointer)) return;
+        endHold();
+        candidate = index;
         const panel = panels[1];
         panel.item = items[1] = queue[candidate];
         panel.loading.abort();
@@ -294,6 +497,7 @@
         } else Object.assign(panel, { scale: 1, x: 0, y: 0 });
         describePair();
         startLoad(panel);
+        bridgeLoad(panel);
         schedulePaint();
       }
 
@@ -301,6 +505,7 @@
       next.onclick = () => advance(1);
       swap.onclick = () => {
         if (panels.some(panel => panel.pointer)) return;
+        endHold();
         [reference, candidate] = [candidate, reference];
         panels.reverse();
         items.reverse();
@@ -397,7 +602,9 @@
       }
 
       wipeButton.addEventListener('click', () => {
+        endHold();
         wipe = !wipe;
+        holdButton.disabled = wipe;
         strip.toggleAttribute('data-wipe', wipe);
         wipeLayer.hidden = !wipe;
         if (wipe) {
