@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.95.4', title: '修复长标题视频的播放布局', items: [
+      '长标题不再把视频挤向右侧。打开或收起侧栏时，画面保持在预览区中央。',
+      '窄窗口下保留播放进度、全屏和详情按钮。长标题自动省略，指向标题可查看全名。'
+    ]},
     { version: '0.95.3', title: '连续选片、固定对比和灵感板', items: [
       '图库可直接暂存选片。换搜索词或切换集合后，仍能继续对比和整理。',
       '从暂存进入对照，左侧固定参照，方向键切换候选图。支持交换左右、联动缩放和滑动分割。',

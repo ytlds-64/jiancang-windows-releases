@@ -259,7 +259,8 @@ function createA2Workspace() {
     film.scrollTo({ left, behavior: animate && nearby && !reduceMotion.matches ? 'smooth' : 'instant' });
   }
   function updateFilm(asset, index) {
-    byId('a2-viewer-name').textContent = asset.name;
+    const title = byId('a2-viewer-name');
+    title.textContent = title.title = asset.name;
     film.hidden = !preferences.filmstrip;
     const changed = index !== activeIndex || items !== previewableAssets;
     const animate = activeIndex >= 0 && index !== activeIndex;

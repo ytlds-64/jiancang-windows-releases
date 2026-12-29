@@ -64,12 +64,15 @@
   .picking-tray button:enabled:active, .pick-mark:active, .pick-viewer:active, .pick-trigger:active { scale:.94; }
 }
 
-@container (max-width:445px) {
+@container (max-width:558px) {
   .viewer .viewer-tools, .viewer .viewer-direct { gap:0; }
   .viewer .viewer-toolbar .icon-button { width:25px; min-width:25px; padding-inline:3px; }
+}
+@container (max-width:480px) {
   .viewer #viewer-position { display:none; }
 }
 @container (max-width:330px) {
   .viewer .viewer-toolbar { flex-wrap:wrap; }
+  .viewer .viewer-heading { flex-basis:100%; }
   .viewer .viewer-tools { margin-left:auto; }
 }

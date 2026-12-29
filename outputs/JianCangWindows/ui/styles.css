@@ -725,9 +725,12 @@ button.collection-toggle:hover { background: var(--hover); }
 .browser.is-viewing > .gallery-toolbar, .browser.is-viewing > .gallery-scroll { visibility: hidden; }
 .viewer {
   position: absolute; inset: 0; background: var(--media-canvas); color: var(--ink);
-  display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden;
+  /* Keep the media, controls and filmstrip inside the center pane even
+     when a non-wrapping title is wider than the window. */
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr); overflow: hidden;
 }
-.viewer-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 36px; padding: 2px 8px; background: var(--rail); border-bottom: 1px solid var(--line); }
+.viewer-toolbar { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 36px; padding: 2px 8px; background: var(--rail); border-bottom: 1px solid var(--line); }
 .viewer-brand { display: none; }
 .viewer-heading, .viewer-tools, .viewer-zoom-controls { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .viewer-heading { gap: 5px; flex: none; }

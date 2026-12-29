@@ -1,4 +1,4 @@
-# 见藏 Windows 0.95.3 源码
+# 见藏 Windows 0.95.4 源码
 
 此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.11、构建与安装打包脚本和自动化测试。
 
@@ -6,6 +6,10 @@
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.4 · 视频预览修复
+
+长标题会在工具栏内省略，指向标题可读全名。视频在预览区内居中。播放条、工具栏和胶片条跟随中央区域宽度调整。此修复沿用原解码方式、素材库及采集插件。
 
 ## 0.95.3 · 连续选片和固定对照
 
