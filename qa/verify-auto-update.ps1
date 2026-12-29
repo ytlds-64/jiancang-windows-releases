@@ -2,12 +2,12 @@
 # The only setup command below installs the previous version. The app performs the update.
 $ErrorActionPreference = 'Stop'
 $repo = 'ytlds-64/jiancang-windows-releases'
-$oldVersion = '0.95.7'
-$newVersion = '0.95.8'
-$oldSetupHash = '114cba34b857fe560e7464ffce526d7eeefb307151cea2e5d739c08167802346'
-$oldAppHash = 'c4c3cbf9989925bc7b55cbe15a32cfa5752b6c3732cdf1294e2bde0700e5ee92'
-$newSetupHash = '4b0124452202710e332ccb4684220f81834acf15be74f14b35ae2ff240b165e7'
-$newAppHash = 'b2ba30e107a83683aab238b4d5aaa3fa1319786f5a9727b906107084088b2de1'
+$oldVersion = '0.95.8'
+$newVersion = '0.95.9'
+$oldSetupHash = '4b0124452202710e332ccb4684220f81834acf15be74f14b35ae2ff240b165e7'
+$oldAppHash = 'b2ba30e107a83683aab238b4d5aaa3fa1319786f5a9727b906107084088b2de1'
+$newSetupHash = '78a565f78d5e37110ad5bcc3ed690151526878655d27fb5662214dceb7527e0a'
+$newAppHash = 'ee20a6f16c1b16664a9f56eeed04436f02c46cef48e585f1d7b5ec734105e57a'
 if ($env:OS -ne 'Windows_NT' -or ![Environment]::Is64BitOperatingSystem) { throw 'Requires a clean Windows x64 desktop' }
 $target = "$env:LOCALAPPDATA\Programs\JianCang-WebView2"
 $exe = "$target\jiancang-tauri.exe"
