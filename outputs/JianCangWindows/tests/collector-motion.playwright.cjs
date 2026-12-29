@@ -40,7 +40,7 @@ const image = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="580">
         window.dragImage = [card.nodeName, card.width, card.isConnected, x, y];
         return drag.call(this, card, x, y);
       };
-      window.sent = [];
+      window.sent = []; window.located = [];
       window.complete = [];
       window.chrome.runtime = {
         id: 'spec', onMessage: { addListener(f) { window.toggle = () => f({ type: 'jiancang:collector-toggle' }, { id: 'spec' }, () => {}); } },
@@ -50,6 +50,7 @@ const image = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="580">
             ok: true, libraries: [{ libraryId: 'local', targetId: 'main', name: '作品库',
               collections: ['灵感', '旅拍', '样片', '海岸与山脉', '意向参考与项目成片归档对比测试'].map((name, i) => ({ name, id: String(i) })) }]
           };
+          if (m.type === 'jiancang:collector-locate') window.located.push(m);
           if (m.type === 'jiancang:collector-image') {
             window.sent.push(m);
             return new Promise(resolve => window.complete.push(resolve));
@@ -119,6 +120,24 @@ const image = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="580">
     await page.mouse.click(...retry);
     assert(await page.evaluate(() => sent[4].retry && sent[4].requestId === sent[3].requestId));
     await respond(4, { ok: true, existing: true });
+    for (const [index, name, generic] of [[5, '🍃☀️🐈-07', false], [6, '抖音图文-07', true]]) {
+      await overRow();
+      await page.mouse.up();
+      await respond(index, { ok: true, destination: '作品库 / 旅拍', assetId: 'asset',
+        title: name, canEditTitle: generic, existing: generic });
+      assert.equal(await state(), name);
+      assert.equal(await page.evaluate(() => panel.querySelector('.receipt small').textContent),
+        (generic ? '已在库中' : '已保存') + ' · 作品库 / 旅拍');
+      assert.equal(await page.evaluate(() => !!panel.querySelector('.receipt .rename')), generic);
+      const point = await page.evaluate(edit => {
+        const b = panel.querySelector(edit ? '.receipt .rename' : '.receipt strong').getBoundingClientRect();
+        return [b.x + b.width / 2, b.y + b.height / 2];
+      }, generic);
+      await snapshot(generic ? 'title-fallback' : 'title-emoji');
+      await page.mouse.click(...point);
+      assert(await page.evaluate(i => located.at(-1)?.requestId === sent[i].requestId, index));
+      assert.equal(await page.evaluate(() => located.at(-1).editTitle), generic);
+    }
     await page.evaluate(() => window.toggle());
     assert(await page.evaluate(() => panel.querySelector('.batch-toggle').offsetWidth > 0 && panel.querySelector('.fields').offsetWidth > 0));
     assert.deepEqual(errors, []);

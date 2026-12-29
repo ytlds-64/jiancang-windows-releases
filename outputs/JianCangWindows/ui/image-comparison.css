@@ -296,13 +296,18 @@
   .comparison-colors { justify-content: center; width: 100%; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .comparison-from-stash .comparison-image:not([hidden]) { animation: candidate-in 190ms cubic-bezier(.22,.7,.22,1); }
-  @keyframes candidate-in { from { opacity: .62; translate: 0 3px; } }
+  .comparison-from-stash .comparison-image:not([hidden]) { animation: candidate-in 145ms ease-out; }
+  @keyframes candidate-in { from { opacity: .76; } }
+  .comparison-caption { transition: opacity 115ms, box-shadow 160ms ease; }
+  .comparison-colors button { animation: swatch-reveal 155ms cubic-bezier(.2,.8,.22,1) backwards; }
+  .comparison-colors button:nth-child(2) { animation-delay: 14ms; }
+  .comparison-colors button:nth-child(3) { animation-delay: 28ms; }
+  .comparison-colors button:nth-child(n+4) { animation-delay: 42ms; }
+  @keyframes swatch-reveal { from { opacity: .35; scale: .86; } }
   .comparison-tile { transition: opacity 140ms ease, box-shadow 160ms ease, translate 180ms cubic-bezier(.2,.7,.2,1); }
   .comparison-tile:hover:not(:disabled) { translate: 0 -2px; }
   .comparison-control svg { transition: transform 130ms ease; }
   .comparison-control:active svg { transform: scale(.88); }
-  .comparison-caption { transition: box-shadow 160ms ease; }
 }
 @media (prefers-reduced-motion: reduce) {
   .comparison-control, .comparison-tile { transition: none; }

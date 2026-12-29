@@ -1,11 +1,17 @@
-# 见藏 Windows 0.95.5 源码
+# 见藏 Windows 0.95.6 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.12、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.13、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.6 · 连续选片
+
+- 暂存条可展开。点击缩略图预览，点叉号移出并可按原位置撤销。拖动重排，取消后可以立即再次拖动。对照和灵感板使用相同顺序。
+- 发起下一轮相似搜索后，点击搜索栏内的返回按钮可逐步回到最近六轮。待分析、当前范围没有其他图和没有相似结果分别提示。
+- 扩展 1.4.13 在拖入回执中显示保存名称和集合。点击可在见藏中定位。补标题只打开编辑入口。覆盖解压后请核对扩展详情页的加载目录，重新加载扩展并刷新目标页。
 
 ## 0.95.5 · 快速切换布局与选片
 

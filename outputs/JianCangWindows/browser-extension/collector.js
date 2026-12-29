@@ -384,6 +384,7 @@
     if (!imageURL) return;
     cancelOpen();
     dismissReceipt?.();
+    dismissNotice?.();
     card?.remove();
     // Preview rendering is optional. A site can destroy the source mid-drag.
     try { card = dragCard(image, anchor, native); }
@@ -824,7 +825,16 @@
       display: flex; flex-direction: row; align-items: center; overflow: visible;
       border-radius: 15px; height: 52px; font-size: 13px;
     }
-    .receipt span { display: grid; gap: 1px; flex: 1; }
+    .receipt span { display: grid; gap: 1px; flex: 1; min-width: 0; }
+    .receipt[data-locatable] { pointer-events: auto; }
+    .receipt button { border: 0; font: inherit; background: transparent; cursor: pointer;
+      text-align: start; color: inherit; padding: 0; min-width: 0; border-radius: 6px; }
+    .receipt button:first-of-type { flex: 1; }
+    .receipt button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .receipt button:hover strong { color: var(--accent); }
+    .receipt .rename { padding: 6px; font-size: 12px; color: var(--accent); flex-shrink: 0; }
+    .receipt .rename:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+    .receipt .thumb, .receipt i { flex: none; }
     .receipt strong, .receipt small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .receipt small { font-size: 12px; color: var(--muted); }
     .receipt i { width: 15px; height: 15px; margin-right: 5px;
@@ -844,6 +854,10 @@
       .receipt:not([data-done]) i { animation: spin .8s linear infinite; }
       @keyframes spin { to { transform: rotate(360deg); } }
       .receipt[data-done] i { animation: check 200ms ease-out; }
+      .receipt[data-done] strong, .receipt[data-done] small { animation: enter 165ms ease-out both; transform-origin: left; }
+      .receipt[data-done] small { animation-delay: 35ms; }
+      .receipt button { transition: scale 95ms ease-out, background-color 115ms; }
+      .receipt button:active { scale: .97; }
       @keyframes check { from { scale: .4; opacity: 0; } 75% { scale: 1.1; } }
     }
     @media (max-height: 430px) { .body { padding-block: 7px; gap: 5px; } .well { min-height: 52px; } }
@@ -929,7 +943,7 @@
   async function saveDroppedImage(payload, retry = false, receipt) {
     try {
       const result = await send('image', { ...payload, retry });
-      if (receipt) receipt.finish(result);
+      if (receipt) receipt.finish(result, payload.requestId);
       else showCaptureNotice(savedNotice(result));
     } catch (error) {
       receipt?.remove();
@@ -1483,27 +1497,75 @@
         card?.settle(receipt, point);
       } else panel.remove();
       let timer = setTimeout(remove, 30000);
+      let closing;
+      const lifetime = new AbortController();
       dismissReceipt = remove;
       function remove() {
         clearTimeout(timer);
+        lifetime.abort();
         host.remove();
         if (dismissReceipt === remove) dismissReceipt = undefined;
       }
+      function hold() {
+        clearTimeout(timer);
+        closing?.cancel();
+      }
+      function release(delay) {
+        hold();
+        timer = setTimeout(() => {
+          if (shadow.activeElement || receipt.matches(':hover')) return;
+          if (!animate) return remove();
+          closing = receipt.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-4px)' }],
+            { duration: 150, fill: 'both' });
+          closing.finished.then(remove, () => {});
+        }, delay);
+      }
       return {
         remove,
-        finish(result) {
+        finish(result, requestId) {
           if (!host.isConnected) return;
           const waiting = result.waiting || result.pending;
-          label.textContent = waiting ? '等待保存' : result.existing ? '已在库中' : '已保存';
+          const status = result.existing ? '已在库中' : '已保存';
+          const name = result.title?.trim();
+          label.textContent = waiting ? '等待保存' : name || status;
+          const where = result.destination || description.textContent;
           description.textContent = waiting ? result.message || '稍后请查看采集记录' :
-            result.destination || result.title || description.textContent;
+            [name && status, where].filter(Boolean).join(' · ');
           receipt.toggleAttribute('data-done', !waiting);
-          clearTimeout(timer);
-          timer = setTimeout(() => {
-            if (!animate) return remove();
-            receipt.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-4px)' }],
-              { duration: 150, fill: 'both' }).finished.then(remove, remove);
-          }, waiting ? 3200 : 2100);
+          if (!waiting && result.assetId) {
+            let locating = false;
+            function action(caption, editTitle) {
+              const button = element('button', editTitle ? 'rename' : '', caption);
+              button.type = 'button';
+              button.addEventListener('click', async event => {
+                event.stopPropagation();
+                if (!event.isTrusted || locating) return;
+                locating = true;
+                hold();
+                try {
+                  await send('locate', { requestId, editTitle });
+                  remove();
+                } catch (error) {
+                  if (host.isConnected) { remove(); showCaptureNotice(error.message); }
+                } finally { locating = false; }
+              });
+              return button;
+            }
+            const open = action('', false);
+            open.title = '在见藏中查看 · ' + [name, where].filter(Boolean).join(' / ');
+            text.replaceWith(open);
+            open.append(text);
+            if (result.canEditTitle) icon.replaceWith(action('补标题', true));
+            receipt.setAttribute('data-locatable', '');
+            receipt.addEventListener('pointerenter', hold);
+            receipt.addEventListener('pointerleave', () => release(1500));
+            receipt.addEventListener('focusin', hold);
+            receipt.addEventListener('focusout', () => release(1500));
+            document.addEventListener('keydown', e => {
+              if (e.key === 'Escape') remove();
+            }, { signal: lifetime.signal, capture: true });
+          }
+          release(waiting ? 3200 : result.canEditTitle ? 6000 : 3600);
         }
       };
     }

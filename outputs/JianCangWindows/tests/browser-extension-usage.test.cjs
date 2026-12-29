@@ -343,3 +343,27 @@ test('Douyin recommendation slide 07 preserves very short, joined or inline emoj
     assert.equal(item.postIndex, 7);
   }
 });
+
+test('a live drag receipt may locate only its own saved item and only offers rename for fallback titles', async () => {
+  const storage = { captureToken: 'a'.repeat(43) };
+  const calls = [];
+  let title = '抖音图文-07';
+  const run = await worker(storage, (op, body, reply) => {
+    if (op === 'capture') return reply({ ok: true, title, assetId: body.requestId, target: body.target });
+    if (op === 'locate') calls.push(body);
+    return reply({ ok: true });
+  });
+  const save = async requestId => run('image', { url: 'https://example.invalid/photo.jpg', target: target(0, null), requestId });
+  const first = randomUUID(), second = randomUUID();
+  assert.equal((await save(first)).canEditTitle, true);
+  title = '🍃☀️🐈-07';
+  assert.equal((await save(second)).canEditTitle, false);
+  const locate = requestId => run('locate', { requestId, editTitle: true });
+  assert.equal((await locate(randomUUID())).ok, false);
+  assert.equal((await locate(first)).ok, true);
+  assert.equal((await locate(second)).ok, true);
+  assert.deepEqual(calls, [{ requestId: first, editTitle: true }, { requestId: second }]);
+  storage.captureToken = 'b'.repeat(43);
+  assert.equal((await locate(first)).ok, false);
+  assert.equal(calls.length, 2);
+});

@@ -479,6 +479,7 @@
       function choose(index) {
         if (index === candidate || index === reference || panels.some(panel => panel.pointer)) return;
         endHold();
+        const direction = index > candidate ? 1 : -1;
         candidate = index;
         const panel = panels[1];
         panel.item = items[1] = queue[candidate];
@@ -498,6 +499,8 @@
         describePair();
         startLoad(panel);
         bridgeLoad(panel);
+        // Signal the direction on the caption, never skew a zoomed photograph.
+        window.jcInteractions?.advanceCandidate?.(panel.name, counter, direction);
         schedulePaint();
       }
 
@@ -511,6 +514,8 @@
         items.reverse();
         strip.prepend(panels[0].figure);
         describePair();
+        window.jcInteractions?.advanceCandidate?.(panels[0].name, pinned, 1);
+        window.jcInteractions?.advanceCandidate?.(panels[1].name, counter, -1);
         schedulePaint();
       };
       element.addEventListener('keydown', event => {

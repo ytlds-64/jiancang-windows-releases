@@ -643,6 +643,17 @@ body .brand { font-size:16px; letter-spacing:0; gap:7px; }
 #search-shell .search-tokens { flex:0 1 auto; max-width:30%; min-width:0; overflow-x:auto; scrollbar-width:none; flex-wrap:nowrap; }
 #search-shell .search-tokens button { flex:none; font-size:12px; padding:2px 5px; min-height:23px; max-width:125px; white-space:nowrap; }
 #search-shell #query-sample { flex-shrink:0; }
+#search-shell .search-tokens .jc-search-back {
+  width:24px; height:24px; padding:0; display:grid; place-content:center;
+  color:var(--active-ink); font:20px/1 system-ui; background:var(--accent-tint);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #search-shell #query-sample { animation:reference-arrive .19s cubic-bezier(.18,.75,.2,1); }
+  @keyframes reference-arrive { from { opacity:.42; scale:.84; translate:4px 0; } }
+  #search-shell .jc-search-back { transition:translate .13s ease-out,scale .1s ease-out; }
+  #search-shell .jc-search-back:hover { translate:-1px 0; }
+  #search-shell .jc-search-back:active { scale:.92; }
+}
 @container (width < 466px) { #search-shell kbd { display:none; } }
 @container (width < 355px) {
   #search-shell .search-image-drop { min-width:22px; width:22px; padding:2px; }

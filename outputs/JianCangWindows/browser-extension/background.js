@@ -458,11 +458,25 @@ async function savedCaptures() {
     .map(({ connection: paired, ...entry }) => ({ ...entry, canLocate: Boolean(connection && paired === connection) }));
 }
 
-async function locateSavedCapture(id) {
+// A content-script receipt may open only its own completed capture.
+// Expire it with the worker. Persistent history is still options-page only.
+const readyReceipts = new Map();
+function bindReceipt(result, sender, message) {
+  if (!result.ok || !result.assetId || result.waiting || result.pending || message.batch || !message.requestId) return result;
+  const now = Date.now();
+  for (const [id, receipt] of readyReceipts) if (receipt.until < now) readyReceipts.delete(id);
+  const canEditTitle = /^(?:抖音图文|网页图片|网页采集|未命名|图片)(?:[-_ ]\d+)?(?:\.\w+)?$/.test(result.title?.trim() || '');
+  while (readyReceipts.size >= 64) readyReceipts.delete(readyReceipts.keys().next().value);
+  readyReceipts.set(message.requestId, { tabId: sender.tab.id, url: sender.url, documentId: sender.documentId,
+    canEditTitle, until: now + 120000 });
+  return { ...result, canEditTitle };
+}
+
+async function locateSavedCapture(id, editTitle = false) {
   if (!(await savedCaptures()).some(entry => entry.id === id && entry.canLocate)) {
     throw new Error('此记录的原浏览器连接不可用。');
   }
-  try { return await post('locate', { requestId: id }, { timeout: 5000 }); }
+  try { return await post('locate', { requestId: id, ...(editTitle ? { editTitle: true } : {}) }, { timeout: 5000 }); }
   catch (error) {
     if (error.status === 404 && error.message === '未找到此采集操作。') {
       throw new Error('当前见藏版本还不支持从浏览器定位，请更新桌面版。');
@@ -857,6 +871,14 @@ function browserMessage(message, sender) {
         cachedTargets = undefined;
         return result;
       });
+    case 'jiancang:collector-locate': {
+      const receipt = readyReceipts.get(message.requestId);
+      if (!receipt || receipt.tabId !== sender.tab.id || receipt.until < Date.now() ||
+        receipt.url !== sender.url || receipt.documentId !== sender.documentId) {
+        return Promise.resolve({ ok: false, message: '回执已过期，请从扩展的采集记录中查看。' });
+      }
+      return locateSavedCapture(message.requestId, receipt.canEditTitle && message.editTitle === true);
+    }
     case 'jiancang:collector-image':
       return capture({ kind: 'image', url: message.url,
         pageTitle: imagePageTitle(pageURL, message.url, sender.tab.title),
@@ -866,7 +888,8 @@ function browserMessage(message, sender) {
         title: capturedTitle(pageURL, message),
         target: message.target, requestId: message.requestId },
         { tabId: sender.tab.id, frameId: sender.frameId, documentId: sender.documentId },
-        { quick: false, retry: message.retry === true, quiet: message.batch === true });
+        { quick: false, retry: message.retry === true, quiet: message.batch === true })
+        .then(result => bindReceipt(result, sender, message));
     case 'jiancang:collector-page':
       return capture({ kind: 'page', url: pageURL, title: sender.tab.title || message.title, target: message.target, requestId: message.requestId },
         null, { quick: false, retry: message.retry === true });

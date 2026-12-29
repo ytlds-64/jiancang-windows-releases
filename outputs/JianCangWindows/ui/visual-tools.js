@@ -1109,6 +1109,24 @@
     let similar = null;
     // Bounded session history. Never store reference images or file paths.
     const trail = [];
+    function rememberRound(result) {
+      // Keep transient view state with its exact scores. In particular, a
+      // refinement is not reproducible by simply dropping the reference again.
+      trail.push({ result, filter, context: options.captureRound?.(), region: portion.select.value });
+      if (trail.length > 6) trail.shift();
+    }
+    function previousRound() {
+      const saved = trail.pop();
+      if (!saved) return;
+      ++decodeRequest;
+      ++dialogSession;
+      similar = saved.result;
+      matchMode.select.value = similar.mode;
+      combineMode.select.value = similar.combine;
+      portion.select.value = saved.region;
+      updateFilters(saved.filter, false);
+      onChange({ previousRound: saved.context });
+    }
     const recentColors = [];
     function resetTrail() { ++decodeRequest; similar = null; trail.length = 0; }
     let job = null;
@@ -1275,16 +1293,10 @@
         items.push(chip);
       }
       if (similar && trail.length) {
-        const back = button('← 上一轮 · ' + trail.length, 'asset-filter-chip jc-search-back');
-        back.title = trail.at(-1).name;
-        back.onclick = () => {
-          if (!trail.length) return;
-          similar = trail.pop(); similar.pending=false;
-          matchMode.select.value = similar.mode;
-          combineMode.select.value = similar.combine;
-          renderChips();
-          onChange();
-        };
+        const back = button('‹', 'asset-filter-chip jc-search-back');
+        back.title = '上一轮 · ' + trail.at(-1).result.name;
+        back.setAttribute('aria-label', back.title);
+        back.onclick = previousRound;
         items.push(back);
       }
       if (similar) add(`相似图片 · ${similar.name}${similar.pending ? ' · 查找中' : ''}`, () => {
@@ -1475,7 +1487,7 @@
       const interrupted = similar?.pending;
       if (similar) similar.pending=false;
       if(similar && !interrupted && (current !== similar.current || similar.mode !== matchMode.select.value || similar.combine !== combineMode.select.value)) {
-        trail.push(similar); if(trail.length>6)trail.shift();
+        rememberRound(similar);
       }
       const mode = matchMode.select.value || 'similar', combine = combineMode.select.value || 'any';
       // A pre-weight index can still serve OCR but drops changed poses down
@@ -1525,6 +1537,8 @@
         if(!alive())return;
         const assets=usableAssets(), missing=[];
         result.scopeCount=assets.length;
+        result.otherCount = assets.length - references.filter(item =>
+          item.id && assets.some(candidate => candidate.id === item.id)).length;
         const order = window.jianCangRanking.orderedResults();
         let last=0, dirty=false, assessed=0;
         function show(done=false) {
@@ -1632,9 +1646,15 @@
         }
         if (!alive()) return;
         show(true);
-        if(!result.ranks.size) notify('未找到其他相似图片，可更换参考图或查找范围');
+
       } catch(error) {
-        if(alive()) {result.pending=false; renderChips(); notify(error.message || '找图失败，请重试');}
+        if (alive()) {
+          result.pending = false;
+          result.issue = error.message || '参考图暂不可读，请重试';
+          renderChips();
+          onChange({ refresh: true });
+          if (result.ranks.size) notify(result.issue);
+        }
       }
     }
     async function analyze(withText, { only = null, complete = null, retryFailures = true } = {}) {
@@ -1767,8 +1787,7 @@
           }
         }
         if (similar!==prior) return;
-        trail.push(prior);
-        if (trail.length>6) trail.shift();
+        rememberRound(prior);
         const ranks = new Map([...scores].sort((a,b)=>b[1]-a[1]).map(([id],i)=>[id,i]));
         similar = {...prior,ranks,scores};
         renderChips();onChange();

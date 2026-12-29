@@ -525,7 +525,7 @@ fn request(c: &Context, endpoint: &str, b: &Value, auth: &str) -> Answer {
     let list = history.as_array_mut().ok_or(ERR)?;
     if let Some(row) = list.iter().find(|v| v["receiptKey"] == key) {
         if endpoint == "/v1/locate" {
-            c.set("locateRequest",json!({"id":uuid(),"libraryId":row["target"]["targetId"],"collectionId":row["target"]["collectionId"],"assetId":row["assetId"]}));
+            c.set("locateRequest",json!({"id":uuid(),"libraryId":row["target"]["targetId"],"collectionId":row["target"]["collectionId"],"assetId":row["assetId"],"editTitle":b["editTitle"] == true}));
             return Ok(json!({"ok":true}));
         }
         if b["target"].is_object() && b["target"] != row["target"] {
@@ -853,6 +853,11 @@ mod tests {
         drop(library);
         request(&ctx, "/v1/locate", &b, &auth).unwrap();
         assert_eq!(ctx.get("locateRequest")["assetId"], saved["assetId"]);
+        assert_eq!(ctx.get("locateRequest")["editTitle"], false);
+        let intent = json!({"requestId":feed["requestId"],"editTitle":true});
+        request(&ctx, "/v1/locate", &intent, &auth).unwrap();
+        assert_eq!(ctx.get("locateRequest")["assetId"], receipt["assetId"]);
+        assert_eq!(ctx.get("locateRequest")["editTitle"], true);
         ctx.call("browser-capture:disconnect", &[json!(true)])
             .unwrap();
         assert!(!authorized(&ctx, &auth));

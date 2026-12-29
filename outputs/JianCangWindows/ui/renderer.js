@@ -373,7 +373,24 @@ function scheduleIndexRefresh() {
     renderGallery({ animate:false, preserveViewport:true });
   });
 }
-let similarityOrigin=null;
+let similarityOrigin = null;
+function snapshotSearchRound() {
+  if (!browseCatalog || batchMode) return null;
+  return { view: captureView(), selectedId, bookmark: continuous.bookmark(), smartId: smart.active?.id };
+}
+function restoreSearchRound(saved) {
+  if (!saved || batchMode) return false;
+  const { view, bookmark } = saved;
+  if (view.scopeId !== scopeId || view.section !== section || view.collectionId !== collectionId ||
+      saved.smartId !== smart.active?.id) return false;
+  closeViewer({ restore: false });
+  useFilterValues(view, { keepComparison: true });
+  selectedId = saved.selectedId;
+  renderGallery({ animate: false });
+  continuous.restoreBookmark(bookmark);
+  window.jcInteractions.results(scrollingGallery);
+  return true;
+}
 let searchOrigin = null;
 // Index and OCR updates can paint before the 65 ms text debounce expires.
 // Snapshot the unfiltered selection before *any* filtered paint can clear it.
@@ -416,15 +433,24 @@ const visual = window.createJianCangVisualTools({ bridge, glyph, getAssets: visu
     }
     return result;
   },
-  onChange({ refresh = false, partial = false, startSimilarity = false, endSimilarity = false } = {}) {
-    if(startSimilarity && similarityOrigin==null) similarityOrigin=scrollingGallery.scrollTop;
-    const restoreTop=endSimilarity ? similarityOrigin : null;
-    if(!visual.comparison)similarityOrigin=null;
-    if(startSimilarity && viewer)closeViewer({restore:false});
+  captureRound: snapshotSearchRound,
+  onChange({ refresh = false, partial = false, startSimilarity = false, endSimilarity = false, previousRound } = {}) {
+    if (startSimilarity && !similarityOrigin) similarityOrigin = snapshotSearchRound();
+    const origin = endSimilarity ? similarityOrigin : null;
+    if (!visual.comparison) similarityOrigin = null;
+    if (startSimilarity && viewer) closeViewer({ restore: false });
     selectionKey = '';
+    if (restoreSearchRound(previousRound)) return;
     if (!refresh) {
       resetSearchGallery();
-      if(restoreTop!=null && (visual.active || searchInput.value.trim())) scrollingGallery.scrollTop=restoreTop;
+      // Clearing only the reference keeps any text or color edited during search.
+      if (origin && !batchMode && (visual.active || searchInput.value.trim())) {
+        if (visiblePositions.has(origin.selectedId)) {
+          selectedId = origin.selectedId;
+          renderGallery({ animate: false });
+        }
+        continuous.restoreBookmark(origin.bookmark);
+      }
     }
     else if (partial) scheduleIndexRefresh();
     else if (visual.active || searchInput.value.trim()) renderGallery({ animate: false, preserveViewport: true });
@@ -530,9 +556,13 @@ const browserCaptureTools = window.createJianCangBrowserCapture({ bridge, getCol
   getDefaultTarget: localTarget, notify: showToast,
   getLibraries: () => state.libraries.filter(entry => entry.status === 'available' && isWritable(entry) && !entry.syncLogIncomplete),
 });
-bridge.onBrowserCaptureLocate?.(({ libraryId, assetId, collectionId }) => {
+bridge.onBrowserCaptureLocate?.(({ libraryId, assetId, collectionId, editTitle }) => {
   const result = locateReadingAsset(libraryId, assetId, collectionId);
-  if (!result.ok) showToast(result.message);
+  if (!result.ok) return showToast(result.message);
+  if (editTitle !== true) return;
+  const asset = assetById.get(collectionKey(libraryId, assetId));
+  if (asset && !asset.trashed && writableAsset(asset)) organizer.renameAssets(asset.sourceLibraryId, [asset]);
+  else showToast('当前素材不可改名');
 });
 const offlineReader = window.createJianCangOfflineWeb({ bridge, notify: showToast });
 const exportTools = window.createJianCangStructuredExport({ bridge, notify: showToast });
@@ -685,25 +715,34 @@ function readSelectionStash() {
   return new Set();
 }
 
-function updateSelectionStash(assets, action) {
-  const next = action === 'clear' ? new Set() : new Set(selectionStash);
-  for (const asset of assets) {
-    if (action === 'remove') next.delete(asset.id);
-    if (action === 'add' && !asset.trashed) next.add(asset.id);
+function updateSelectionStash(assets, action, order) {
+  const previous = [...selectionStash];
+  const sorting = action === 'reorder';
+  const restoring = action === 'restore';
+  const next = new Set(sorting || restoring ? order : action === 'clear' ? [] : previous);
+  if (sorting || restoring) {
+    // Reorder may only permute the list. Undo restores an in-memory snapshot,
+    // and can never remove a newer selection or touch any original file.
+    if (next.size !== order.length || previous.some(id => !next.has(id)) ||
+        (sorting && next.size !== previous.length)) return false;
+  } else {
+    for (const asset of assets) {
+      if (action === 'remove') next.delete(asset.id);
+      if (action === 'add' && pickableAsset(asset.id)) next.add(asset.id);
+    }
   }
-  const changed = Math.abs(next.size - selectionStash.size);
-  if (!changed) return;
+  if (next.size === previous.length && (!sorting || order.every((id, i) => previous[i] === id))) {
+    if (action === 'add' && assets.length) pickingTray.highlight(assets[0].id);
+    return false;
+  }
   try { localStorage.setItem(selectionStashKey, JSON.stringify([...next])); }
-  catch { showToast('暂存清单未能保存，请重试。'); return; }
+  catch { showToast('暂存清单未能保存，请重试。'); return false; }
   selectionStash.clear();
   for (const id of next) selectionStash.add(id);
-  pickingTray.changed(action);
-  refreshNavigationCounts();
+  pickingTray.changed(action, previous);
+  if (!sorting) refreshNavigationCounts();
   if (section === 'stash') renderGallery({ animate: false, preserveViewport: true });
-  if (action === 'add') return; // The tray already confirms additions without covering the images.
-  const quantity = counts.format(changed);
-  showToast(action === 'clear' ? '已清空暂存选片。'
-    : `已移出 ${quantity} 项暂存素材。`);
+  return true;
 }
 
 function rememberView(asset) {
@@ -1222,13 +1261,13 @@ function describeSmartCollection(saved) {
   return fields;
 }
 
-function useFilterValues(value) {
+function useFilterValues(value, { keepComparison = false } = {}) {
   assetSearch.restore(value.query, value.searchField);
   assetFilters.kind = value.kind;
   sortSelect.value = value.sort;
   reverseSort = value.reverseSort === true;
   assetFilters.restore(value.advanced, { notify: false });
-  visual.restore(value.visual, false);
+  if (!keepComparison) visual.restore(value.visual, false);
 }
 
 function captureNavigation() {
@@ -2315,10 +2354,30 @@ function labelImportDestination(row, libraryId, name, collection = '') {
   row.dataset.importDestinationName = name;
 }
 
-async function addAssetsToCollection(registrationId, item, ids) {
+function pickDestinations(ids) {
+  const groups = new Map();
+  for (const id of ids) {
+    const asset = pickableAsset(id);
+    if (!asset || !writableAsset(asset)) continue;
+    const origin = asset.sourceLibraryId;
+    if (!groups.has(origin)) groups.set(origin, []);
+    groups.get(origin).push(id);
+  }
+  const destinations = [];
+  for (const item of directories.values()) {
+    const registrationId = collectionOrigin(item);
+    const members = groups.get(registrationId);
+    if (!members) continue;
+    const suffix = members.length === ids.length ? '' : ' · 同库 ' + members.length + ' 项';
+    destinations.push({ item, registrationId, members, label:collectionFullPath(item) + suffix });
+  }
+  return destinations;
+}
+
+async function addAssetsToCollection(registrationId, item, ids, { fromTray = false } = {}) {
   try {
     const collectionId = item.id.slice(registrationId.length + 1);
-    if (ids.length === 1) {
+    if (ids.length === 1 && !fromTray) {
       const asset = assetById.get(collectionKey(registrationId, ids[0]));
       if (asset && photoStacks.badges.get(asset.id) > 1) {
         const targets = await stackEditTargets(asset, '集合');
@@ -2326,9 +2385,36 @@ async function addAssetsToCollection(registrationId, item, ids) {
         ids = targets.map(target => target.sourceAssetId);
       }
     }
-    const result = await mutateLocal(registrationId, { action: 'edit', ids, addCollectionIds: [collectionId] });
+    const entry = state.libraries.find(e => e.id === registrationId);
+    const members = ids.map(id => pickableAsset(collectionKey(registrationId, id)));
+    if (!members.length || members.some(a => !a || !writableAsset(a)) || !isWritable(entry) ||
+        collectionOrigin(item) !== registrationId || directories.get(item.id)?.name !== item.name) {
+      throw new Error('素材或目标集合已变化，请刷新后重试。');
+    }
+    // A single native edit validates every ID and journals only its own diff.
+    // Already filed members never enter the request, including a retry.
+    const pending = members.filter(a => !a.collectionIds.includes(item.id)).map(a => a.sourceAssetId);
+    const existing = '所选素材已在「' + item.name + '」。';
+    if (!pending.length) { showToast(existing); return; }
+    const result = await mutateLocal(registrationId, { action: 'edit', ids:pending, addCollectionIds: [collectionId] });
     if (!result?.ok) throw new Error(result?.message || '无法加入集合。');
-    showToast(result.message || (result.count ? `已将 ${result.count} 项素材加入「${item.name}」。` : `所选素材已在「${item.name}」。`));
+    if (!result.count) { showToast(result.message || existing); return; }
+    const message = '「' + item.name + '」新增 ' + result.count + ' 项';
+    // A sync revision denotes its journal record. Local catalogs return the
+    // committed revision instead. Never issue an unguarded global undo.
+    const revision = entry.kind === 'local' && result.journalID ? result.revision : result.undoRevision;
+    if (!revision || result.pending > 0) { showToast(result.message || message); return; }
+    pickingTray.collectionReceipt(message, async () => {
+      const current = state.libraries.find(e => e.id === registrationId);
+      if (!isWritable(current) || current.libraryId !== entry.libraryId || current.root !== entry.root ||
+          current.kind !== entry.kind || trashWriteInProgress(registrationId)) {
+        throw new Error('素材库已变化，请核对集合。');
+      }
+      const undone = await mutateLocal(registrationId, { action:'undo', revision:String(revision) });
+      if (!undone?.ok) throw new Error(undone?.message || '素材库已有新变化，无法撤销这次加入。');
+      if (undone.state) setState(undone.state);
+      showToast('已撤销加入「' + item.name + '」。');
+    });
   } catch (error) { showToast(error?.message || '无法加入集合，请刷新后重试。'); }
 }
 
@@ -2533,9 +2619,19 @@ function startPreparedAssetDrag(element, asset, pointerId, start, pressedAt) {
     }
   });
   for (const name of ['pointercancel','lostpointercapture']) {
-    listen(document, name, event => { if (event.pointerId === pointerId) finish(); });
+    listen(document, name, event => {
+      // Windows may dispatch the previous owner's capture loss on the first
+      // move of a new drag. A mouse reuses its pointerId across gestures.
+      if (event.pointerId === pointerId && (name === 'pointercancel' || event.target === element)) finish();
+    });
   }
-  listen(document, 'keydown', event => { if (event.key === 'Escape') finish(); });
+  listen(document, 'keydown', event => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      finish();
+    }
+  });
   window.addEventListener('blur', session.cancel, { signal });
   move(start);
 }
@@ -3263,6 +3359,7 @@ function browseAssets({ withoutSearch = false } = {}) {
   // Ordered rank maps already use stable IDs, including a refined result.
   // Resolve only those IDs against the current catalog, never old snapshots.
   const source = comparison ? Array.from(comparison.ranks.keys(), id => assetById.get(id))
+    : section === 'stash' ? Array.from(selectionStash, id => assetById.get(id))
     : cached ? browseOrder.ordered : assets;
   const candidates = source.filter(asset => {
     if (!asset) return false;
@@ -3275,7 +3372,7 @@ function browseAssets({ withoutSearch = false } = {}) {
   });
   if (!withoutSearch) pdfTextIndex.update(candidates, assetSearch.pdfTerms());
   const matching = !matchesSearch ? candidates : candidates.filter(matchesSearch);
-  if (comparison || cached) return matching;
+  if (comparison || section === 'stash' || cached) return matching;
   const compare = browseComparator(sort);
   if (reusable && assets.length && matching.length * 2 >= assets.length) {
     // A broad view often omits trash. Cache the complete order, then project
@@ -3854,12 +3951,21 @@ function renderEmptyResults(empty) {
   if (!empty) return;
   const filtered = searchInput.value.trim().length > 0 || assetFilters.activeCount > 0 || visual.active;
   const progress = pdfTextIndex.progress();
-  const searchingPdf = progress.total > progress.completed;
-  const title = searchingPdf ? '正在搜索 PDF 正文…' : filtered ? '没有匹配的素材' :
+  const comparison = visual.comparison;
+  const searchingPdf = !comparison && progress.total > progress.completed;
+  const title = comparison?.pending ? '正在查找相似图片…' : comparison?.issue ? '这次查找未完成' :
+    comparison ? '没有其他匹配的图片' : searchingPdf ? '正在搜索 PDF 正文…' : filtered ? '没有匹配的素材' :
     section === 'stash' ? selectionStash.size ? '暂存素材暂不可用' : '暂存选片为空' :
       section === 'recent' ? '还没有查看记录' : section === 'untagged' ? '没有未标注素材' : '这里还没有素材';
   element.replaceChildren(glyph(filtered ? 'search' : 'tray'), node('h2', '', title));
-  if (filtered && !searchingPdf) element.append(node('p', '', visual.comparison ? '移除搜索栏中的参考图，保留其他条件再试。'
+  if (comparison?.pending) return;
+  const explanation = comparison && (comparison.issue ||
+    (comparison.ranks.size ? '查找结果被其他条件排除或已移出当前范围。试试移除部分筛选。'
+    : comparison.otherCount === 0 ? '当前范围内没有其他图片。可以换到更大的集合再找。'
+    : comparison.unanalyzed ? '还有 ' + counts.format(comparison.unanalyzed) + ' 张图片缺少分析结果。请检查原件是否可用，再试一次。'
+    : comparison.mode === 'strict' ? '没有找到近似副本。试试切换到「画面相似」。'
+    : '当前范围内未找到相似画面。试试更换参考图或扩大范围。'));
+  if (filtered && !searchingPdf) element.append(node('p', '', explanation ? explanation
     : visual.snapshot().color ? '试试降低颜色占比、放宽色差，或移除颜色条件。'
     : '试试其他关键词，或清除筛选。'), makeButton('清除筛选', null, 'outline-button', () => {
     assetSearch.restore('');
@@ -7940,8 +8046,7 @@ byId('browse-forward').addEventListener('click', () => goFromNavigationHistory('
 byId('find-collection').addEventListener('click', () => collectionFinder.open());
 byId('clear-selection-stash').addEventListener('click', () => {
   if (section !== 'stash') return;
-  updateSelectionStash([], 'clear');
-  byId('gallery-title').focus({ preventScroll: true });
+  pickingTray.confirmClear();
 });
 byId('empty-local-trash').addEventListener('click', () => {
   const catalog = visibleLocalTrash();
@@ -8463,7 +8568,26 @@ const pickingTray = window.createJianCangPickingTray({
   browser, gallery, glyph, button:makeIconAction, stash:selectionStash,
   lookup:pickableAsset, image:isProjectImage, current:() => viewer?.assetId,
   thumbnail:(img, asset) => loadThumbnail(img, asset, false, { failed:() => img.remove() }),
+  preview:(img, asset, failed) => loadImageSources(img, [
+    isProjectImage(asset) && asset.available && assetURL('original', asset), assetURL('thumbnail', asset)
+  ], { failed }),
   selected:() => viewer ? [viewer.assetId] : [...currentSelectionIds()],
+  collectionTarget:(target, asset) => {
+    const dest = dragTarget(target, asset);
+    setCollectionDropRow(dest?.row || null);
+    return dest?.row ? dest : null;
+  },
+  hasCollections:() => directories.size > 0,
+  destinations:pickDestinations,
+  collect:(dest, members) => {
+    const assets = members.map(pickableAsset);
+    if (assets.some(asset => !asset || asset.sourceLibraryId !== dest.registrationId || !writableAsset(asset))) {
+      showToast('暂存选片已变化，请重新选择。');
+      return;
+    }
+    void addAssetsToCollection(dest.registrationId, dest.item,
+      assets.map(asset => asset.sourceAssetId), { fromTray:true });
+  },
   update:updateSelectionStash, openStash:() => selectView('stash'),
   compare:assets => openImageComparison(assets, { fromStash:true }),
   board:assets => boards.createFromSelection(assets, pickableAsset), notify:showToast,

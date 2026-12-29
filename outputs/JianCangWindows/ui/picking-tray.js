@@ -4,7 +4,7 @@
 // original files, mutations of library metadata, or another copy of the catalog.
 window.createJianCangPickingTray = function ({
   browser, gallery, glyph, button, stash, lookup, image, thumbnail, current, selected,
-  update, openStash, compare, board, notify
+  update, openStash, compare, board, notify, preview, collectionTarget, collect, destinations, hasCollections
 }) {
   const limit = 80; // Same as one project board.
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -31,7 +31,28 @@ window.createJianCangPickingTray = function ({
   const project = button('用暂存的图片创建参考板', 'layout', 'pick-board');
   project.append(make('span', 'pick-label', '参考板'));
   const close = button('收起暂存栏', 'chevronDown', 'pick-close');
-  tray.append(skin, all, list, hint, add, match, project, close);
+  const expand = button('展开全部', 'expand', 'pick-expand');
+  const folder = make('label', 'pick-folder icon-button');
+  const choose = make('select', 'pick-choose');
+  folder.title = '将暂存选片加入集合';
+  choose.setAttribute('aria-label', folder.title);
+  folder.append(glyph('folder'), choose);
+  // Defer large directory trees until an actual folder interaction.
+  let choices = [];
+  function prepareChoices() {
+    choices = destinations(ids);
+    choose.replaceChildren(new Option(choices.length ? '选择目标集合' : '当前没有可写的同库集合', ''));
+    choose.options[0].disabled = true;
+    choices.forEach((entry, i) => choose.add(new Option(entry.label, String(i))));
+  }
+  choose.onpointerdown = choose.onfocus = prepareChoices;
+  choose.onchange = () => {
+    const dest = choices[choose.value];
+    choose.selectedIndex = 0;
+    if (dest && dest.members.every(id => stash.has(id))) collect(dest, dest.members);
+  };
+  tray.append(skin, all, list, hint, expand, add, match, project, folder, close);
+  let origin;
   browser.append(tray);
   const triggers = [0,1].map(() => {
     const trigger = button('暂存选片', 'tray', 'pick-trigger');
@@ -50,14 +71,15 @@ window.createJianCangPickingTray = function ({
   }
   function schedule() {
     clearTimeout(timer);
-    if (transient && !dragging) timer = setTimeout(() => {
+    if (transient && !dragging && !confirmation.open) timer = setTimeout(() => {
       if (!tray.matches(':hover, :focus-within')) setOpen(false);
-    }, 4500);
+    }, status.hidden ? 4500 : 7200);
   }
   function setOpen(value, temporary = false) {
     open = value;
     transient = value && temporary;
     if (value) refresh();
+    else { finishSort(); closePreview(); hideReceipt(); }
     display();
     schedule();
   }
@@ -67,9 +89,6 @@ window.createJianCangPickingTray = function ({
   }
   close.onclick = collapse;
   tray.onpointerleave = tray.onfocusout = schedule;
-  tray.onkeydown = e => {
-    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); collapse(); }
-  };
   all.onclick = () => { setOpen(false); openStash(); };
   function toggle(ids) {
     const items = ids.map(lookup).filter(Boolean);
@@ -101,7 +120,11 @@ window.createJianCangPickingTray = function ({
       control.append(glyph('plus'));
       control.onpointerdown = control.ondblclick = event => event.stopPropagation();
       control.onmousedown = event => event.preventDefault();
-      control.onclick = event => { event.stopPropagation(); toggle([asset.id]); };
+      control.onclick = event => {
+        event.stopPropagation();
+        if (!reduced.matches && !stash.has(asset.id)) origin = picture.getBoundingClientRect();
+        try { toggle([asset.id]); } finally { origin = null; }
+      };
       picture.append(control);
     }
     mark(control, stash.has(asset.id));
@@ -109,7 +132,7 @@ window.createJianCangPickingTray = function ({
 
   // Capture current interpolated positions before interrupting a transition.
   // Only the dock and its visible children are measured, never the gallery.
-  const parts = () => [skin, all, ...list.children, hint, add, match, project, close];
+  const parts = () => [skin, all, ...Array.from(previews.values(), entry => entry.slot), hint, expand, add, match, project, folder, close];
   const moving = new WeakMap();
   function capture() {
     return reduced.matches || !tray.classList.contains('is-open') ? null
@@ -129,8 +152,42 @@ window.createJianCangPickingTray = function ({
       const from = start?.width ? { transform: 'translateX('+dx+'px) scaleX('+scale+')' }
         : { transform:'translateY(4px) scale(.9)', opacity:0 };
       moving.set(el, el.animate([from,{transform:'none',opacity:1}],
-        { duration:205, easing:'cubic-bezier(.2,.75,.24,1)' }));
+        { duration:165, easing:'cubic-bezier(.2,.75,.24,1)' }));
     });
+  }
+
+  const confirmation = make('dialog', 'pick-confirm');
+  const question = make('h3', '');
+  const detail = make('p', '');
+  const cancel = make('button', 'text-button', '取消');
+  const approve = make('button', 'primary-button');
+  const actions = make('div', 'pick-confirm-actions');
+  question.id = 'pick-confirm-heading';
+  confirmation.setAttribute('aria-labelledby', question.id);
+  actions.append(cancel, approve);
+  confirmation.append(question, detail, actions);
+  document.body.append(confirmation);
+  cancel.onclick = () => confirmation.close();
+  confirmation.onclose = () => { approve.onclick = null; schedule(); };
+  function confirmAction(title, text, label, proceed) {
+    if (confirmation.open) return;
+    question.textContent = title;
+    detail.textContent = text;
+    approve.textContent = label;
+    const previous = [...stash];
+    approve.onclick = () => {
+      confirmation.close();
+      if (stash.size !== previous.length || [...stash].some((id, i) => id !== previous[i])) {
+        notify('选片已变化，请重新确认。');
+      } else proceed();
+    };
+    clearTimeout(timer);
+    confirmation.showModal();
+    cancel.focus({preventScroll:true});
+  }
+  function confirmClear() {
+    if (stash.size) confirmAction('清空 ' + stash.size + ' 项暂存选片？', '保留素材原件和已有的集合。', '清空暂存',
+      () => update([], 'clear'));
   }
 
   function candidates() {
@@ -145,13 +202,352 @@ window.createJianCangPickingTray = function ({
   function deliver(action, min) {
     const items = candidates();
     if (items.length < min) { refresh(); return; }
-    if (items.length > limit) notify('本次使用前 ' + limit + ' 张可用图片。');
-    action(items.slice(0, limit));
+    closePreview();
+    if (items.length > limit) {
+      confirmAction('本次使用前 ' + limit + ' 张图片', '按暂存顺序选取可用图片，其他项目仍会保留在暂存栏。', '继续',
+        () => action(candidates().slice(0, limit)));
+    } else action(items);
   }
   match.onclick = () => deliver(compare, 2);
   project.onclick = () => deliver(board, 1);
 
+  // A single virtual filmstrip. The fixed pitch keeps the scroll anchor
+  // independent of unloaded images, DPI and the number of selected rows.
+  const pitch = 48;
+  let ids = [], offset = 0, expanded = false, expandedScroll = 0;
+  let gesture, peekId, receiptTimer, feedback, flight;
+  reduced.addEventListener('change', () => {
+    if (!reduced.matches) return;
+    feedback?.cancel();
+    flight?.cancel();
+    for (const el of parts()) moving.get(el)?.cancel();
+  });
   const previews = new Map();
+  const rail = make('div', 'pick-rail');
+  const gap = make('div', 'pick-gap');
+  gap.hidden = true;
+  rail.append(gap);
+  list.append(rail);
+  list.id = 'pick-strip';
+  list.setAttribute('role', 'group');
+  list.setAttribute('aria-label', '选片顺序，方向键浏览，Alt 加左右键调整顺序');
+  expand.setAttribute('aria-controls', list.id);
+
+  const status = make('div', 'pick-receipt');
+  const message = make('span', 'pick-message');
+  message.setAttribute('role', 'status');
+  const undo = button('撤销移出', 'undo', 'pick-undo');
+  undo.append(make('span', '', '撤销'));
+  status.hidden = true;
+  status.append(message, undo);
+  const peek = make('div', 'pick-preview');
+  peek.hidden = true;
+  peek.setAttribute('role', 'group');
+  peek.setAttribute('aria-label', '选片预览');
+  const frame = make('div', 'pick-frame');
+  const caption = make('span', 'pick-caption');
+  const earlier = button('前移一位', 'chevronLeft', 'pick-earlier');
+  const later = button('后移一位', 'chevronRight', 'pick-later');
+  const dismiss = button('关闭预览', 'close', 'pick-dismiss');
+  const tools = make('div', 'pick-preview-tools');
+  tools.append(caption, earlier, later, dismiss);
+  peek.append(frame, tools);
+  tray.append(status, peek);
+
+  function hideReceipt() {
+    clearTimeout(receiptTimer);
+    if (status.contains(document.activeElement)) all.focus({preventScroll:true});
+    status.hidden = true;
+    undo.onclick = null;
+  }
+  function receipt(text, label, revert) {
+    hideReceipt();
+    status.hidden = false;
+    message.textContent = text;
+    undo.hidden = !revert;
+    undo.setAttribute('aria-label', undo.title = label);
+    undo.onclick = revert;
+    receiptTimer = setTimeout(function expire() {
+      if (status.matches(':hover, :focus-within')) receiptTimer = setTimeout(expire, 1500);
+      else hideReceipt();
+    }, 6000);
+  }
+  function collectionReceipt(text, revert) {
+    if (!open) setOpen(true, true);
+    closePreview();
+    receipt(text, '撤销加入集合', async () => {
+      hideReceipt();
+      try { await revert(); }
+      catch (error) { notify(error?.message || '未能撤销，请核对集合。'); }
+    });
+    schedule();
+  }
+  function closePreview(focus = false) {
+    const id = peekId;
+    peekId = null;
+    peek.hidden = true;
+    frame.replaceChildren();
+    if (id) previews.get(id)?.tile.setAttribute('aria-pressed', 'false');
+    if (id && focus) focusTile(ids.indexOf(id));
+  }
+  function titleFor(asset) {
+    return !asset ? '当前库不可用' : !asset.available && !asset.thumbnailAvailable
+      ? asset.name + ' · 文件暂不可用' : asset.name;
+  }
+  function showPreview(id) {
+    if (peekId === id) { closePreview(true); return; }
+    closePreview();
+    hideReceipt();
+    peekId = id;
+    const asset = lookup(id);
+    const title = titleFor(asset);
+    const i = ids.indexOf(id);
+    caption.textContent = (i + 1) + ' / ' + ids.length + '   ' + title;
+    caption.title = title;
+    earlier.disabled = i <= 0;
+    later.disabled = i >= ids.length - 1;
+    const fallback = make('span', 'pick-fallback', asset ? '暂无可用预览' : '当前素材不可用，已保留位置');
+    if (asset && (image(asset) && asset.available || asset.thumbnailAvailable)) {
+      const img = make('img', '');
+      img.alt = title;
+      img.draggable = false;
+      frame.append(img);
+      preview(img, asset, () => img.replaceWith(fallback));
+    } else frame.append(fallback);
+    const tile = previews.get(id)?.tile;
+    tile?.setAttribute('aria-pressed', 'true');
+    peek.hidden = false;
+    if (tile && !reduced.matches) {
+      const rect = tile.getBoundingClientRect(), end = peek.getBoundingClientRect();
+      peek.style.transformOrigin = Math.max(0, Math.min(end.width, rect.x + rect.width / 2 - end.x)) + 'px 100%';
+    }
+  }
+  dismiss.onclick = () => closePreview(true);
+  document.addEventListener('pointerdown', e => {
+    if (peekId && !peek.contains(e.target) && !list.contains(e.target)) closePreview();
+  }, true);
+
+  function reorder(from, to, keepPreview = false) {
+    if (from < 0 || to < 0 || to >= ids.length || from === to) return;
+    const order = ids.slice();
+    const id = order.splice(from, 1)[0];
+    order.splice(to, 0, id);
+    if (to < offset) expanded = true;
+    if (update([], 'reorder', order)) {
+      focusTile(to);
+      if (keepPreview) showPreview(id);
+    }
+  }
+  earlier.onclick = () => reorder(ids.indexOf(peekId), ids.indexOf(peekId) - 1, true);
+  later.onclick = () => reorder(ids.indexOf(peekId), ids.indexOf(peekId) + 1, true);
+  function focusTile(i) {
+    if (!ids.length || i < 0 || i >= ids.length) { all.focus({preventScroll:true}); return; }
+    if (i < offset) { expanded = true; refresh(); }
+    const x = (i - offset) * pitch;
+    if (x < list.scrollLeft) list.scrollLeft = x;
+    else if (x + pitch > list.scrollLeft + list.clientWidth) list.scrollLeft = x + pitch - list.clientWidth;
+    renderStrip();
+    previews.get(ids[i])?.tile.focus({preventScroll:true});
+  }
+  function removeAt(id) {
+    const i = ids.indexOf(id);
+    if (update([{id}], 'remove')) focusTile(Math.min(i, ids.length - 1));
+  }
+  function createSlot(id, asset) {
+    const title = titleFor(asset);
+    const slot = make('div', 'pick-slot');
+    slot.dataset.pick = id;
+    const tile = button('预览 · ' + title, asset ? 'document' : 'warning', 'pick-tile');
+    tile.setAttribute('aria-pressed', String(peekId === id));
+    tile.setAttribute('aria-keyshortcuts', 'Alt+ArrowLeft Alt+ArrowRight Delete');
+    tile.title = title + ' · 点击预览，拖动或 Alt + ← → 排序';
+    tile.onclick = () => { if (!gesture) showPreview(id); };
+    tile.onpointerdown = e => beginSort(e, id, tile);
+    const remove = button('移出暂存 · ' + title, 'close', 'pick-remove');
+    remove.onclick = () => removeAt(id);
+    if (asset && (image(asset) || asset.thumbnailAvailable)) {
+      const img = make('img','');
+      img.draggable = false;
+      img.alt = '';
+      img.decoding = 'async';
+      tile.append(img);
+      thumbnail(img, asset);
+    }
+    slot.append(tile, remove);
+    return {slot, asset, tile};
+  }
+  function renderStrip() {
+    if (!shown()) return;
+    const start = offset + Math.max(0, Math.floor(list.scrollLeft / pitch) - 2);
+    const end = Math.min(ids.length, offset + Math.ceil((list.scrollLeft + list.clientWidth) / pitch) + 2);
+    const visible = new Set(ids.slice(start, end));
+    for (const [id, entry] of previews) {
+      if (!visible.has(id) || entry.asset !== lookup(id)) {
+        if (entry.slot.contains(document.activeElement)) list.focus({preventScroll:true});
+        entry.slot.remove();
+        previews.delete(id);
+      }
+    }
+    let previous = gap;
+    for (let index = start; index < end; ++index) {
+      const id = ids[index];
+      if (!previews.has(id)) previews.set(id, createSlot(id, lookup(id)));
+      const {slot} = previews.get(id);
+      slot.style.left = (index - offset) * pitch + 'px';
+      slot.dataset.position = index;
+      if (previous.nextElementSibling !== slot) rail.insertBefore(slot, previous.nextElementSibling);
+      previous = slot;
+    }
+    if (gesture?.active) drawGap(gesture);
+  }
+  list.tabIndex = -1;
+  list.onscroll = renderStrip;
+  new ResizeObserver(renderStrip).observe(list);
+  list.addEventListener('wheel', e => {
+    if (e.ctrlKey || e.deltaX || list.scrollWidth <= list.clientWidth) return;
+    e.preventDefault();
+    list.scrollLeft += e.deltaY * (e.deltaMode ? pitch : 1);
+  }, { passive:false });
+  expand.onclick = () => {
+    closePreview();
+    if (expanded) expandedScroll = list.scrollLeft;
+    expanded = !expanded;
+    transient = false;
+    clearTimeout(timer);
+    refresh(true);
+    list.scrollLeft = expanded ? expandedScroll : list.scrollWidth;
+    renderStrip();
+  };
+  tray.onkeydown = e => {
+    if (e.key === 'Tab') return;
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (gesture) finishSort();
+      else if (peekId) closePreview(true);
+      else collapse();
+      return;
+    }
+    if (gesture) return;
+    if (e.ctrlKey && e.key.toLowerCase() === 'z' && undo.onclick) {
+      e.preventDefault();
+      undo.click();
+      return;
+    }
+    const target = e.target.closest('.pick-slot');
+    const i = target ? Number(target.dataset.position) : ids.indexOf(peekId);
+    if (i < 0) return;
+    const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+    if (step && e.altKey) reorder(i, i + step, !!peekId);
+    else if (step || e.key === 'Home' || e.key === 'End') {
+      const to = step ? i + step : e.key === 'Home' ? 0 : ids.length - 1;
+      if (to >= 0 && to < ids.length && to !== i) {
+        focusTile(to);
+        if (peekId) showPreview(ids[to]);
+      }
+    } else if (e.key === 'Delete') removeAt(ids[i]);
+    else return;
+    e.preventDefault();
+  };
+
+  // Sorting owns a short-lived pointer capture on the stable scrollport. It
+  // cannot accidentally start a native copy, even across a virtual window.
+  function drawGap({from, to}) {
+    gap.hidden = false;
+    gap.style.left = (to - offset) * pitch + 'px';
+    for (const {slot} of previews.values()) {
+      const i = Number(slot.dataset.position);
+      const shift = i > from && i <= to ? -pitch : i < from && i >= to ? pitch : 0;
+      slot.style.translate = shift ? shift + 'px' : '';
+      slot.classList.toggle('is-moving', i === from);
+    }
+  }
+  function finishSort(commit = false) {
+    const g = gesture;
+    if (!g) return;
+    gesture = null;
+    g.control.abort();
+    cancelAnimationFrame(g.raf);
+    if (list.hasPointerCapture(g.pointer)) list.releasePointerCapture(g.pointer);
+    if (!g.active) return;
+    // Sample the live, partially shifted neighbors before removing the gap.
+    // A drop continues from this frame. Cancellation restores hit targets
+    // immediately so a retreating neighbor cannot intercept the next drag.
+    const before = commit && g.inside && g.from !== g.to ? capture() : null;
+    const source = previews.get(g.id)?.slot;
+    if (before && source && commit && g.inside) before.set(source, g.ghost.getBoundingClientRect());
+    g.ghost.remove();
+    gap.hidden = true;
+    rail.classList.remove('is-sorting');
+    for (const {slot} of previews.values()) {
+      slot.style.translate = '';
+      slot.classList.remove('is-moving');
+    }
+    if (commit && g.inside) reorder(g.from, g.to);
+    else if (commit && g.destination) collect(g.destination, [g.id]);
+    collectionTarget(null);
+    settle(before);
+    schedule();
+  }
+  function beginSort(event, id, tile) {
+    if (event.button !== 0 || !event.isPrimary || dragging || gesture) return;
+    const g = gesture = {pointer:event.pointerId, id, control:new AbortController(), from:ids.indexOf(id)};
+    const options = {capture:true, signal:g.control.signal};
+    const x = event.clientX, y = event.clientY, start = list.scrollLeft;
+    const rect = list.getBoundingClientRect();
+    function track() {
+      cancelAnimationFrame(g.raf);
+      const over = g.y >= rect.top - 12 && g.y <= rect.bottom + 12;
+      g.inside = over && g.x >= rect.left - 6 && g.x <= rect.right + 6;
+      g.destination = collectionTarget(g.inside ? null : document.elementFromPoint(g.x,g.y), lookup(id));
+      g.ghost.classList.toggle('is-ready', !!g.destination);
+      if (g.inside && list.scrollWidth > list.clientWidth) {
+        const delta = g.x < rect.left + 18 ? -5 : g.x > rect.right - 18 ? 5 : 0;
+        if (delta) {
+          const last = list.scrollLeft;
+          list.scrollLeft += delta;
+          if (last !== list.scrollLeft) g.raf = requestAnimationFrame(track);
+        }
+      }
+      g.to = g.inside ? Math.max(offset, Math.min(ids.length - 1,
+        g.from + Math.round((g.x - x + list.scrollLeft - start) / pitch))) : g.from;
+      drawGap(g);
+    }
+    document.addEventListener('pointermove', e => {
+      if (e.pointerId !== g.pointer) return;
+      if (!(e.buttons & 1)) { finishSort(); return; }
+      if (!g.active) {
+        if (Math.hypot(e.clientX - x, e.clientY - y) < 5) return;
+        try { list.setPointerCapture(g.pointer); } catch { finishSort(); return; }
+        closePreview();
+        clearTimeout(timer);
+        g.active = true;
+        g.ghost = make('div','pick-ghost');
+        g.ghost.setAttribute('aria-hidden','true');
+        g.ghost.append((tile.querySelector('img') || tile.firstElementChild).cloneNode(true));
+        document.body.append(g.ghost);
+        rail.classList.add('is-sorting');
+      }
+      g.x = e.clientX;
+      g.y = e.clientY;
+      g.ghost.style.translate = (g.x - 25) + 'px ' + (g.y - 20) + 'px';
+      track();
+    }, options);
+    document.addEventListener('pointerup', e => {
+      if (e.pointerId !== g.pointer) return;
+      if (g.active) { g.x = e.clientX; g.y = e.clientY; track(); }
+      finishSort(true);
+    }, options);
+    document.addEventListener('pointercancel', e => { if (e.pointerId === g.pointer) finishSort(); }, options);
+    list.addEventListener('lostpointercapture', e => {
+      if (e.target === list && e.pointerId === g.pointer) finishSort();
+    }, options);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishSort(); }
+    }, options);
+    window.addEventListener('blur', () => finishSort(), { signal:g.control.signal });
+  }
+
   function refresh(changed = false) {
     const size = stash.size;
     count.textContent = String(size);
@@ -164,59 +560,79 @@ window.createJianCangPickingTray = function ({
     if (!shown()) return;
     const before = changed && capture();
     const items = candidates();
-    const recent = [];
-    for (const id of stash) {
-      if (recent.length === 8) recent.shift();
-      recent.push(id);
-    }
-    for (const [id, entry] of previews) {
-      if (!recent.includes(id) || entry.asset !== lookup(id)) {
-        entry.tile.remove();
-        previews.delete(id);
-      }
-    }
-    for (const id of recent) {
-      if (previews.has(id)) continue;
-      const asset = lookup(id);
-      const title = asset ? asset.name : '当前库不可用';
-      const tile = button('移出暂存 · ' + title, asset ? 'document' : 'warning', 'pick-tile');
-      tile.onclick = () => {
-        const next = tile.nextElementSibling || tile.previousElementSibling || all;
-        update([{id}], 'remove');
-        if (!tile.isConnected) next.focus({preventScroll:true});
-      };
-      if (asset && (image(asset) || asset.thumbnailAvailable)) {
-        const img = make('img','');
-        img.draggable = false;
-        img.alt = '';
-        img.decoding = 'async';
-        tile.append(img);
-        thumbnail(img, asset);
-      }
-      tile.append(glyph('close'));
-      previews.set(id, {asset, tile});
-    }
-    recent.forEach((id, index) => {
-      const {tile} = previews.get(id);
-      if (list.children[index] !== tile) list.insertBefore(tile, list.children[index] || null);
-    });
-    if (changed && size) list.scrollLeft = list.scrollWidth;
+    const left = list.scrollLeft;
+    const anchor = ids[offset + Math.floor(left / pitch)];
+    const wasAtEnd = list.scrollWidth - left - list.clientWidth < 2;
+    if (changed || size !== ids.length) ids = [...stash];
+    if (size <= 8) { expanded = false; expandedScroll = 0; }
+    offset = expanded ? 0 : Math.max(0, size - 8);
+    tray.classList.toggle('is-expanded', expanded);
+    rail.style.width = (size - offset) * pitch + 'px';
+    expand.hidden = size <= 8;
+    expand.setAttribute('aria-expanded', String(expanded));
+    expand.setAttribute('aria-label', expand.title = expanded ? '仅显示最近 8 项' : '展开全部 ' + size + ' 项');
     list.hidden = !size;
     hint.hidden = !!size;
     match.hidden = project.hidden = !size;
+    folder.hidden = !size || !hasCollections();
     match.disabled = items.length < 2;
     project.disabled = !items.length;
     match.title = match.disabled ? '需要至少两张当前库可用图片' : '对比暂存的图片';
     project.title = project.disabled ? '需要当前库可用图片' : '用暂存的图片创建参考板';
+    if (changed && size) {
+      const index = ids.indexOf(anchor);
+      if (!expanded && wasAtEnd) list.scrollLeft = list.scrollWidth;
+      else if (index >= offset) list.scrollLeft = (index - offset) * pitch + left % pitch;
+    }
+    renderStrip();
     settle(before);
   }
-  function changed(action) {
-    for (const control of gallery.querySelectorAll('.pick-mark')) {
-      mark(control, stash.has(control.closest('[data-asset-id]').dataset.assetId));
+
+  function highlight(id, origin) {
+    if (!open) setOpen(true, true);
+    const tile = previews.get(id)?.tile;
+    const rect = tile?.getBoundingClientRect();
+    const viewport = list.getBoundingClientRect();
+    const target = rect && rect.left >= viewport.left && rect.right <= viewport.right ? tile : count;
+    feedback?.cancel();
+    flight?.cancel();
+    if (reduced.matches) return;
+    let delay = 0;
+    if (origin?.width && target === tile) {
+      const dest = rect;
+      const img = tile.querySelector('img');
+      if (img) {
+        const avatar = make('div', 'pick-ghost');
+        avatar.append(img.cloneNode(true));
+        avatar.setAttribute('aria-hidden','true');
+        document.body.append(avatar);
+        const at = r => 'translate(' + (r.x + r.width/2 - 25) + 'px,' + (r.y + r.height/2 - 20) + 'px)';
+        delay = 165;
+        flight = avatar.animate([
+          {transform:at(origin)+' scale(1.18) rotate(-4deg)',opacity:.74},
+          {transform:at(dest)+' scale(.84)',opacity:0}
+        ],{duration:delay+30,easing:'cubic-bezier(.24,.68,.3,1)'});
+        flight.onfinish = flight.oncancel = () => avatar.remove();
+      }
     }
-    if (action === 'add' && !open) setOpen(true, true);
-    else if (!stash.size && transient) setOpen(false);
+    feedback = target.animate([{scale:1},{scale:1.12,color:'var(--accent)'},{scale:1}],
+      {delay,duration:165,easing:'ease-out'});
+  }
+  function changed(action, previous) {
+    finishSort();
+    closePreview();
+    hideReceipt();
+    if (action !== 'reorder') {
+      for (const control of gallery.querySelectorAll('.pick-mark')) {
+        mark(control, stash.has(control.closest('[data-asset-id]').dataset.assetId));
+      }
+    }
+    if (!open) setOpen(true, true);
     refresh(true);
+    if (action === 'remove' || action === 'clear') {
+      receipt('已移出 ' + (previous.length - stash.size) + ' 项', '撤销移出', () => update([], 'restore', previous));
+    }
+    if (action === 'add') highlight(ids.at(-1), origin);
     schedule();
   }
   function drag(active, over = false) {
@@ -230,6 +646,6 @@ window.createJianCangPickingTray = function ({
   }
   refresh();
   display();
-  return { triggers, viewerAdd, card, selection, changed, refresh, drag,
+  return { triggers, viewerAdd, card, selection, changed, refresh, drag, highlight, confirmClear, collectionReceipt,
     accepts: target => !!target && (tray.contains(target) || triggers.some(trigger => trigger.contains(target))) };
 };
