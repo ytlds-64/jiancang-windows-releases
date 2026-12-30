@@ -147,6 +147,23 @@ async function check(browser, deviceScaleFactor, reducedMotion) {
       assert.equal(await page.locator('.is-crossing,.preview-transition-layer').count(),0);
     }
   }
+  if (normal && deviceScaleFactor === 1 && !process.env.OLD) {
+    // Do not regenerate Blink's broken-image shadow tree on discarded preload nodes.
+    const release = await page.evaluate(() => {
+      const done = new Image(), pending = new Image();
+      Object.defineProperty(pending, 'complete', {value:false});
+      const empty = warmPhotos.size === 0;
+      const before = done.getAttribute('src');
+      let removed = false;
+      done.removeAttribute = () => { removed = true; };
+      warmPhotos.set('ready', done);
+      warmPhotos.set('pending', pending);
+      for (const [url, image] of warmPhotos) retireWarmPhoto(url, image);
+      return [empty, warmPhotos.size, !removed && done.getAttribute('src') === before,
+              pending.getAttribute('src') === './icon.png'];
+    });
+    assert.deepEqual(release,[true,0,true,true]);
+  }
   assert.deepEqual(errors,[]);
   await page.close();
 }

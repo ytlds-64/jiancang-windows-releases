@@ -5257,6 +5257,13 @@ function openViewer(asset, card, selection = null) {
 // file download for a neighbor or run this work during rapid page changes.
 let warmTimer;
 const warmPhotos = new Map();
+function retireWarmPhoto(url, image) {
+  warmPhotos.delete(url);
+  // Removing src on a detached, decoded IMG creates a fallback subtree and
+  // leaves a viewport listener in Chromium. Release the reference instead.
+  // Supersede unfinished reads with the already cached local application icon.
+  if (!image.complete) image.src = './icon.png';
+}
 function warmViewer(index) {
   clearTimeout(warmTimer);
   warmTimer = setTimeout(() => {
@@ -5271,7 +5278,7 @@ function warmViewer(index) {
       wanted.add(assetURL(local ? 'original' : 'thumbnail', a));
     }
     for (const [url, image] of warmPhotos) {
-      if (!wanted.has(url)) { image.removeAttribute('src'); warmPhotos.delete(url); }
+      if (!wanted.has(url)) retireWarmPhoto(url, image);
     }
     for (const url of wanted) {
       if (warmPhotos.has(url)) continue;
@@ -5281,14 +5288,17 @@ function warmViewer(index) {
       if(window.jiancangTauriPlatform)image.crossOrigin='anonymous';
       image.src = url;
       warmPhotos.set(url, image);
-      image.decode().then(()=>{image.dataset.decoded="1"}).catch(() => { if (warmPhotos.get(url) === image) warmPhotos.delete(url); });
+      image.decode().then(() => {
+        if (warmPhotos.get(url) === image) image.dataset.decoded = '1';
+      }, () => {
+        if (warmPhotos.get(url) === image) warmPhotos.delete(url);
+      });
     }
   }, 35);
 }
 function closeViewer({ restore = true, immediate = false } = {}) {
   clearTimeout(warmTimer);
-  for (const image of warmPhotos.values()) image.removeAttribute('src');
-  warmPhotos.clear();
+  for (const [url, image] of warmPhotos) retireWarmPhoto(url, image);
   if (!viewer) return;
   if (viewer.closing && restore && !immediate) return;
   const resumed = restore && !immediate && viewerMotion?.assetId === viewer.assetId && viewerMotion.snapshot?.();
