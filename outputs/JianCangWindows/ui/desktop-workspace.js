@@ -11,10 +11,52 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   let active = tabs[0];
   const current = () => assetById.get(viewer?.assetId || selectedId);
 
+  const surfaces = [document.querySelector('.gallery-toolbar'),scrollingGallery];
+  let rowMotion = [];
   function draw() {
-    strip.hidden = tabs.length < 2;
-    strip.replaceChildren();
-    if (strip.hidden) return;
+    const hidden = tabs.length < 2;
+    if (hidden && strip.hidden) return;
+    const change = hidden !== strip.hidden;
+    const move = change && !reduceMotion.matches && !viewer && !document.hidden;
+    const top = move && surfaces[0].getBoundingClientRect().top;
+    const priorOpacity = strip.hidden ? 0 : Number(getComputedStyle(strip).opacity);
+    if (change) {
+      for (const a of rowMotion) a.cancel();
+      rowMotion = [];
+    }
+    // Never reflow the gallery on every frame. A retiring row temporarily
+    // leaves grid flow and becomes non-interactive.
+    if (hidden && move) {
+      const r = strip.getBoundingClientRect();
+      strip.inert = true;
+      strip.style.cssText = 'position:fixed;left:'+r.left+'px;top:'+r.top+'px;width:'+r.width+'px;height:'+r.height+'px;margin:0;display:flex;align-items:center;gap:4px;overflow:hidden';
+    } else {
+      strip.inert = false;
+      strip.removeAttribute('style');
+      strip.replaceChildren();
+    }
+    strip.hidden = hidden;
+    function shift() {
+      if (!move) return;
+      const dy = top - surfaces[0].getBoundingClientRect().top;
+      const timing = {duration:195,easing:'cubic-bezier(.21,.75,.24,1)'};
+      for (const surface of surfaces) rowMotion.push(surface.animate(
+        [{translate:'0 '+dy+'px'},{translate:'0 0'}],timing));
+      const a = strip.animate([
+        {opacity:priorOpacity,translate:'0 '+((priorOpacity-1)*6)+'px'},
+        {opacity:Number(!hidden),translate:hidden?'0 -6px':'0 0'}],timing);
+      rowMotion.push(a);
+      void a.finished.then(()=>{
+        if (!rowMotion.includes(a)) return;
+        if (hidden) {
+          strip.replaceChildren();
+          strip.removeAttribute('style');
+          strip.inert = false;
+        }
+        rowMotion = [];
+      },()=>{});
+    }
+    if (hidden) { shift(); return; }
     let selected;
     for (const tab of tabs) {
       const row = node('span', 'desk-tab');
@@ -41,6 +83,7 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     add.title = '新建标签页';
     add.setAttribute('aria-label',add.title);
     strip.append(add);
+    shift();
     if (selected) {
       if (selected.offsetLeft < strip.scrollLeft) strip.scrollLeft = selected.offsetLeft;
       else if (selected.offsetLeft + selected.offsetWidth > strip.clientWidth + strip.scrollLeft) {
@@ -411,6 +454,7 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   };
 
   const commands = {
+    actions:['所选素材快捷操作','Ctrl+K',()=>void openSelectionCommands()],
     browseLayout:['快速浏览','Ctrl+Shift+1',() => activateLayout('browse')],
     reviewLayout:['大图审片','Ctrl+Shift+2',() => activateLayout('review')],
     detailsLayout:['资料核对','Ctrl+Shift+3',() => activateLayout('details')],
@@ -477,6 +521,10 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
 
   // One muted player at a time. Never fetch a missing original on hover.
   let hovering, media, timer;
+  let pauseHoverUntil = 0;
+  scrollingGallery.addEventListener('scroll', () => {
+    pauseHoverUntil = performance.now() + 180;
+  }, { passive: true });
   function stopHover(card) {
     if (card && card !== hovering) return;
     clearTimeout(timer);
@@ -490,7 +538,7 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
     last.load?.();
   }
   gallery.addEventListener('pointerover', event => {
-    if (!hoverEnabled || event.pointerType !== 'mouse' || event.buttons || viewer || batchMode) return;
+    if (!hoverEnabled || performance.now() < pauseHoverUntil || event.pointerType !== 'mouse' || event.buttons || viewer || batchMode) return;
     const card = event.target.closest('.asset-card[data-asset-id]');
     if (!card || card === hovering) return;
     stopHover();
@@ -588,5 +636,5 @@ window.createDesktopWorkspace = function createDesktopWorkspace() {
   dialog.setAttribute('aria-label','桌面快捷键与预览');
   document.body.append(dialog);
   byId('desktop-settings').onclick = () => { status.textContent = ''; dialog.showModal(); };
-  return { rename, reset, snapshot, resume, newTab, shortcut, openPreview, follow, stopHover };
+  return { rename, reset, snapshot, resume, newTab, shortcut, openPreview, follow, stopHover, actionKey: () => shortcuts.actions };
 };

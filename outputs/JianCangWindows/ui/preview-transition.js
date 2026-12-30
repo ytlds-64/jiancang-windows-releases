@@ -193,7 +193,7 @@
     const bitmap = bitmapFor(from, to);
     if (!bitmap) return centeredFade(fade, phase);
     const screen = viewport();
-    const startClip = clipFor(from, screen);
+    const startClip = from.activeClip || clipFor(from, screen);
     const endClip = clipFor(to, screen);
     const startTransform = transformFor(from.content, bitmap);
     const endTransform = transformFor(to.content, bitmap);
@@ -210,11 +210,18 @@
     document.body.append(layer);
     const closing = phase === 'close';
     const timing = { duration: closing ? Math.round(duration*.87) : duration,
-      easing: closing ? 'cubic-bezier(.26,.64,.24,1)' : easing, fill: 'both' };
-    return finishAnimations([
+      easing: closing ? 'cubic-bezier(.26,.64,.24,1)' : phase === 'return' ? 'cubic-bezier(.30,.13,.25,1)' : easing, fill: 'both' };
+    const flight = finishAnimations([
       layer.animate([{ clipPath: startClip }, { clipPath: endClip }], timing),
       bitmap.animate([{ transform: startTransform }, { transform: endTransform }], timing),
     ], layer, reveal);
+    // A rapid Esc or immediate re-open starts at the pixels on screen.
+    flight.snapshot = () => {
+      if (!layer.isConnected) return null;
+      const content = bitmap.getBoundingClientRect();
+      return { ...from, bitmap, content, visible: content, activeClip: getComputedStyle(layer).clipPath };
+    };
+    return flight;
   }
 
   // Reuse a decoded still. Freeze video in a proportional, bounded canvas so
@@ -282,5 +289,100 @@
   window.addEventListener('resize',settle);
   document.addEventListener('visibilitychange',()=>{ if (document.hidden) settle(); });
 
-  window.previewTransitions = { capture, destinationFor, imageSize, copyImage, run, cancel, pageLayer, turnPage };
+  // The viewer is a single, interruptible presentation. Selection, keyboard focus
+  // and hit testing change immediately. Only retiring pixels survive until settle.
+  function createHandoff({browser,preview,viewerElement,viewerToolbar,scrollingGallery,film,isOpen,clearFilm}) {
+    const galleryBar = browser.querySelector('.gallery-toolbar');
+    let current;
+    function stop() {
+      if (!current) return;
+      const old = current;
+      current = null;
+      for (const motion of old.effects) motion.cancel();
+      browser.classList.remove('is-crossing');
+      if (!isOpen()) {
+        viewerElement.hidden = true;
+        clearFilm();
+      }
+      viewerElement.inert = false;
+    }
+    function measure(open, enabled = true) {
+      const stage = preview.querySelector('.preview-stage');
+      const first = enabled && !reduced.matches && stage?.getBoundingClientRect();
+      const editor = first ? stage.parentElement.querySelector('.inspector-editor') : null;
+      const fieldsTop = editor?.getBoundingClientRect().top;
+      const start = current
+        ? Number(getComputedStyle(viewerElement).opacity)
+        : Number(!open);
+      // Reopening retains the visible slice until the new index has been laid out.
+      if (current) {
+        const old = current;
+        current = null;
+        for (const motion of old.effects) motion.cancel();
+        browser.classList.remove('is-crossing');
+        viewerElement.inert = false;
+      }
+      return { open, start, first, stage, editor, fieldsTop, enabled: enabled && !reduced.matches };
+    }
+    function play({ open, start, first, stage, editor, fieldsTop, enabled }) {
+      const end = Number(open);
+      if (!enabled || Math.abs(end - start) < .001 || document.hidden) {
+        if (!open) {
+          viewerElement.hidden = true;
+          clearFilm();
+        }
+        return;
+      }
+      const last = first?.height && stage.isConnected && stage.getBoundingClientRect();
+      const offset = last && editor?.isConnected ? fieldsTop-editor.getBoundingClientRect().top : first?.bottom-last?.bottom;
+      const effects = [];
+      const timing = {duration: Math.max(86, 255 * Math.sqrt(Math.abs(end - start))),
+        easing:open ? 'cubic-bezier(.22,.75,.24,1)' : 'cubic-bezier(.30,.13,.25,1)',fill:'both'};
+      const drive = (element, frame, cuts = []) => {
+        const points = cuts.filter(p=>p>Math.min(start,end) && p<Math.max(start,end));
+        const stops = [start,...(open ? points : points.reverse()),end];
+        effects.push(element.animate(stops.map(p=>({
+          ...frame(p),offset:(p-start)/(end-start)
+        })),timing));
+      };
+      viewerElement.inert = !open;
+      browser.classList.add('is-crossing');
+      drive(viewerElement, p => ({opacity:p}));
+      // Keep the labels and thumbnail rows from being superimposed mid-flight.
+      drive(galleryBar, p => ({opacity:Math.max(0,1-p/.36),translate:'0 '+(-6*p)+'px'}),[.36]);
+      drive(viewerToolbar, p => ({opacity:Math.max(0,(p-.36)/.64),translate:'0 '+(8*(p-1))+'px'}),[.36]);
+      drive(scrollingGallery, p => ({opacity:Math.max(0,1-p/.54)}),[.54]);
+      if (!film.hidden) drive(film, p => ({
+        opacity:Math.max(0,(p-.41)/.59),translate:'0 '+(18*(1-p))+'px'
+      }),[.41]);
+      // Measure once on each side of the state change. The heading and inspector
+      // rail stay anchored. No resizing of text, no per-frame layout or clones.
+      if (last?.height && (Math.abs(first.height-last.height) > .1 || Math.abs(offset) > .1)) {
+        const ratio = Number(stage.style.getPropertyValue('--preview-ratio'));
+        const fitted = r => ratio > 0 ? Math.min(r.height,r.width/ratio) : r.height;
+        const scale = fitted(first)/fitted(last);
+        const y = first.top-last.top+(first.height-last.height)/2;
+        const x = first.left-last.left+(first.width-last.width)/2;
+        effects.push(stage.animate([
+          {transform:'translate('+x+'px,'+y+'px) scale('+scale+')'},
+          {transform:'none'}
+        ],timing));
+        for (let item = stage.nextElementSibling; item; item = item.nextElementSibling) {
+          if (!item.hidden) effects.push(item.animate([
+            {translate:'0 '+offset+'px'}, {translate:'0 0'}
+          ],timing));
+        }
+      }
+      const token = current = {effects,duration:timing.duration};
+      void Promise.allSettled(effects.map(effect=>effect.finished)).then(()=>{
+        if (current === token) stop();
+      });
+    }
+    window.addEventListener('resize',stop);
+    reduced.addEventListener('change',stop);
+    document.addEventListener('visibilitychange',()=>{ if(document.hidden) stop(); });
+    return {measure,play,duration:()=>current?.duration};
+  }
+
+  window.previewTransitions = { createHandoff, capture, destinationFor, imageSize, copyImage, run, cancel, pageLayer, turnPage };
 })();

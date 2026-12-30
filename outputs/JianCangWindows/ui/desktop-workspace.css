@@ -1,3 +1,4 @@
+#workspace-tabs[inert][hidden] { display:flex !important; pointer-events:none; }
 .browser:has(> #workspace-tabs:not([hidden])) { grid-template-rows: auto auto minmax(0,1fr); }
 #workspace-tabs:not([hidden]) {
   display:flex; align-items:center; gap:4px; min-width:0; position:relative;

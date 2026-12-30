@@ -368,3 +368,9 @@ body.in-viewer .preview-panel .preview-stage { --preview-height-limit:clamp(90px
     .preview-panel details.info[open] > dl { animation:none; }
   }
 }
+
+/* Retain both surfaces only while they cross. The gallery remains inert on
+   entry, the viewer on return. The viewer occupies its final grid from frame 1. */
+.browser.is-crossing.is-viewing > :is(.gallery-toolbar,.gallery-scroll) { visibility:visible; }
+.browser.is-crossing .asset-card:is(.is-handoff-source,:has(.asset-picture .hero-hidden)) { opacity:0; }
+.browser.is-crossing > .viewer[inert] { pointer-events:none; }

@@ -478,7 +478,17 @@
       }
       actions.push(null, { ...menuItem('删除…', 'trash-local'), danger: true });
     }
-    return window.jiancangAssetContextMenu.showMenu(actions, options?.anchor, '素材操作');
+    const featured = [];
+    for (const {action, icon} of options?.suggested || []) {
+      const index = actions.findIndex(item => item?.action === action && item.enabled !== false);
+      if (index >= 0) featured.push({...actions.splice(index, 1)[0], icon});
+      else if (action === 'copy-primary' && image && !trashed) {
+        featured.push({...menuItem('复制主色 HEX', action), icon});
+      }
+    }
+    const rows = featured.length ? [...featured, null, ...actions] : actions;
+    const groups = rows.filter((row, i) => row || (i > 0 && rows[i - 1] && rows.slice(i + 1).some(Boolean)));
+    return window.jiancangAssetContextMenu.showMenu(groups, options?.anchor, '素材操作');
   }
 
   const renderer = {

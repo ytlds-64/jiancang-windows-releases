@@ -47,10 +47,20 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .tauri-menu-layer:popover-open > .tauri-context-menu:not([hidden]) {
-    animation:jc-menu-appear 145ms cubic-bezier(.18,.75,.25,1);
+  .tauri-menu-layer {
+    opacity:0;
+    transition:opacity 115ms cubic-bezier(.3,0,.5,1), display 115ms allow-discrete, overlay 115ms allow-discrete;
   }
-  @keyframes jc-menu-appear { from {opacity:.35;translate:0 -3px;} }
+  .tauri-menu-layer:popover-open { opacity:1; }
+  .tauri-menu-layer > .tauri-context-menu {
+    transition:opacity 130ms cubic-bezier(.2,.75,.25,1),translate 145ms cubic-bezier(.18,.75,.25,1),display 145ms allow-discrete;
+  }
+  .tauri-menu-layer > .tauri-context-menu[hidden] { opacity:0; translate:0 -3px; }
+  .tauri-menu-layer[inert] > .tauri-context-menu,
+  .tauri-menu-layer > .tauri-context-menu[inert] { pointer-events:none; }
+  @starting-style {
+    .tauri-menu-layer:popover-open > .tauri-context-menu:not([hidden]) { opacity:.35; translate:0 -3px; }
+  }
   .tauri-context-menu button { transition:background-color 90ms ease-out,color .12s; }
   .tauri-context-menu button[aria-haspopup="menu"]::after { transition:translate .16s ease-out; }
   .tauri-context-menu button[aria-expanded=true]::after { translate:2px 0; }
@@ -77,6 +87,9 @@
   background: var(--tauri-menu-hover);
 }
 
+.tauri-context-menu button.menu-leading-icon { display:flex; gap:10px; align-items:center; min-height:32px; }
+.tauri-context-menu .menu-leading-icon svg { width:16px; height:16px; flex:none; opacity:.82; }
+.tauri-context-menu .menu-leading-icon:focus-visible svg { color:var(--accent); opacity:1; }
 .tauri-context-menu button:focus-visible { outline-offset: -2px; }
 
 .tauri-context-menu [role="separator"] {

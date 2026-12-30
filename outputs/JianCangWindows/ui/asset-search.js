@@ -268,8 +268,22 @@
           recent.splice(index, 1);
           confirmation.hidden = true;
           persistRecent();
-          renderRecent();
+          const positions = new Map();
+          if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            for (let next = row.nextElementSibling; next; next = next.nextElementSibling) {
+              positions.set(next, next.getBoundingClientRect().top);
+            }
+          }
+          row.remove();
+          clearRecent.hidden = !recent.length;
+          recentEmpty.hidden = !!recent.length;
           update();
+          for (const [item, oldTop] of positions) {
+            for (const effect of item.getAnimations()) if (effect.id === 'recent-shift') effect.cancel();
+            const dy = oldTop - item.getBoundingClientRect().top;
+            if (dy) item.animate([{translate:'0 '+dy+'px'},{translate:'0 0'}],
+              {id:'recent-shift',duration:165,easing:'cubic-bezier(.2,.75,.24,1)'});
+          }
           const rows = recentList.querySelectorAll('.recent-search-option');
           if (rows.length) rows[Math.min(index, rows.length - 1)].focus({preventScroll:true});
           else { close(); input.focus(); }

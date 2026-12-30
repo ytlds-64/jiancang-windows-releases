@@ -270,3 +270,46 @@ test('justified rows follow the precise slider value even if the column count wo
   h.frame();
   assert.equal(h.gallery.style.height, '99px');
 });
+
+test('10k size scrubs reuse one viewport read, follow a hovered photo and keep the selection first', () => {
+  const assets = Array.from({length:10_000}, (_, i) => asset(String(i)));
+  for (const dpr of [1.25, 1.5]) {
+    const h = fixture(assets, { viewportHeight:520 });
+    const {gallery, scroller, view} = h;
+    let scroll = 0, reads = 0;
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scroll,
+      set(value) {
+        const limit = parseFloat(gallery.style.height) - scroller.clientHeight;
+        scroll = Math.round(Math.max(0, Math.min(limit, value)) * dpr) / dpr;
+      }
+    });
+    gallery.getBoundingClientRect = () => { reads++; return {top:-scroll, left:0}; };
+    const centre = id => {
+      const style = view.renderedCard(id).style;
+      return parseFloat(style.top) + parseFloat(style['--picture-height']) / 2 - scroll;
+    };
+    // These two tiles share the same initial row, but separate on zoom.
+    h.scroll(2499 * 107 - 130);
+    h.frame();
+    let hover = '7499';
+    gallery.querySelector = selector => selector.includes(':hover') && view.renderedCard(hover);
+    const resize = (size, id) => {
+      const start = centre(id);
+      reads = 0;
+      view.relayout({tileSize:size, animate:true});
+      h.frame();
+      assert.equal(reads, 1, 'no additional grid read after changing its height');
+      assert.ok(Math.abs(centre(id) - start) <= 0.5, 'centre held to the nearest physical pixel');
+      assert.ok(h.visits.visible.has(id));
+    };
+    const start = scroll;
+    resize(115, hover); // destination lies beyond the previous scroll extent
+    resize(100, hover);
+    assert.ok(Math.abs(scroll - start) <= 1);
+    view.setSelection('7497');
+    resize(115, '7497');
+    resize(100, '7497');
+    assert.ok(Math.abs(scroll - start) <= 1);
+  }
+});

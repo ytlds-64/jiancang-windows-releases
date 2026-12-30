@@ -148,8 +148,11 @@ window.presentSelection = function ({ items, button, still, source }) {
         pane.prepend(waiting);
         missing();
       };
-      video.src = media;
-      return;
+      return new Promise(resolve=>{
+        for (const event of ['loadeddata','error']) video.addEventListener(event,resolve,{once:true,signal});
+        signal.addEventListener('abort',resolve,{once:true});
+        video.src = media;
+      });
     }
     try {
       const image = await still(entry,signal);
@@ -164,7 +167,27 @@ window.presentSelection = function ({ items, button, still, source }) {
       } else waiting.remove();
     } catch { missing(); }
   }
+  let previous, holdTimer;
+  function discardPrevious() {
+    clearTimeout(holdTimer);
+    previous?.remove();
+    previous = null;
+  }
   function paint(direction) {
+    // Move only decoded stills. Never clone a live player or stack old decks.
+    if (reduced.matches) discardPrevious();
+    else if (deck.children.length && [...deck.children].every(p=>p.querySelector('img')?.naturalWidth)) {
+      discardPrevious();
+      previous = deck.cloneNode(false);
+      previous.classList.add('show-retiring');
+      previous.inert = true;
+      previous.setAttribute('aria-hidden','true');
+      for (const pane of [...deck.children]) {
+        pane.className = 'show-still';
+        previous.append(pane);
+      }
+      deck.after(previous);
+    }
     clear();
     controller = new AbortController();
     const count = paired ? 2 : 1;
@@ -172,12 +195,25 @@ window.presentSelection = function ({ items, button, still, source }) {
     first.disabled = !index;
     last.disabled = index+count >= items.length;
     pair.setAttribute('aria-pressed',String(paired));
-    for (const item of items.slice(index,index+count)) {
-      const pane = make('div','show-pane',deck);
-      void render(item,pane,controller.signal);
-      if (!reduced.matches) pane.animate([{opacity:.35,transform:'translateX('+Math.sign(direction)*12+'px)'},{opacity:1,transform:'none'}],
-        {duration:170,easing:'cubic-bezier(.22,.78,.24,1)'});
-    }
+    const {signal} = controller;
+    const loading = items.slice(index,index+count).map(item=>render(item,make('div','show-pane',deck),signal));
+    clearTimeout(holdTimer);
+    if (previous) holdTimer = setTimeout(discardPrevious,700);
+    void Promise.allSettled(loading).then(()=>{
+      if (signal.aborted || disposed) return;
+      if (reduced.matches) return discardPrevious();
+      const timing = {duration:185,easing:'cubic-bezier(.22,.78,.24,1)'};
+      const old = previous;
+      if (old) {
+        clearTimeout(holdTimer);
+        const hide = old.animate([{opacity:1},{opacity:0}],timing);
+        const release = () => { if (old===previous) discardPrevious(); };
+        void hide.finished.then(release,release);
+      }
+      for (const pane of deck.children) pane.animate([
+        {opacity:old ? .86 : .25,translate:(Math.sign(direction)*11)+'px 0'}, {opacity:1,translate:'0 0'}
+      ],timing);
+    });
     scale(1);
     schedule();
   }
@@ -227,11 +263,20 @@ window.presentSelection = function ({ items, button, still, source }) {
     document.removeEventListener('fullscreenchange',syncFull);
     clearTimeout(idle);
     clearTimeout(hintTimer);
-    clear();
+    controller?.abort();
+    for (const video of deck.querySelectorAll('video')) video.pause();
+    const finish = () => {
+      discardPrevious();
+      clear();
+      if (dialog.open) dialog.close();
+      dialog.remove();
+      if (origin?.isConnected) origin.focus({preventScroll:true});
+    };
     if (fullscreen()) document.exitFullscreen().catch(()=>{});
-    dialog.close();
-    dialog.remove();
-    if (origin?.isConnected) origin.focus({preventScroll:true});
+    if (!dialog.open || reduced.matches || document.hidden) return finish();
+    dialog.inert = true;
+    const leave=dialog.animate([{opacity:1},{opacity:0}],{duration:150,easing:'cubic-bezier(.31,.05,.4,1)'});
+    void leave.finished.then(finish,finish);
   }
   dialog.oncancel = event => { event.preventDefault(); close(); };
   dialog.onclose = close;
@@ -239,6 +284,7 @@ window.presentSelection = function ({ items, button, still, source }) {
   document.addEventListener('fullscreenchange',syncFull);
   document.body.append(dialog);
   dialog.showModal();
+  if (!reduced.matches) dialog.animate([{opacity:0},{opacity:1}],{duration:155,easing:'cubic-bezier(.22,.78,.24,1)'});
   exit.focus({preventScroll:true});
   paint(0);
 };

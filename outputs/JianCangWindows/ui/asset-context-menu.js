@@ -60,7 +60,11 @@
         events.abort();
         const returnFocus = layer.contains(document.activeElement);
         if (layer.matches(':popover-open')) layer.hidePopover();
-        layer.remove();
+        // Let a discrete popover transition finish without blocking the caller.
+        layer.inert = true;
+        const exits = layer.getAnimations();
+        if (exits.length) void Promise.allSettled(exits.map(a => a.finished)).then(()=>layer.remove());
+        else layer.remove();
         if (returnFocus && invoker?.isConnected) invoker.focus({ preventScroll: true });
         resolve(value);
       }
@@ -75,6 +79,7 @@
         if (!parentRow) return;
         const restore = returnFocus || submenu.contains(document.activeElement);
         parentRow.setAttribute('aria-expanded', 'false');
+        submenu.inert = true;
         submenu.hidden = true;
         if (restore) focusRow(parentRow);
         parentRow = null;
@@ -103,6 +108,7 @@
           row.setAttribute('aria-expanded', 'true');
           submenu.setAttribute('aria-label', item.label);
           renderRows(submenu, item.children);
+          submenu.inert = false;
           submenu.hidden = false;
           positionSubmenu();
         }
@@ -121,6 +127,10 @@
           button.tabIndex = -1;
           button.disabled = item.enabled === false;
           button.textContent = item.label;
+          if (item.icon && typeof glyph === 'function') {
+            button.classList.add('menu-leading-icon');
+            button.prepend(glyph(item.icon));
+          }
           button.setAttribute('role', item.check ? `menuitem${item.check}` : 'menuitem');
           if (item.check) button.setAttribute('aria-checked', String(item.checked));
           if (item.danger) button.classList.add('tauri-menu-danger');

@@ -175,7 +175,10 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
 .viewer-toolbar { min-height: 63px; background: var(--canvas); padding-inline: 12px; gap: 8px; flex-wrap: nowrap; }
 .viewer .viewer-heading { flex: 1; gap: 9px; }
 #a2-viewer-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 17px; font-weight: 610; }
-#viewer-position { font-size: 13px; }
+#a2-viewer-name:has(> span) { display: flex; min-width: 0; }
+#a2-viewer-name > span { overflow: hidden; text-overflow: ellipsis; }
+#a2-viewer-name > span + span { flex-shrink: 0; max-width: 60%; }
+#viewer-position { flex-shrink: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
 .viewer-toolbar .viewer-tools { gap: 8px; }
 #a2-viewer-actions > button { width: 100%; justify-content: flex-start; display: flex; align-items: center; gap: 10px; padding: 8px; font-size: 14px; }
 #a2-viewer-actions .viewer-zoom-controls { display: flex; flex-wrap: wrap; padding-bottom: 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }

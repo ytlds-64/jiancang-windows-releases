@@ -2903,7 +2903,9 @@ async function showAssetMenu(asset, card, media, event) {
   try {
     const player = media && livePhotoPlayers.get(media);
     const live = player?.assetId === asset.id ? player : null;
+    const suggested = selectionCommands([asset]);
     const action = await bridge.assetMenu(asset.sourceAssetId, asset.sourceLibraryId, {
+      suggested:suggested.map(({action,label,icon})=>({action,label,icon})),
       canRefine: !!visual.comparison && !visual.comparison.pending, anchor, stack: photoStacks.menuStatus(asset.id), ...(live && { liveLoop: livePhotoLoops.has(asset.id) }),
       ...(asset.trashed && { purgeBusy: trashActionBusy() || trashWriteInProgress(asset.sourceLibraryId) }),
       ...(!asset.trashed && { stash: selectionStash.has(asset.id) ? 'remove' : 'add' }),
@@ -2911,6 +2913,10 @@ async function showAssetMenu(asset, card, media, event) {
     const current = assetById.get(asset.id);
     if (!current) return;
     if (action?.startsWith('stack-')) { changeStack(current.id, action); return; }
+    if (action === 'copy-primary') {
+      await selectionCommands([current]).find(c=>c.action===action)?.run();
+      return;
+    }
     if (action === 'stash-add' || action === 'stash-remove') {
       updateSelectionStash([current], action === 'stash-add' ? 'add' : 'remove');
       return;
@@ -4241,7 +4247,8 @@ async function showBatchMenu(anchor, position) {
   const canPurge = trash && selected.some(asset => asset.trashed && canOrganizeFromMenu(asset.sourceLibraryId) &&
     !trashWriteInProgress(asset.sourceLibraryId));
   const images = selected.filter(isProjectImage);
-  const alreadyStashed = selected.every(asset => selectionStash.has(asset.id));
+  const quick = selectionCommands(selected);
+  const has = id => quick.some(c=>c.action===id);
   const { showMenu, clipboardItems } = window.jiancangAssetContextMenu;
   const item = (label, action, options) => ({ label, action, enabled: !batchWorking, ...options });
   const copyFields = clipboardItems(selected).map(field => ({
@@ -4251,6 +4258,7 @@ async function showBatchMenu(anchor, position) {
   const rating = [1, 2, 3, 4, 5, 0].map(value => item(value ? `${value} 星` : '清除评分',
     () => batchOrganize('rating', value), { check: 'radio', checked: metadata.every(asset => (asset.rating ?? 0) === value) }));
   const groups = [
+    quick.map(c=>item(c.label,()=>runSelectionCommand(c.action,selected),{icon:c.icon})),
     [
       !trash && selected.length > 1 && selected.every(a => !a.importing && a.sourceLibraryId === selected[0].sourceLibraryId) &&
         item('组成一组', assets => {
@@ -4260,10 +4268,10 @@ async function showBatchMenu(anchor, position) {
           renderGallery({ animate: false, preserveViewport: true });
         }),
       !trash && selected.some(a=>['image','video'].includes(a.kind)) && item('视觉选片与样张',()=>openStudio(selected)),
-      canCompareImages(selected) && item('对照', compareSelectedImages, { enabled: true }),
+      !has('compare') && canCompareImages(selected) && item('对照', compareSelectedImages),
       selected.some(canRetrieveOriginal) && item('取回原件…', openCloudOriginals),
       selected.some(imageConversion.canConvert) && item('转换图片…', assets => imageConversion.open(assets)),
-      item('导出原件…', exportSelectedAssets),
+      !has('export') && item('导出原件…', exportSelectedAssets),
       item('导出选项…', assets => exportTools.open(assets)),
     ],
     [
@@ -4280,8 +4288,6 @@ async function showBatchMenu(anchor, position) {
       canEditMetadata && item('重命名…', () => batchAssetAction('renameAssets')),
       canOrganize && item(editable.every(asset => asset.favorite) ? '取消收藏' : '加入收藏', () => batchOrganize('favorite')),
       canEditMetadata && item('评分', undefined, { children: rating }),
-      !trash && item(alreadyStashed ? '移出暂存选片' : '加入暂存选片',
-        assets => updateSelectionStash(assets, alreadyStashed ? 'remove' : 'add')),
       removableCollection(local) && item('移出集合…', assets => removeCollectionMembership(selectedLocalAssets(assets))),
     ],
     [
@@ -5136,9 +5142,11 @@ function animateViewerPage() {
 
 function animateSharedImage(from, to, phase, fade, hiddenImage) {
   const animation = window.previewTransitions.run({ from, to, phase, fade,
+    duration:viewerHandoff.duration(),
     reveal: () => hiddenImage?.classList.remove('hero-hidden') });
   if (!animation) return;
   if (animation.shared) hiddenImage?.classList.add('hero-hidden');
+  animation.assetId = viewer?.assetId;
   viewerMotion = animation;
   void animation.finished.then(() => {
     if (viewerMotion === animation) viewerMotion = null;
@@ -5188,6 +5196,11 @@ function nearestSurvivor(rows, origin, available, subset) {
   return null;
 }
 
+const viewerHandoff = window.previewTransitions.createHandoff({
+  browser, preview, viewerElement, viewerToolbar, scrollingGallery, film:byId('a2-film'),
+  isOpen:()=>!!viewer, clearFilm:()=>a2.clearFilm()
+});
+
 function openViewer(asset, card, selection = null) {
   if (!canPreview(asset) || viewer) return;
   if (batchMode && batchIds.has(asset.id)) selection = previewSelection();
@@ -5196,6 +5209,7 @@ function openViewer(asset, card, selection = null) {
   audioCardPreview.stop();
   rememberWorkspace();
   assetFilters.close();
+  const resumed = viewerMotion?.assetId === asset.id && viewerMotion.snapshot?.();
   cancelViewerMotion();
   let from;
   if (!reduceMotion.matches && (asset.kind === 'image' || asset.kind === 'video' || asset.extension === 'livp')) {
@@ -5220,6 +5234,7 @@ function openViewer(asset, card, selection = null) {
     x: 0,
     y: 0,
   };
+  const handoff = viewerHandoff.measure(true);
   browser.classList.add('is-viewing');
   document.body.classList.add('in-viewer');
   byId('viewer-focus').setAttribute('aria-pressed', 'false');
@@ -5229,7 +5244,12 @@ function openViewer(asset, card, selection = null) {
   viewerElement.hidden = false;
   updateViewer();
   if (!viewer) return;
-  animateViewerEntry(asset, from);
+  viewerHandoff.play(handoff);
+  animateViewerEntry(asset, resumed || from);
+  if (viewerMotion?.shared && card) {
+    card.classList.add('is-handoff-source');
+    void viewerMotion.finished.then(()=>card.classList.remove('is-handoff-source'));
+  }
   viewerViewport.focus({ preventScroll: true });
 }
 
@@ -5271,14 +5291,15 @@ function closeViewer({ restore = true, immediate = false } = {}) {
   warmPhotos.clear();
   if (!viewer) return;
   if (viewer.closing && restore && !immediate) return;
+  const resumed = restore && !immediate && viewerMotion?.assetId === viewer.assetId && viewerMotion.snapshot?.();
   cancelViewerMotion();
   cancelViewerPageMotion();
   const closing = viewer;
-  if (immediate) return finishCloseViewer(closing, restore, null);
+  if (immediate) return finishCloseViewer(closing, restore, null, false);
   const picture = restore && !reduceMotion.matches
     ? zoomableImage() || viewerMedia.querySelector('.desktop-video-picture > video')
     : null;
-  const from = picture && window.previewTransitions.capture(picture, { clip: viewerViewport });
+  const from = resumed || (picture && window.previewTransitions.capture(picture, { clip: viewerViewport }));
   if (restore && !from) {
     const fade = animateSharedImage(null, null, 'close', viewerMedia);
     if (fade) {
@@ -5294,7 +5315,8 @@ function closeViewer({ restore = true, immediate = false } = {}) {
   finishCloseViewer(closing, restore, from);
 }
 
-function finishCloseViewer(closing, restore, from) {
+function finishCloseViewer(closing, restore, from, animated = true) {
+  const handoff = viewerHandoff.measure(false, animated && restore);
   const { entryId, scrollTop, assetId } = closing;
   disposeViewerPlayer();
   mediaLoads.delete(viewerMedia);
@@ -5302,13 +5324,12 @@ function finishCloseViewer(closing, restore, from) {
   viewer = null;
   pickingTray.selection();
   viewerRemoval = null;
-  viewerElement.hidden = true;
   viewerMedia.replaceChildren();
   viewerViewport.classList.remove('is-panning');
   browser.classList.remove('is-viewing');
   document.body.classList.remove('in-viewer');
-  a2.clearFilm();
   workspace.classList.remove('viewer-focus');
+  viewerHandoff.play(handoff);
   scrollingGallery.inert = false;
   document.querySelector('.gallery-toolbar').inert = false;
   if (!restore) { continuous.refreshVisibility(); return; }
@@ -5330,7 +5351,8 @@ function finishCloseViewer(closing, restore, from) {
     const clip = scrollingGallery;
     const thumbnail = window.previewTransitions.capture(cover, { clip });
     const to = thumbnail || (from.bitmap && window.previewTransitions.destinationFor(from, card?.querySelector('.asset-picture'), { clip }));
-    animateSharedImage(from, to, 'return', to ? null : scrollingGallery, thumbnail ? cover : null);
+    const returning = animateSharedImage(from, to, 'return', to ? null : scrollingGallery, thumbnail ? cover : null);
+    if (returning) returning.assetId = assetId;
   }
 }
 
@@ -7434,7 +7456,7 @@ function renderInspector() {
   });
   more.setAttribute('aria-label', '素材操作');
   more.setAttribute('aria-haspopup', 'menu');
-  more.title = '素材操作';
+  more.title = '素材操作 · 快捷操作 '+(desktopWorkspace?.actionKey?.() || 'Ctrl+K');
   headerActions.append(more);
   headerActions.append(close);
   header.append(title, headerActions);

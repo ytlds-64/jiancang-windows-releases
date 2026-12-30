@@ -213,9 +213,16 @@
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     // The renderer preserves its own viewport anchor during size changes.
     scroller.style.overflowAnchor = 'none';
+    function cancelCardMotion() {
+      for (const card of cards.values()) {
+        if (!card.motion) continue;
+        card.motion.cancel();
+        card.motion = null;
+      }
+    }
     reducedMotion.addEventListener?.('change', () => {
       if (!reducedMotion.matches) return;
-      for (const card of cards.values()) card.motion?.cancel();
+      cancelCardMotion();
       for (const element of departing.keys()) removeCard(element);
       departing.clear();
     });
@@ -226,7 +233,9 @@
       const scrollerTop = scrollerBox.top + scroller.clientTop;
       const {top:galleryTop, left:galleryLeft} = gallery.getBoundingClientRect();
       const contentTop = listHeader && !listHeader.hidden ? Math.max(scrollerTop, listHeader.getBoundingClientRect().bottom) : scrollerTop;
-      return { top: contentTop - galleryTop, bottom: scrollerTop + scroller.clientHeight - galleryTop, contentTop, galleryTop, galleryLeft };
+      const {clientHeight, scrollTop} = scroller;
+      return { top: contentTop - galleryTop, bottom: scrollerTop + clientHeight - galleryTop,
+        contentTop, galleryTop, galleryLeft, clientHeight, scrollTop };
     }
 
     function placeCard(card, tile) {
@@ -281,11 +290,11 @@
     }
 
     let lastScrollTop;
-    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers, scrollOnly = false, panelTiming, geometryOnly = false) {
+    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers, scrollOnly = false, panelTiming, geometryOnly = false, measured) {
       const reuseCards = geometryOnly && !switchingMode && !layout.isList;
       if (!reuseCards && !scrollOnly && spareImages.size) clearSpareImages();
-      const current = viewport();
-      const margin = bound(scroller.clientHeight * 0.65, 280, 820);
+      const current = measured || viewport();
+      const margin = bound(current.clientHeight * 0.65, 280, 820);
       const delta = scrollOnly && Number.isFinite(lastScrollTop) ? current.top - lastScrollTop : 0;
       lastScrollTop = current.top;
       // Shift, rather than enlarge, the prefetch window during a fast fling.
@@ -303,7 +312,7 @@
       }
       required.sort((a, b) => a.index - b.index);
       const keep = new Set(required.map(tile => tile.asset.id));
-      const origin = previousBoxes && stackCovers?.size ? gallery.getBoundingClientRect() : null;
+      const origin = previousBoxes && stackCovers?.size ? { left:current.galleryLeft, top:current.galleryTop } : null;
 
       // Sample the in-flight card before removing it. Undo also works when
       // switching back to a previous collection before its fade has finished.
@@ -471,7 +480,7 @@
       // Coalesce changes at the frame boundary. Even when a switch was
       // interrupted, the next one starts from its actual painted position.
       // A single slow frame must not disable movement for the next 300ms.
-      const useMotion = animate && !reducedMotion.matches && !scroller.inert && scroller.clientHeight > 0 &&
+      const useMotion = animate && !reducedMotion.matches && !scroller.inert && previous.clientHeight > 0 &&
         getComputedStyle(scroller).visibility === 'visible';
       const boxes = useMotion ? new Map() : null;
       if (boxes) {
@@ -507,16 +516,30 @@
         dirtyLayout = true;
         return;
       }
-      const selected = !replacing && layout.tiles.get(options.selectedId);
-      const trackSelection = selected && selected.y < previous.bottom && selected.y + selected.imageHeight > previous.top;
-      const canAnchor = (!replacing || preserveViewport) && (scroller.scrollTop > 16 || trackSelection);
-      const anchors = trackSelection && !stackAnchor ? [selected] : canAnchor ? inRange(layout.lanes, previous.top, preserveViewport ? previous.bottom : previous.top + 4)
+      // A size scrub keeps the scroller and grid origins fixed. Panel changes,
+      // mode switches, stack folds and stale widths still need a fresh measure.
+      const sizeOnly = changingLayout && nextWidth === width && !layout.isList && !stackAnchor &&
+        !stackCovers && !dirtyLayout && scroller.dataset.layout === options.layout;
+      const oldHeight = layout.height;
+      const visibleImage = tile => tile && tile.y < previous.bottom && tile.y + tile.imageHeight > previous.top;
+      let tracked = !replacing && layout.tiles.get(options.selectedId);
+      if (!visibleImage(tracked)) {
+        // Check the live hover state at commit, never a pointer saved before
+        // scrolling. A visible selection always takes precedence.
+        const hovered = sizeOnly && gallery.querySelector?.('.asset-card[data-asset-id]:hover');
+        const tile = hovered && layout.tiles.get(hovered.dataset.assetId);
+        tracked = tile && !tile.asset.importing && visibleImage(tile) ? tile : null;
+      }
+      const canAnchor = (!replacing || preserveViewport) && (previous.scrollTop > 16 || tracked);
+      const anchors = tracked && !stackAnchor ? [tracked] : canAnchor ? inRange(layout.lanes, previous.top, preserveViewport ? previous.bottom : previous.top + 4)
         .filter(tile => tile.bottom > previous.top) : [];
       if (preserveViewport) {
         const preferred = stackAnchor ?? options.selectedId;
         anchors.sort((a, b) => Number(b.asset.id === preferred) - Number(a.asset.id === preferred) || Math.max(a.y, previous.top) - Math.max(b.y, previous.top) || a.x - b.x);
       }
-      for (const card of cards.values()) card.motion?.cancel();
+      // On a scrub, keep the sampled transforms live through the final
+      // scroll read. Cancelling earlier forces a separate style pass.
+      if (!sizeOnly) cancelCardMotion();
       if (!useMotion) {
         for (const element of departing.keys()) removeCard(element);
         departing.clear();
@@ -532,28 +555,47 @@
       if (listHeader && listHeader.hidden === layout.isList) listHeader.hidden = !layout.isList;
       gallery.classList.toggle('compact-captions', !!options.compact);
       gallery.classList.toggle('hide-captions', !options.captions);
-      gallery.style.height = `${layout.height}px`;
+      const height = `${layout.height}px`;
+      let measured;
+      if (!sizeOnly) gallery.style.height = height;
       for (const anchor of anchors) {
         const target = layout.tiles.get(anchor.asset.id) || layout.tiles.get(stackCovers?.get(anchor.asset.id));
         if (!target) continue;
-        // Hold the selected picture at the same visual centre. A partially
-        // visible item gets pulled into view, never a stale off-screen selection.
-        if (trackSelection && anchor === selected) {
-          const after = viewport();
+        const after = sizeOnly ? previous : viewport();
+        let top;
+        if (anchor === tracked) {
           const radius = target.imageHeight / 2;
           const safe = Math.min(radius, (after.bottom - after.top) / 2);
           const centre = bound(anchor.y + anchor.imageHeight / 2 - previous.top + previous.contentTop - after.contentTop,
             safe, after.bottom - after.top - safe);
-          scroller.scrollTop += target.y + radius - centre - after.top;
-          break;
+          top = target.y + radius - centre;
+        } else {
+          const offset = previous.top - anchor.y;
+          const lastPixel = target.bottom - target.y - 1;
+          const safeOffset = switchingMode ? bound(offset, 0, lastPixel) : preserveViewport ? Math.min(offset, lastPixel) : offset;
+          top = target.y + safeOffset;
         }
-        const offset = previous.top - anchor.y;
-        const lastPixel = target.bottom - target.y - 1;
-        const safeOffset = switchingMode ? bound(offset, 0, lastPixel) : preserveViewport ? Math.min(offset, lastPixel) : offset;
-        scroller.scrollTop += target.y + safeOffset - viewport().top;
+        // Scroll before changing the content height when the destination
+        // fits both extents. This avoids flushing a partially written layout.
+        // Near either end let the browser clamp against the new height first.
+        const fits = sizeOnly && top >= 0 && top + after.clientHeight + 1 < Math.min(oldHeight, layout.height);
+        if (sizeOnly && !fits) gallery.style.height = height;
+        scroller.scrollTop = after.scrollTop + top - after.top;
+        if (sizeOnly) {
+          // WebView rounds to physical pixels, so use the applied delta.
+          const scrollTop = scroller.scrollTop;
+          const delta = scrollTop - after.scrollTop;
+          measured = { ...after, scrollTop, top: after.top + delta, bottom: after.bottom + delta,
+            galleryTop: after.galleryTop - delta };
+          if (fits) gallery.style.height = height;
+        }
         break;
       }
-      updateViewport(boxes, replacing || Boolean(resizePanels), switchingMode, stackCovers, false, panelTiming, changingLayout);
+      if (sizeOnly) {
+        if (!measured) gallery.style.height = height;
+        cancelCardMotion();
+      }
+      updateViewport(boxes, replacing || Boolean(resizePanels), switchingMode, stackCovers, false, panelTiming, changingLayout, measured);
     }
 
     function schedule(needsLayout = false, animate = false, preserveViewport = false) {

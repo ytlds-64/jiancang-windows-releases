@@ -606,8 +606,20 @@
         divider.setAttribute('aria-valuetext', `左图 ${cut}%，右图 ${100 - cut}%`);
       }
 
+      let motions = [];
+      const stopWipe = () => {
+        for (const motion of motions) motion.cancel();
+        motions = [];
+      };
+      const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+      reduce.addEventListener('change',stopWipe,{signal});
+      strip.addEventListener('pointerdown',stopWipe,{capture:true,signal});
+      strip.addEventListener('wheel',stopWipe,{passive:true,capture:true,signal});
+      signal.addEventListener('abort',stopWipe,{once:true});
       wipeButton.addEventListener('click', () => {
         endHold();
+        const first = !reduce.matches && panels.map(panel=>panel.image.getBoundingClientRect());
+        stopWipe();
         wipe = !wipe;
         holdButton.disabled = wipe;
         strip.toggleAttribute('data-wipe', wipe);
@@ -616,7 +628,34 @@
           setCut(cut);
           position(active, active.scale, active.x, active.y);
         }
-        schedulePaint();
+        if (!first) return schedulePaint();
+        panels.forEach(measure);
+        cancelAnimationFrame(frame);
+        paint();
+        const timing = {duration:205,easing:'cubic-bezier(.21,.75,.24,1)'};
+        panels.forEach(({image},i)=>{
+          const a = first[i], b = image.getBoundingClientRect();
+          if (!a.width || !b.width) return;
+          const x = a.left-b.left+(a.width-b.width)/2;
+          const y = a.top-b.top+(a.height-b.height)/2;
+          const transform = getComputedStyle(image).transform;
+          motions.push(image.animate([
+            {transform:'translate('+x+'px,'+y+'px) '+transform+' scale('+(a.width/b.width)+')'},
+            {transform}
+          ],timing));
+        });
+        if (wipe) motions.push(wipeLayer.animate([{opacity:0},{opacity:1}],timing));
+        else {
+          // The real divider is hidden immediately and no longer accepts keys.
+          const mark = node('div','comparison-wipe-divider');
+          mark.setAttribute('aria-hidden','true');
+          mark.inert = true;
+          mark.style.cssText = 'pointer-events:none;z-index:2;bottom:auto;height:'+panels[0].stage.clientHeight+'px';
+          strip.append(mark);
+          const fade = mark.animate([{opacity:1},{opacity:0}],{...timing,duration:135});
+          motions.push(fade);
+          void fade.finished.then(()=>mark.remove(),()=>mark.remove());
+        }
       }, { signal });
       divider.addEventListener('pointerdown', event => {
         if (!event.isPrimary || event.button !== 0) return;

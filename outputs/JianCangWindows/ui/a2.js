@@ -258,7 +258,17 @@ function createA2Workspace() {
   }
   function updateFilm(asset, index) {
     const title = byId('a2-viewer-name');
-    title.textContent = title.title = asset.name;
+    if (title.title !== asset.name) {
+      title.title = asset.name;
+      const tail = asset.name.match(/(?:[-_ ]\d{1,5})?(?:\.[a-z0-9]{2,6})$|[-_ ]\d{1,5}$/i)?.[0];
+      if (tail && tail.length < asset.name.length) {
+        const body = document.createElement('span');
+        body.textContent = asset.name.slice(0, -tail.length);
+        const suffix = document.createElement('span');
+        suffix.textContent = tail;
+        title.replaceChildren(body, suffix);
+      } else title.textContent = asset.name;
+    }
     // While leaving, keep the mounted slice in the grid until its last frame.
     if (!filmFlight) film.hidden = !preferences.filmstrip;
     const changed = index !== activeIndex || items !== previewableAssets;
