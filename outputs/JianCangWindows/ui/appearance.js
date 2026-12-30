@@ -20,19 +20,67 @@ window.jiancangAppearance = (() => {
     listeners?.render(theme, following);
   }
 
-  function apply() {
-    paint();
+  let activeReveal;
+  function interruptReveal() {
+    if (!activeReveal) return;
+    activeReveal.skipTransition();
+    activeReveal = undefined;
+    const root = document.documentElement;
+    delete root.dataset.themeReveal;
+    for (const name of ['x', 'y', 'radius']) root.style.removeProperty('--reveal-' + name);
+  }
+
+  function reveal(origin) {
+    interruptReveal();
+    const root = document.documentElement;
+    const target = following ? systemTheme() : manual;
+    if (!origin || root.dataset.theme === target || !document.startViewTransition ||
+        document.hidden || window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)').matches) {
+      paint();
+      return;
+    }
+    const x = Math.max(0, Math.min(innerWidth, origin.left + origin.width / 2));
+    const y = Math.max(0, Math.min(innerHeight, origin.top + origin.height / 2));
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + 2;
+    root.style.setProperty('--reveal-x', x + 'px');
+    root.style.setProperty('--reveal-y', y + 'px');
+    root.style.setProperty('--reveal-radius', radius + 'px');
+    root.dataset.themeReveal = target;
+    // A skipped transition may still invoke its update. Only the latest request owns the DOM.
+    let transition;
+    try {
+      transition = document.startViewTransition(() => {
+        if (activeReveal === transition) paint();
+      });
+    } catch {
+      delete root.dataset.themeReveal;
+      for (const name of ['x', 'y', 'radius']) root.style.removeProperty('--reveal-' + name);
+      paint();
+      return;
+    }
+    activeReveal = transition;
+    transition.ready.catch(() => {});
+    const finish = () => {
+      if (activeReveal !== transition) return;
+      if (root.dataset.theme !== target) paint();
+      interruptReveal();
+    };
+    transition.finished.then(finish, finish);
+  }
+
+  function apply(origin) {
+    reveal(origin);
     // Never pass the resolved system color back as a forced window theme.
     // Release the override when following so WebView2 can report changes.
     const override = following ? null : manual === 'dark';
     nativeUpdate = nativeUpdate.then(() => listeners.setNative(override)).catch(() => {});
   }
 
-  function setManual(theme) {
+  function setManual(theme, origin) {
     if (!['light', 'dark'].includes(theme)) return;
     manual = theme;
     following = false;
-    apply();
+    apply(origin);
     listeners.save();
   }
 
@@ -42,17 +90,18 @@ window.jiancangAppearance = (() => {
     snapshot: () => ({ theme: manual, followSystemTheme: following }),
     bind(callbacks) {
       listeners = callbacks;
-      media.addEventListener('change', () => { if (following) paint(); });
+      media.addEventListener('change', () => { if (following) reveal(); });
       apply();
     },
     setManual,
-    toggle() {
-      setManual(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    toggle(origin) {
+      const current = following ? systemTheme() : manual;
+      setManual(current === 'dark' ? 'light' : 'dark', origin);
     },
-    toggleFollowing() {
-      if (following) return setManual(manual ?? systemTheme());
+    toggleFollowing(origin) {
+      if (following) return setManual(manual ?? systemTheme(), origin);
       following = true;
-      apply();
+      apply(origin);
       listeners.save();
     },
   };

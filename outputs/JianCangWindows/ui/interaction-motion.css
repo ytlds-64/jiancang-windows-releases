@@ -215,3 +215,31 @@
   #recent-searches .recent-search-remove:active { scale:.88; }
 }
 #gallery-count { display:inline-block; font-variant-numeric:tabular-nums; }
+
+/* A selection swaps media, not the geometry or scroll origin of the rail. */
+.preview-panel { overflow-anchor:none; scrollbar-gutter:stable; }
+.preview-panel .preview-stage.is-fitted {
+  height:var(--preview-height-limit);
+  aspect-ratio:auto;
+}
+.preview-panel .inspector-editor:not(.inspector-batch-editor) > .inspector-palette {
+  /* Match swatch height plus both paddings, including narrow inspector widths. */
+  min-height:53px;
+}
+.preview-panel .palette-state { margin-inline-start:auto; color:var(--muted); font-size:12px; }
+.preview-panel .tone-histogram { container:inspector-histogram / inline-size; }
+@container inspector-histogram (width < 264px) {
+  .tone-histogram [role=status] { min-height:calc(2lh + 2px); }
+  .tone-histogram [role=status] span:first-child { flex-basis:100%; }
+}
+.preview-panel .tone-placeholder {
+  width:100%; aspect-ratio:5.6; min-height:42px; max-height:84px;
+  margin:6px 0; border-radius:7px; background:var(--hover);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .preview-panel .inspector-swatch,
+  .preview-panel .tone-histogram[open] > :is(canvas,[role=status]) {
+    animation:inspector-content-in .13s ease-out;
+  }
+  @keyframes inspector-content-in { from { opacity:.55; } }
+}

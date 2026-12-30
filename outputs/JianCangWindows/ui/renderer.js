@@ -6002,7 +6002,11 @@ function inspectorHistogram(asset) {
   const panel = node('details', 'tone-histogram');
   const status = node('div', '', '正在分析…');
   status.setAttribute('role', 'status');
-  panel.append(node('summary', '', '直方图'), status);
+  // Reserve the plot while decoding. Inserting its height later moves every
+  // field below the histogram and can clamp a scrolled inspector twice.
+  const placeholder = node('div', 'tone-placeholder');
+  placeholder.setAttribute('aria-hidden', 'true');
+  panel.append(node('summary', '', '直方图'), placeholder, status);
   let loading = false;
   panel.ontoggle = async () => {
     if (!panel.open || loading) return;
@@ -6139,7 +6143,7 @@ function inspectorHistogram(asset) {
         canvas.style.cursor = rgb ? 'default' : 'pointer';
       };
       mode.onchange();
-      status.before(controls, canvas);
+      placeholder.replaceWith(controls, canvas);
       const percentage = value => {
         const percent = 100 * value / weight;
         return percent > 0 && percent < .1 ? '<0.1%' : percent.toFixed(1) + '%';
@@ -6170,7 +6174,11 @@ function inspectorPalette(asset, indexed) {
   swatches.hidden = true;
   function show(colors) {
     const valid = colors.filter(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)).slice(0, 5);
-    if (!valid.length) return;
+    swatches.removeAttribute('aria-busy');
+    if (!valid.length) {
+      if (!swatches.hidden) swatches.lastElementChild.textContent = '暂不可用';
+      return;
+    }
     swatches.replaceChildren(...valid.map(color => {
       const swatch = node('button', 'inspector-swatch');
       swatch.type = 'button';
@@ -6227,6 +6235,9 @@ function inspectorPalette(asset, indexed) {
   }
   if (indexed?.length) show(indexed);
   else if ((asset.kind === 'image' || asset.extension === 'livp') && (asset.available || asset.thumbnailAvailable)) {
+    swatches.hidden = false;
+    swatches.setAttribute('aria-busy', 'true');
+    swatches.append(node('span', '', '取色盘'), node('span', 'palette-state', '正在取色…'));
     void cachedPalette(asset).then(show);
   }
   return swatches;
@@ -7175,8 +7186,6 @@ function updateInspectorVideoMetadata() {
   const key = JSON.stringify([asset.id, assetContentRevision(asset), asset.sourceRevision]);
   if (frameRate.dataset.probe === key) return;
   frameRate.dataset.probe = key;
-  frameRate.hidden = frameRate.previousElementSibling.hidden = true;
-  bitrate.hidden = bitrate.previousElementSibling.hidden = true;
 
   const current = () => {
     if (!frameRate.isConnected || frameRate.dataset.probe !== key) return false;
@@ -7294,6 +7303,9 @@ function renderInspector() {
   const previousStage = preview.querySelector('.preview-stage');
   const previousMedia = mediaLoads.get(previousStage);
   const sameStageKey = previousStage?.dataset.previewKey === stageKey;
+  // Tag and collection edits do not replace the photo or reset its channel.
+  const previousHistogram = sameStageKey && preview.querySelector('.tone-histogram');
+  const previousPalette = sameStageKey && preview.querySelector('.inspector-palette');
   const refreshPhoto = !sameStageKey && isStillPhoto(asset) && previousMedia?.photo;
   const reuseStage = sameStageKey || refreshPhoto;
   if (!reuseStage) {
@@ -7379,9 +7391,14 @@ function renderInspector() {
     studioButton.onclick = () => openStudio([asset]);
     body.append(studioButton);
   }
-  body.append(inspectorPalette(asset, recognition?.palette ?? (recognition?.primaryColor ? [recognition.primaryColor] : [])));
+  const colors = recognition?.palette ?? (recognition?.primaryColor ? [recognition.primaryColor] : []);
+  const paletteKey = JSON.stringify(colors);
+  const palette = previousPalette && previousPalette.dataset.colors === paletteKey
+    ? previousPalette : inspectorPalette(asset, colors);
+  palette.dataset.colors = paletteKey;
+  body.append(palette);
   if ((asset.kind === 'image' || asset.extension === 'livp') && (asset.available || asset.thumbnailAvailable)) {
-    body.append(inspectorHistogram(asset));
+    body.append(previousHistogram || inspectorHistogram(asset));
   }
   body.append(inspectorEditor(asset, collections, gate, previousCollections));
 
@@ -7414,18 +7431,17 @@ function renderInspector() {
   const isVideo = asset.kind === 'video' && asset.extension !== 'livp';
   if (dimensions || isStillPhoto(asset) || isVideo) {
     const label = node('dt', '', '尺寸');
-    const value = node('dd', '', dimensions);
+    const value = node('dd', '', dimensions || '—');
     value.id = 'inspector-dimensions';
-    label.hidden = value.hidden = !dimensions;
     params.append(label, value);
   }
   addParam('时长', formatDuration(asset.duration));
   if (isVideo) {
     for (const [name, id] of [['帧率', 'inspector-frame-rate'], ['码率', 'inspector-bitrate']]) {
       const title = node('dt', '', name);
-      const value = node('dd');
+      const rate = id === 'inspector-frame-rate' && Number.isFinite(asset.frameRate) && asset.frameRate > 0;
+      const value = node('dd', '', rate ? videoNumbers.format(asset.frameRate) + ' fps' : '—');
       value.id = id;
-      title.hidden = value.hidden = true;
       params.append(title, value);
     }
   }
@@ -7452,9 +7468,7 @@ function renderInspector() {
   else preview.replaceChildren(header, body);
   updateInspectorVideoMetadata();
   if (!sameAsset && !preview.hidden) {
-    motion(body.querySelector('.inspector-editor'), [
-      { opacity: .7, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' },
-    ], 145);
+    motion(body.querySelector('.inspector-field-name'), [{ opacity: .72 }, { opacity: 1 }], 120);
   }
   preview.scrollTop = scrollTop;
   if (focused) {
@@ -7935,8 +7949,10 @@ for (const command of appMenuCommands) {
   command.addEventListener('click', () => {
     const control = byId(command.dataset.appCommand);
     if (control.disabled || control.hidden) return;
+    const themeOrigin = control.id === 'theme-button' ? command.getBoundingClientRect() : null;
     appMenu.hidePopover();
-    control.click();
+    if (themeOrigin) window.jiancangAppearance.toggle(themeOrigin);
+    else control.click();
   });
 }
 
@@ -7995,7 +8011,7 @@ function applyTheme(theme, following) {
 }
 
 function toggleTheme(event) {
-  window.jiancangAppearance.toggle();
+  window.jiancangAppearance.toggle(event.currentTarget.getBoundingClientRect());
   motion(event.currentTarget, [{ transform: 'scale(.86)' }, { transform: 'scale(1)' }], 155);
 }
 

@@ -903,3 +903,31 @@ dialog[open] { animation: dialog-in 155ms cubic-bezier(.2,.72,.3,1); }
 .asset-match-reason { color: var(--muted); font-size: 11px; line-height: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asset-match-reason mark { background: rgba(255, 154, 82, .28); color: inherit; font-weight: 700; border-radius: 2px; }
 .asset-card .asset-list-detail[hidden], .asset-card .asset-info[hidden] { display: none; }
+
+/* Only an explicit appearance change snapshots the workspace. Retain the previous
+   pixels outside the circle, without cross-fading thumbnails or blocking input. */
+:root[data-theme-reveal]::view-transition {
+  pointer-events: none;
+}
+:root[data-theme-reveal]::view-transition-group(root),
+:root[data-theme-reveal]::view-transition-old(root),
+:root[data-theme-reveal]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-reveal]::view-transition-new(root) {
+    animation: shelf-reveal 380ms cubic-bezier(.22,.8,.28,1) both;
+  }
+  :root[data-theme-reveal] :is(#viewer-theme, #theme-button, [data-app-command="theme-button"]) svg {
+    animation: shelf-orbit 320ms cubic-bezier(.22,1,.36,1) both;
+  }
+}
+@keyframes shelf-reveal {
+  from { clip-path: circle(1px at var(--reveal-x) var(--reveal-y)); }
+  to { clip-path: circle(var(--reveal-radius) at var(--reveal-x) var(--reveal-y)); }
+}
+@keyframes shelf-orbit {
+  from { transform: rotate(-32deg) scale(.76); }
+  to { transform: rotate(0) scale(1); }
+}

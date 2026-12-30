@@ -96,7 +96,7 @@
       button.append(mark);
     }
     button.append(element('span', '', '跟随系统外观'), element('span', 'tauri-theme-track'));
-    button.addEventListener('click', () => window.jiancangAppearance.toggleFollowing());
+    button.addEventListener('click', () => window.jiancangAppearance.toggleFollowing(button.getBoundingClientRect()));
     return button;
   }
   const themeSetting = element('label', 'tauri-window-setting', '主题');
@@ -107,7 +107,7 @@
     option.value = value;
     theme.append(option);
   }
-  theme.addEventListener('change', () => window.jiancangAppearance.setManual(theme.value));
+  theme.addEventListener('change', () => window.jiancangAppearance.setManual(theme.value, theme.getBoundingClientRect()));
   themeSetting.append(theme);
   const closeSetting = element('label', 'tauri-window-setting', '关闭主窗口时');
   const mode = element('select');
