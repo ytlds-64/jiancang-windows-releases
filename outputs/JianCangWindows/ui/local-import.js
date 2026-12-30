@@ -912,7 +912,10 @@ window.createImportReceipts = ({ browser, bridge, button, getLibrary, inScope, c
     if (!items.includes(current)) current = items.at(-1);
     const b = focused || current;
     if (owner && (!active(owner) || owner !== b)) hideTools();
+    // Only an explicit dismissal may leave the old library onscreen for a fade.
+    region.inert = !b;
     region.hidden = !b;
+    if (b) region.removeAttribute('data-dismissing');
     if (!b) return;
     const index = items.indexOf(b);
     previous.hidden = next.hidden = !!focused || items.length < 2;
@@ -968,7 +971,10 @@ window.createImportReceipts = ({ browser, bridge, button, getLibrary, inScope, c
     if (i>=0) batches.splice(i,1);
     display();
   }
-  dismiss.onclick = () => forget(current);
+  dismiss.onclick = () => {
+    region.setAttribute('data-dismissing','');
+    forget(current);
+  };
   details.onclick = () => {
     if (current && valid(current)) openQueue(current.id, !!current.result.failed);
   };

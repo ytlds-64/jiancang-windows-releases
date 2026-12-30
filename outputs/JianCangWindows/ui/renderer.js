@@ -18,7 +18,7 @@ const icons = Object.freeze({
   film: 'M3 5h18v14H3zM9 5v14m6-14v14M3 9h6m6 0h6M3 15h6m6 0h6',
   all: 'M4 6h16v13H4zM8 3h8M7 15l3-3 3 3 2-2 2 2',
   star: 'm12 3 2.8 5.6 6.2.9-4.5 4.4 1.1 6.1-5.6-2.9-5.6 2.9 1.1-6.1-4.5-4.4 6.2-.9z',
-  tray: 'M4 8h16l2 8v3H2v-3zM2 16h6l2 2h4l2-2h6',
+  tray: 'M4 5h16l2 10v4H2v-4zM2 14h6l2 2h4l2-2h6',
   trash: 'M4 6h16M9 6V4h6v2m3 0-1 14H7L6 6m4 4v6m4-6v6',
   folder: 'M3 7h7l2 2h9v11H3z',
   folderOpen: 'M3 19V6h7l2 2h8v4M3 19l3-8h16l-3 8z',
@@ -711,6 +711,17 @@ for (const button of tilePresets) {
   button.addEventListener('click', () => applyGalleryLayout({tileSize: Number(button.dataset.tileSize)}));
 }
 
+function syncThumbnailSize(layout, key) {
+  if (preferredSize.valueAsNumber !== layout.tileSize) preferredSize.value = layout.tileSize;
+  for (const button of tilePresets) {
+    const pressed = String(Number(button.dataset.tileSize) === layout.tileSize);
+    if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+  }
+  const reset = byId('gallery-use-default');
+  const hidden = !collectionLayouts.has(key);
+  if (reset.hidden !== hidden) reset.hidden = hidden;
+}
+
 function syncGalleryLayout(layout = galleryLayout()) {
   const key = collectionLayoutKey();
   layoutSelect.value = layout.layout;
@@ -723,17 +734,13 @@ function syncGalleryLayout(layout = galleryLayout()) {
       if (current) layoutRail.style.setProperty('--layout-index', i);
     });
   }
-  preferredSize.value = layout.tileSize;
   byId('thumbnail-controls').hidden = layout.layout === 'list';
-  for (const button of tilePresets) {
-    button.setAttribute('aria-pressed', String(Number(button.dataset.tileSize) === layout.tileSize));
-  }
   byId('tile-gap').value = layout.gap;
   byId('gap-value').value = layout.gap;
   byId('spacing-row').hidden = layout.layout === 'list';
   byId('card-density').value=!layout.captions?'none':preferences.compact?'compact':'detail';
   byId('toggle-captions').setAttribute('aria-pressed', String(layout.captions));
-  byId('gallery-use-default').hidden = !collectionLayouts.has(key);
+  syncThumbnailSize(layout, key);
   layoutSelect.title = key ? '当前集合的显示设置' : '默认图库显示设置';
 }
 
@@ -742,7 +749,10 @@ function applyGalleryLayout(patch, persist = true) {
   if (key) collectionLayouts.update(key, patch);
   else Object.assign(preferences, patch);
   const layout = galleryLayout();
-  syncGalleryLayout(layout);
+  // Input events can arrive faster than the screen refresh rate. Scrubbing
+  // the thumbnail slider shouldn't rewrite menu controls like the gap output.
+  if (patch.tileSize !== undefined && Object.keys(patch).length === 1) syncThumbnailSize(layout, key);
+  else syncGalleryLayout(layout);
   continuous.relayout({ ...projectedLayout(layout), animate: true });
   if (persist) {
     if (key) collectionLayouts.save();

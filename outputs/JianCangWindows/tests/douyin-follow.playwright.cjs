@@ -81,7 +81,13 @@ const errors=[];
     if(opened)await page.evaluate(()=>window.receive({type:'jiancang:collector-toggle'}));
     await page.mouse.down();
     await page.mouse.move(250,294,{steps:3});
-    await page.waitForFunction(()=>window.testCollector?.host.isConnected && window.testCollector.querySelector('.well')?.getBoundingClientRect().height);
+    // The last manual panel can remain painted during its 145 ms exit.
+    // Only the live host is a drop target, and it may open in another position.
+    await page.waitForFunction(()=>{
+      const root=window.testCollector, host=root?.host;
+      return host?.isConnected && !host.inert && host.hasAttribute('data-jiancang-collector') &&
+        root.querySelector('.well')?.getBoundingClientRect().height;
+    });
     if(change)await page.evaluate(()=>document.querySelector('.active [data-e2e=video-desc]').textContent='过渡中的新帖子');
     const point=await page.evaluate(()=>{const r=window.testCollector.querySelector('.well').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]});
     await page.mouse.move(...point,{steps:8});

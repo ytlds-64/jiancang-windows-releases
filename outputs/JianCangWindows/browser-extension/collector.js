@@ -877,6 +877,22 @@
     }
     .receipt .landing { position: absolute; top: -38px; left: -37px; pointer-events: none; }
     @media (prefers-reduced-motion: no-preference) {
+      .panel:not(.quick), .notice { animation: enter 180ms cubic-bezier(.21,.76,.23,1); }
+      .panel:not(.quick) { transform-origin:var(--entry, center) top; }
+      .panel :is(button, input, select) {
+        transition: background-color 145ms cubic-bezier(.2,.74,.23,1), border-color 140ms cubic-bezier(.2,.74,.23,1), scale 115ms cubic-bezier(.32,.05,.2,1);
+      }
+      .panel button:enabled:active { scale:.97; }
+      @supports (interpolate-size:allow-keywords) {
+        .panel :is(.create-form,.batch-panel) {
+          interpolate-size: allow-keywords;
+          transition: height 215ms cubic-bezier(.21,.76,.23,1), opacity 155ms cubic-bezier(.2,.74,.23,1), display 215ms allow-discrete;
+        }
+        .panel :is(.create-form,.batch-panel)[hidden] { height:0; overflow:clip; opacity:0; pointer-events:none; }
+        @starting-style {
+          .panel :is(.create-form,.batch-panel):not([hidden]) { height:0; opacity:0; }
+        }
+      }
       .quick { animation: enter 180ms cubic-bezier(.18,.8,.28,1) both; }
       @keyframes enter { from { opacity: .1; transform: translateY(4px) scale(.97); } to { opacity: 1; transform: none; } }
       .quick .row, .quick .well { transition: background-color 115ms, color 115ms; }
@@ -884,7 +900,7 @@
       .quick .row[data-over] > * { transform: translateX(4px); }
       .quick .row:not([data-over])::after { transform: translateX(4px); }
       .receipt-list { animation: enter 145ms ease-out; }
-      .receipt:not([data-done]) i { animation: spin .8s linear infinite; }
+      .receipt:not([data-done]) i { animation: spin .86s cubic-bezier(.4,.18,.6,.82) infinite; }
       @keyframes spin { to { transform: rotate(360deg); } }
       .receipt[data-done] i { animation: check 200ms ease-out; }
       .receipt[data-done] strong, .receipt[data-done] small { animation: enter 165ms ease-out both; transform-origin: left; }
@@ -968,9 +984,24 @@
 
     function dismiss() {
       clearTimeout(timer);
-      host.remove();
+      dismissSurface(host, notice);
       if (dismissNotice === dismiss) dismissNotice = undefined;
     }
+  }
+
+  // Release hit testing and the active-collector identity synchronously.
+  // The short exit belongs only to this host; reopening cannot remove its successor.
+  function dismissSurface(host, surface) {
+    const remove = () => host.remove();
+    if (host.inert || !host.isConnected || !surface.animate ||
+        matchMedia('(prefers-reduced-motion: reduce)').matches) return remove();
+    host.removeAttribute('data-jiancang-collector');
+    host.inert = true;
+    try {
+      surface.animate([{ opacity:0, translate:'0 5px', scale:.98 }], {
+        duration:145, easing:'cubic-bezier(.38,.04,.38,1)', fill:'forwards'
+      }).finished.then(remove, remove);
+    } catch { remove(); }
   }
 
   function retryDrop(entry) {
@@ -1542,7 +1573,7 @@
           { clipPath: `inset(${top}px 0 ${Math.max(0, bounds.height - 52 - top)}px round 15px)`, opacity: 0 }
         ], { duration: 230, easing: 'cubic-bezier(.21,.76,.22,1)', fill: 'both' })
           .finished.then(() => panel.remove(), () => panel.remove());
-        receipt.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 135, delay: 70, fill: 'both' });
+        receipt.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 135, delay: 70, easing: 'cubic-bezier(.2,.74,.23,1)', fill: 'both' });
         card?.settle(receipt, point);
       } else panel.remove();
       const current = { requestId: payload.requestId, name: payload.name, where: description.textContent };
@@ -1587,7 +1618,7 @@
           if (!list.hidden || shadow.activeElement || receipt.matches(':hover')) return;
           if (!animate) return remove();
           closing = receipt.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-4px)' }],
-            { duration: 150, fill: 'both' });
+            { duration: 150, easing: 'cubic-bezier(.38,.04,.38,1)', fill: 'both' });
           closing.finished.then(remove, () => {});
         }, delay);
       }
@@ -1786,8 +1817,9 @@
     function dismiss(force = false) {
       if (batchRunning && !force) return;
       viewportListeners.abort();
-      host.remove();
       if (collector?.host === host) collector = undefined;
+      if (force) host.remove();
+      else dismissSurface(host, panel);
     }
     close.addEventListener('click', event => { if (event.isTrusted) dismiss(); });
     panel.addEventListener('keydown', event => { if (event.isTrusted && event.key === 'Escape') dismiss(); });

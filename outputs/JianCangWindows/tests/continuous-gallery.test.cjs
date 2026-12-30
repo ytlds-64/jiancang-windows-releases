@@ -9,7 +9,7 @@ const { runInNewContext } = require('node:vm');
 const script = fs.readFileSync(path.join(__dirname, '..', 'ui', 'continuous-gallery.js'), 'utf8');
 const asset = (id, height = 100, importing = false) => ({ id, width: 100, height, importing });
 
-function fixture(assets, { layout = 'masonry', viewportHeight = 120 } = {}) {
+function fixture(assets, { layout = 'masonry', viewportHeight = 120, animationProbe } = {}) {
   const document = { activeElement: null, addEventListener() {} };
   const window = {};
   const frames = [];
@@ -17,7 +17,7 @@ function fixture(assets, { layout = 'masonry', viewportHeight = 120 } = {}) {
   const events = new Map();
   let timeoutId = 0;
   runInNewContext(script, { window, document, ResizeObserver: class { observe() {} },
-    matchMedia: () => ({ matches: true }), requestAnimationFrame: fn => frames.push(fn),
+    getComputedStyle: () => ({ visibility:'visible' }), matchMedia: () => ({ matches: !animationProbe }), requestAnimationFrame: fn => frames.push(fn),
     setTimeout: fn => { timeouts.set(++timeoutId, fn); return timeoutId; },
     clearTimeout: id => timeouts.delete(id),
   });
@@ -26,13 +26,14 @@ function fixture(assets, { layout = 'masonry', viewportHeight = 120 } = {}) {
     style: { setProperty() {} }, getBoundingClientRect: () => ({ top: 0 }) };
   // Three 100px cards with the two 7px gutters used by the desktop gallery.
   const gallery = { clientWidth: 314, style: {}, classList: { toggle() {} }, insertBefore() {},
-    getBoundingClientRect: () => ({ top: -scroller.scrollTop }) };
+    getBoundingClientRect: () => ({ top: -scroller.scrollTop, left: 0 }) };
   const visits = { keys: 0, visible: new Set() };
   const view = window.createContinuousGallery({ gallery, scroller,
     cardKey: item => { visits.keys++; return item.id; }, updateCard() {},
     setCardVisible(element, visible) { visits.visible[visible ? 'add' : 'delete'](element.dataset.assetId); },
     makeCard(item) {
-      return { dataset: { assetId: item.id }, style: { setProperty() {} }, getAttribute() {}, setAttribute() {}, remove() {},
+      const image = animationProbe?.(item);
+      return { querySelector: () => image, dataset: { assetId: item.id }, style: { setProperty(name, value) { this[name] = value; } }, getAttribute() {}, setAttribute() {}, remove() {},
         focus() { document.activeElement = this; } };
     } });
   view.render(assets, { layout, tileSize: 100, captions: false });
@@ -223,4 +224,49 @@ test('collapsed stack falls back to the actual cover when a member occupied the 
      stackCovers:new Map([['60','54']])});
   assert.equal(view.bookmark().id,'54');
   assert.equal(view.bookmark().offset,before.offset);
+});
+
+test('scrubbing within one column count keeps the running image animation and reverses from the actual frame', () => {
+  for (const layout of ['masonry', 'grid']) {
+    const reads = [], animations = [];
+    const image = {
+      getBoundingClientRect() {
+        const size = animations.length ? 125 : 100;
+        reads.push(size);
+        return { left: 0, top: 0, width: size, height: size, bottom: size };
+      },
+      animate(frames, timing) {
+        const motion = {frames, timing, cancel() { this.cancelled = true; }};
+        animations.push(motion);
+        return motion;
+      },
+    };
+    const h = fixture([asset('a')], {layout, animationProbe: () => image});
+    const resize = tileSize => {
+      h.view.relayout({tileSize, animate:true});
+      h.frame();
+    };
+    assert.equal(h.view.renderedCard('a').style['--picture-height'], '100px');
+    resize(115);
+    assert.equal(h.view.renderedCard('a').style['--picture-height'], '153.5px');
+    assert.equal(animations.length, 1);
+    resize(116);
+    assert.equal(animations.length, 1);
+    assert.equal(animations[0].cancelled, undefined);
+    resize(100);
+    assert.equal(animations.length, 2);
+    assert.equal(animations[0].cancelled, true);
+    assert.match(animations[1].timing.easing, /cubic-bezier/);
+    assert.match(animations[1].frames[0].transform, /scale\(1\.25\)/);
+    assert.deepEqual(reads, [100,125], 'measure only the origin, never force a second read after layout');
+    assert.equal(h.view.renderedCard('a').style['--picture-height'], '100px');
+  }
+});
+
+test('justified rows follow the precise slider value even if the column count would be unchanged', () => {
+  const h = fixture([asset('a')], {layout:'rows'});
+  assert.equal(h.gallery.style.height, '100px');
+  h.view.relayout({tileSize:99});
+  h.frame();
+  assert.equal(h.gallery.style.height, '99px');
 });

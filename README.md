@@ -1,11 +1,17 @@
-# 见藏 Windows 0.95.11 源码
+# 见藏 Windows 0.95.12 源码
 
-此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.14、构建与安装打包脚本和自动化测试。
+此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.15、构建与安装打包脚本和自动化测试。
 
 - 桌面端和共用模块位于 `outputs/JianCangWindows/`。
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.12 · 预览联动、动效与搜索性能
+
+- 开关胶片条时大图随可用空间平稳移动，连续点击可中途反向。修正预览工具栏中暂存图标的对齐。
+- 优化图库连续换列时的缩略图移动与定位，统一工具栏、折叠信息、导入回执和采集面板的进出节奏。开启减少动态效果后省略位移动画。
+- 浏览器采集扩展更新至 1.4.15，调整批量采集、创建集合和完成提示的过渡。
 
 ## 0.95.11 · 选片定位、批次整理与只读演示
 

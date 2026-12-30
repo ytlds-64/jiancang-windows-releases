@@ -1,5 +1,7 @@
 /* Overlays stay out of grid geometry so adding a pick never moves a card. */
 .pick-trigger { position: relative; }
+/* Counts never participate in the icon button’s flex gap. */
+.pick-badge:empty { display:none; }
 .pick-trigger[aria-expanded=true], .pick-viewer[aria-pressed=true], .pick-add-selection[aria-pressed=true] {
   color: var(--active-ink); background: var(--accent-tint);
 }
@@ -23,7 +25,7 @@
   opacity:0; visibility:hidden; pointer-events:none; transform:translate(-50%,9px);
   white-space:nowrap; font-size:12px; isolation:isolate;
 }
-.browser.is-viewing:has(#a2-film:not([hidden])) .picking-tray { bottom:102px; }
+.browser.is-viewing:has(#a2-film-toggle[aria-pressed=true]) .picking-tray { bottom:102px; }
 .picking-tray.is-open { opacity:1; visibility:visible; transform:translate(-50%,0); pointer-events:auto; }
 .pick-skin {
   position:absolute; inset:0; z-index:-1; border:1px solid var(--line); border-radius:14px;
@@ -100,8 +102,12 @@
   .picking-tray .pick-remove { opacity:1; pointer-events:auto; width:21px; height:21px; }
 }
 @media (prefers-reduced-motion:no-preference) {
-  .picking-tray { transition:opacity 135ms, transform 200ms cubic-bezier(.2,.75,.24,1), visibility 0s 200ms; }
+  .picking-tray { transition:opacity 135ms var(--jc-glide), transform 200ms var(--jc-glide), visibility 0s 200ms, bottom 255ms cubic-bezier(.34,.06,.2,1); }
   .picking-tray.is-open { transition-delay:0s; }
+  .browser.is-viewing:has(#a2-film-toggle[aria-pressed=true]) .picking-tray {
+    transition-duration:135ms,200ms,0s,290ms;
+    transition-timing-function:var(--jc-glide),var(--jc-glide),ease,cubic-bezier(.21,.76,.23,1);
+  }
   .pick-skin { transition:background-color .12s, border-color .12s, box-shadow .16s; }
   .pick-mark, .picking-tray .pick-remove { transition:opacity .11s, background-color .13s, scale .12s; }
   .picking-tray button:enabled, .pick-viewer, .pick-trigger { transition:scale .10s, background-color .14s; }

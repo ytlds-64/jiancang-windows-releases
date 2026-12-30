@@ -60,10 +60,19 @@ window.createJianCangPickingTray = function ({
   folder.setAttribute('aria-expanded','false');
   const recentKey = 'jiancang.pick.recent-folders';
   let choices = [], recent = [], selectedFolder = 0;
+  // Keep the surface's contents through its exit, but relinquish input now.
+  // A reversal owns the contents again, so a cancelled exit must not clear them.
+  function dismissSurface(panel, contents) {
+    if (panel.hidden) return;
+    panel.inert = panel.hidden = true;
+    const exit = panel.getAnimations?.().find(a => a.transitionProperty === 'display');
+    const clear = () => { if (panel.hidden) contents.replaceChildren(); };
+    if (exit) void exit.finished.then(clear,clear);
+    else clear();
+  }
   function closeFolder(focus = false) {
-    chooser.hidden = true;
+    dismissSurface(chooser, options);
     folder.setAttribute('aria-expanded','false');
-    options.replaceChildren();
     choices = [];
     if (focus) folder.focus({preventScroll:true});
   }
@@ -112,7 +121,7 @@ window.createJianCangPickingTray = function ({
     } catch { recent = []; }
     const rank = entry => recent.indexOf(entry.item.id) < 0 ? 6 : recent.indexOf(entry.item.id);
     choices = destinations([...stash]).sort((a,b) => rank(a) - rank(b));
-    chooser.hidden = false;
+    chooser.inert = chooser.hidden = false;
     folder.setAttribute('aria-expanded','true');
     choose.value = '';
     filterFolders();
@@ -340,12 +349,12 @@ window.createJianCangPickingTray = function ({
   function hideReceipt() {
     clearTimeout(receiptTimer);
     if (status.contains(document.activeElement)) all.focus({preventScroll:true});
-    status.hidden = true;
+    status.inert = status.hidden = true;
     undo.onclick = null;
   }
   function receipt(text, label, revert) {
     hideReceipt();
-    status.hidden = false;
+    status.inert = status.hidden = false;
     message.textContent = text;
     undo.hidden = !revert;
     undo.setAttribute('aria-label', undo.title = label);
@@ -369,8 +378,7 @@ window.createJianCangPickingTray = function ({
     const id = peekId;
     frame.controller?.abort();
     peekId = null;
-    peek.hidden = true;
-    frame.replaceChildren();
+    dismissSurface(peek, frame);
     if (id) previews.get(id)?.tile.setAttribute('aria-pressed', 'false');
     if (id && focus) focusTile(ids.indexOf(id));
   }
@@ -413,7 +421,7 @@ window.createJianCangPickingTray = function ({
     } else frame.append(fallback);
     const tile = previews.get(id)?.tile;
     tile?.setAttribute('aria-pressed', 'true');
-    peek.hidden = false;
+    peek.inert = peek.hidden = false;
     if (tile && !reduced.matches) {
       const rect = tile.getBoundingClientRect(), end = peek.getBoundingClientRect();
       peek.style.transformOrigin = Math.max(0, Math.min(end.width, rect.x + rect.width / 2 - end.x)) + 'px 100%';

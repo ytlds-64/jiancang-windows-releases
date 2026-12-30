@@ -256,7 +256,9 @@
         play(tab.querySelector('svg') || tab, [{ opacity:.58, translate:(from.x<to.x?'-4':'4')+'px 0' },{ opacity:1, translate:'0 0' }],155);
     });
   },true);
+  const nativeDisclosure = typeof CSS !== 'undefined' && CSS.supports('interpolate-size:allow-keywords') && CSS.supports('selector(details::details-content)');
   document.addEventListener('toggle', event => {
+    if (nativeDisclosure) return;
     const d = event.target;
     if (d instanceof HTMLDetailsElement && d.open && d.closest('dialog,.preview-panel,.sidebar')) {
       for (const child of [...d.children].slice(1,9)) enter(child);

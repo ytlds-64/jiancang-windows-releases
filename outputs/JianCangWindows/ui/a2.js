@@ -63,10 +63,6 @@ function createA2Workspace() {
         }
       }
     }
-    if (!side) {
-      if (shown()) motion(panel, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], 185);
-      return;
-    }
     if (reduceMotion.matches) return;
     const entering = shown();
     const box = entering ? panel.getBoundingClientRect() : home;
@@ -115,6 +111,7 @@ function createA2Workspace() {
     for (const panel of flights.keys()) clearFlight(panel);
     mediaMotion?.cancel();
     mediaMotion = null;
+    if (filmFlight) settleFilm();
   }
   reduceMotion.addEventListener('change', finishPanels);
   window.addEventListener('resize', finishPanels);
@@ -203,6 +200,7 @@ function createA2Workspace() {
   }
   const film = byId('a2-film');
   const filmToggle = byId('a2-film-toggle');
+  let filmFlight;
   const pitch = 68;
   const track = node('div', 'a2-track');
   film.append(track);
@@ -261,7 +259,8 @@ function createA2Workspace() {
   function updateFilm(asset, index) {
     const title = byId('a2-viewer-name');
     title.textContent = title.title = asset.name;
-    film.hidden = !preferences.filmstrip;
+    // While leaving, keep the mounted slice in the grid until its last frame.
+    if (!filmFlight) film.hidden = !preferences.filmstrip;
     const changed = index !== activeIndex || items !== previewableAssets;
     const animate = activeIndex >= 0 && index !== activeIndex;
     activeIndex = index;
@@ -273,24 +272,64 @@ function createA2Workspace() {
     }
     scheduleFilm();
   }
-  function clearFilm() {
-    mediaMotion?.cancel();
+  function releaseFrames() {
     cancelAnimationFrame(frame);
     frame = undefined;
     first = last = activeIndex = -1;
     items = null;
     track.replaceChildren();
   }
+  function stopFilmFlight() {
+    const previous = filmFlight;
+    filmFlight = null;
+    previous?.cancel();
+  }
+  function settleFilm() {
+    stopFilmFlight();
+    film.hidden = !preferences.filmstrip;
+    film.inert = false;
+    if (film.hidden) releaseFrames();
+  }
+  function clearFilm() {
+    mediaMotion?.cancel();
+    stopFilmFlight();
+    film.inert = false;
+    releaseFrames();
+  }
   filmToggle.addEventListener('click', () => {
-    if (!viewer) return;
-    preferences.filmstrip = !preferences.filmstrip;
-    filmToggle.setAttribute('aria-pressed', String(preferences.filmstrip));
+    if (!viewer || viewer.closing) return;
+    const opening = !preferences.filmstrip;
+    // Sample before cancelling. The animation owns the space in the viewer grid,
+    // not a bitmap of the picture: the viewport, pan limits, video controls and
+    // photo all follow the same edge, including when a flight is reversed.
+    const from = film.hidden ? 0 : 1 + parseFloat(getComputedStyle(film).marginBottom) / Math.max(1, film.offsetHeight);
+    stopFilmFlight();
+    preferences.filmstrip = opening;
+    filmToggle.setAttribute('aria-pressed', String(opening));
     savePreferences();
-    changeLayout(film, () => {
-      clearFilm();
-      updateFilm(currentViewerAsset(), previewIndices.get(viewer.assetId));
-    });
     viewerViewport.focus({ preventScroll: true });
+    if (opening) {
+      updateFilm(currentViewerAsset(), previewIndices.get(viewer.assetId));
+      if (frame != null) cancelAnimationFrame(frame);
+      renderSlice();
+    }
+    film.inert = !opening;
+    const to = Number(opening), height = film.offsetHeight;
+    const distance = Math.abs(to - from);
+    if (reduceMotion.matches || !height || height * distance < 1) {
+      settleFilm();
+      updateViewerGeometry();
+      return;
+    }
+    const state = p => ({ marginBottom: (p - 1) * height + 'px', opacity: .38 + .62 * p });
+    const flight = film.animate([state(from), state(to)], {
+      duration: Math.max(92, (opening ? 290 : 255) * Math.sqrt(distance)),
+      easing: opening ? 'cubic-bezier(.21,.76,.23,1)' : 'cubic-bezier(.34,.06,.2,1)',
+      fill: 'both'
+    });
+    filmFlight = flight;
+    const done = () => { if (filmFlight === flight) settleFilm(); };
+    void flight.finished.then(done, done);
   });
   film.addEventListener('scroll', scheduleFilm, { passive: true });
   new ResizeObserver(() => {

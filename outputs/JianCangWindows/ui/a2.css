@@ -286,7 +286,7 @@ body[data-windows-caption] .viewer { grid-template-rows: auto minmax(0,1fr) auto
   #sync-health[aria-busy="true"] #sync-health-title::after {
     display: inline-block; width: .8em; height: .8em; margin-inline-start: .55em; content: "";
     border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent;
-    animation: health-progress .75s linear infinite;
+    animation: health-progress 1.05s var(--jc-switch) infinite;
   }
 }
 @keyframes health-progress { to { rotate: 1turn; } }

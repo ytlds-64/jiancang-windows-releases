@@ -234,6 +234,8 @@ const { pathToFileURL } = require('node:url');
     await choose.press('Enter');
     assert.equal(await choose.isVisible(),true);
     await choose.press('Escape');
+    assert.ok(await choose.evaluate(el => el.parentElement.closest('.pick-destinations').inert));
+    await choose.waitFor({state:'hidden',timeout:1500});
     assert.equal(await choose.isVisible(),false);
     await tray.locator('.pick-folder').click();
     await choose.fill('拍摄');

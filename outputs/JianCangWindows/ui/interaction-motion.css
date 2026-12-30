@@ -283,3 +283,88 @@ body.in-viewer .preview-panel .preview-stage { --preview-height-limit:clamp(90px
   }
   .preview-panel details.info[open] > dl { animation:inspector-content-in 135ms ease-out; }
 }
+
+/* Only animate the parts that change. Keep the gallery's recycled cells,
+   direct manipulation and the media timebase out of these surface rules. */
+@media (prefers-reduced-motion:no-preference) {
+  :root {
+    --jc-switch:cubic-bezier(.32,.05,.2,1);
+    --jc-dismiss:cubic-bezier(.38,.04,.38,1);
+  }
+  .a2-frame {
+    transition: border-color 160ms var(--jc-glide), background-color 155ms var(--jc-glide),
+                color 135ms var(--jc-glide), scale 130ms var(--jc-switch);
+  }
+  .a2-frame img { transition:scale 205ms var(--jc-reach), opacity 160ms var(--jc-glide); }
+  .a2-frame:enabled:hover img { scale:1.035; }
+  .a2-frame:enabled:active img { scale:.97; }
+  #a2-film-toggle[aria-pressed=true] svg { animation:jc-frame-settle 240ms var(--jc-reach); }
+  @keyframes jc-frame-settle { from {scale:.87; translate:0 2px;} to {scale:1;translate:0 0;} }
+
+  /* No per-row keyframes: tab lists and collection matches can be rebuilt
+     while typing. Preserve keyboard focus outlines throughout. */
+  :is(.desk-tab,.collection-finder-list [role=option],.asset-filter-tag,.asset-filter-chip,
+      .curation-modes button,.pick-destinations button,.scene-line button,.pick-folder) {
+    transition:color 135ms var(--jc-glide),background-color 165ms var(--jc-glide),
+      border-color 145ms var(--jc-glide),scale 130ms var(--jc-switch);
+  }
+  :is(.desk-tab-close,.desk-tab-add,.asset-filter-chip,.scene-line button,.desktop-video-controls button,
+      .collection-menu button,.app-menu button,.pick-preview-tools button,.show-bar button):enabled:active {
+    scale:.96;
+  }
+  :is(.desktop-video-controls,.show-bar,.collection-menu,.app-menu,#workspace-tabs,.pick-preview-tools)
+    button:enabled {
+    transition:color 130ms var(--jc-glide),background-color 155ms var(--jc-glide),
+      border-color 145ms var(--jc-glide),scale 125ms var(--jc-switch);
+  }
+  .desktop-audio-mark, .pick-badge:not(:empty), .show-hint:not(:empty) {
+    animation:jc-glyph-in 190ms var(--jc-reach);
+  }
+  @keyframes jc-glyph-in { from { opacity:0; scale:.88; } }
+  .a2-libraries > summary svg { transition:transform 175ms var(--jc-reach); }
+
+  /* Only floating surfaces can remain painted after dismissal. Disable hit
+     testing immediately; nothing occupies space in the list beneath. */
+  @supports (transition-behavior:allow-discrete) {
+    :is(.import-receipt,.local-drop-target,.desktop-video-seek-preview,
+        .picking-tray .pick-preview,.picking-tray .pick-receipt,.picking-tray .pick-destinations) {
+      transform-origin:center bottom;
+      animation:none;
+      transition:opacity 145ms var(--jc-glide),scale 205ms var(--jc-reach),
+        bottom 205ms var(--jc-glide),display 145ms allow-discrete;
+    }
+    :is(.import-receipt,.local-drop-target,.desktop-video-seek-preview,
+        .picking-tray .pick-preview,.picking-tray .pick-receipt,.picking-tray .pick-destinations)[hidden] {
+      pointer-events:none;opacity:0;scale:.98;
+      transition:opacity 125ms var(--jc-dismiss),scale 135ms var(--jc-dismiss),display 135ms allow-discrete;
+    }
+    .import-receipt[hidden]:not([data-dismissing]) { transition:none; }
+    @starting-style {
+      :is(.import-receipt,.local-drop-target,.desktop-video-seek-preview,
+          .picking-tray .pick-preview,.picking-tray .pick-receipt,.picking-tray .pick-destinations):not([hidden]) {
+        opacity:0;scale:.976;
+      }
+    }
+  }
+
+  /* Native disclosure semantics (including keyboard toggling) are preserved.
+     Animate one container, not every field or each histogram channel. */
+  @supports (interpolate-size:allow-keywords) and selector(details::details-content) {
+    :is(.a2-organize,.a2-libraries,.preview-panel details,dialog details)::details-content {
+      interpolate-size:allow-keywords;
+      block-size:0;
+      overflow:clip;
+      opacity:0;
+      transition:block-size 195ms var(--jc-switch),opacity 140ms var(--jc-dismiss),
+        content-visibility 195ms allow-discrete;
+    }
+    :is(.a2-organize,.a2-libraries,.preview-panel details,dialog details)[open]::details-content {
+      block-size:auto;
+      opacity:1;
+      transition:block-size 230ms var(--jc-reach),opacity 165ms var(--jc-glide),
+        content-visibility 230ms allow-discrete;
+    }
+    .preview-panel details[open] > :not(summary,select),
+    .preview-panel details.info[open] > dl { animation:none; }
+  }
+}

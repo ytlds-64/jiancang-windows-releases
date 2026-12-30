@@ -97,7 +97,7 @@ dialog.pick-sheet[open] {
 .sheet-review-controls button { flex:none; }
 .pick-sheet.is-presenting :is(.sheet-bottom,.sheet-missing) { display:none; }
 @media (prefers-reduced-motion:no-preference) {
-  .sheet-meter { transition:transform .14s linear; }
+  .sheet-meter { transition:transform .16s var(--jc-glide); }
   .sheet-audit:not([hidden]),.sheet-undo:not([hidden]) { animation:sheet-show .17s ease-out; }
   .sheet-missing:focus { animation:sheet-locate .28s ease-out; }
   @keyframes sheet-locate { from { outline-offset:8px; } }
