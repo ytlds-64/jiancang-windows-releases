@@ -21,17 +21,19 @@ window.jiancangAppearance = (() => {
   }
 
   let activeReveal;
-  function interruptReveal() {
-    if (!activeReveal) return;
-    activeReveal.skipTransition();
+  function clearReveal() {
     activeReveal = undefined;
     const root = document.documentElement;
+    delete root.dataset.themePainting;
     delete root.dataset.themeReveal;
     for (const name of ['x', 'y', 'radius']) root.style.removeProperty('--reveal-' + name);
   }
 
   function reveal(origin) {
-    interruptReveal();
+    if (activeReveal) {
+      activeReveal.skipTransition();
+      clearReveal();
+    }
     const root = document.documentElement;
     const target = following ? systemTheme() : manual;
     if (!origin || root.dataset.theme === target || !document.startViewTransition ||
@@ -46,6 +48,7 @@ window.jiancangAppearance = (() => {
     root.style.setProperty('--reveal-y', y + 'px');
     root.style.setProperty('--reveal-radius', radius + 'px');
     root.dataset.themeReveal = target;
+    root.dataset.themePainting = '';
     // A skipped transition may still invoke its update. Only the latest request owns the DOM.
     let transition;
     try {
@@ -53,17 +56,19 @@ window.jiancangAppearance = (() => {
         if (activeReveal === transition) paint();
       });
     } catch {
-      delete root.dataset.themeReveal;
-      for (const name of ['x', 'y', 'radius']) root.style.removeProperty('--reveal-' + name);
+      clearReveal();
       paint();
       return;
     }
     activeReveal = transition;
-    transition.ready.catch(() => {});
+    const resumeMotion = () => {
+      if (activeReveal === transition) delete root.dataset.themePainting;
+    };
+    transition.ready.then(resumeMotion, resumeMotion);
     const finish = () => {
       if (activeReveal !== transition) return;
       if (root.dataset.theme !== target) paint();
-      interruptReveal();
+      clearReveal();
     };
     transition.finished.then(finish, finish);
   }

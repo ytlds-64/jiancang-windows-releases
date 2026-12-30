@@ -49,9 +49,15 @@ const { pathToFileURL } = require('node:url');
           await window.transitions[0].ready;
           const root=document.documentElement;
           const animation=root.getAnimations({subtree:true}).find(a=>a.animationName==='shelf-reveal');
-          return [animation?.effect.getTiming().duration,parseFloat(root.style.getPropertyValue('--reveal-x'))];
+          const sidebar = document.querySelector('.sidebar');
+          return [animation?.effect.getTiming().duration,parseFloat(root.style.getPropertyValue('--reveal-x')),
+            getComputedStyle(sidebar).backgroundColor, document.querySelector('#app-menu').getClientRects().length];
         });
         assert.equal(actual[0],380);
+        assert.equal(actual[3],0);
+        await settle();
+        assert.equal(actual[2],await page.locator('.sidebar').evaluate(el=>getComputedStyle(el).backgroundColor));
+        assert.equal(await page.evaluate(()=>document.documentElement.hasAttribute('data-theme-painting')),false);
         assert.ok(Math.abs(actual[1]-(rect.x+rect.width/2))<2);
       } else assert.equal(await page.evaluate(()=>window.transitions.length),0);
       assert.deepEqual(await settle(),['dark','','']);

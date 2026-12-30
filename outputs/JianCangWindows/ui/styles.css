@@ -904,6 +904,14 @@ dialog[open] { animation: dialog-in 155ms cubic-bezier(.2,.72,.3,1); }
 .asset-match-reason mark { background: rgba(255, 154, 82, .28); color: inherit; font-weight: 700; border-radius: 2px; }
 .asset-card .asset-list-detail[hidden], .asset-card .asset-info[hidden] { display: none; }
 
+/* Capture a settled palette, never half-interpolated text or a closing menu.
+   Restore normal control transitions as soon as both root images are ready. */
+:root[data-theme-painting] *,
+:root[data-theme-painting] *::before,
+:root[data-theme-painting] *::after {
+  transition: none !important;
+}
+:root[data-theme-painting] #app-menu:not(:popover-open) { display: none !important; }
 /* Only an explicit appearance change snapshots the workspace. Retain the previous
    pixels outside the circle, without cross-fading thumbnails or blocking input. */
 :root[data-theme-reveal]::view-transition {
