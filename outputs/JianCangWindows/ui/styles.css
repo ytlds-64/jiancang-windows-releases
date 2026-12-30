@@ -583,7 +583,6 @@ button.collection-toggle:hover { background: var(--hover); }
 .preview-stage.is-fitted:has(> :is(.live-photo, .offline-preview, video)) { min-width: min(100%, 150px); }
 .preview-stage > :is(img, canvas[data-preview-seed]) { grid-area: 1 / 1; }
 .preview-stage > .inspector-photo-underlay { z-index: -1; }
-.inspector-photo-loading { position: absolute; inset: auto 8px 8px auto; padding: 3px 8px; border-radius: 4px; background: var(--paper); color: var(--ink); pointer-events: none; font-size: 12px; }
 .in-viewer:not([data-windows-caption]) .preview-stage { --preview-height-limit: clamp(120px, 25vh, 215px); }
 .preview-stage :is(img, video, canvas[data-preview-seed]), .viewer-media :is(img, video) { display: block; width: 100%; height: 100%; min-width: 0; min-height: 0; object-fit: contain; }
 .preview-stage video, .viewer-media video { background: transparent; }

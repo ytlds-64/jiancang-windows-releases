@@ -14,6 +14,7 @@ async function render(container,width=308) {
   const css = Array.from(read('index.html').matchAll(/<link rel="stylesheet" href="\.\/([\w.-]+\.css)"/g), m=>read(m[1])).join('\n');
   await container.addStyleTag({content:css+'\nbody{display:block;background:var(--rail)}'});
   const source=read('renderer.js');
+  await container.addScriptTag({content:read('inspector-color-motion.js')});
   await container.addScriptTag({content:extract(source,'node','glyph')+extract(source,'makePhoto','cardImage')+
     'function assetURL(t,url){return url;}\n'+extract(source,'inspectorHistogram','inspectorPalette')});
   await container.evaluate(w=>{

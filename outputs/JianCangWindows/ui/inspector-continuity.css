@@ -1,0 +1,19 @@
+.preview-panel .inspector-body:not(.inspector-selection) { position:relative; }
+.detail-outgoing-photo {
+  position:absolute; z-index:1; display:block; pointer-events:none; object-fit:contain;
+  user-select:none; border-radius:5px;
+}
+.preview-panel .preview-stage[aria-busy=true]::after {
+  content:''; pointer-events:none; position:absolute; inset:auto 32% 3px; height:2px;
+  border-radius:2px; background:currentColor; opacity:.19;
+}
+@media (prefers-reduced-motion:no-preference) {
+  .preview-panel .preview-stage[aria-busy=true]::after {
+    animation:detail-photo-wait .95s cubic-bezier(.42,0,.58,1) infinite alternate;
+  }
+  @keyframes detail-photo-wait {
+    from { transform:scaleX(.2); opacity:.12; }
+    to { transform:scaleX(.85); opacity:.3; }
+  }
+}
+.preview-panel .a2-metrics dd { font-variant-numeric:tabular-nums; }

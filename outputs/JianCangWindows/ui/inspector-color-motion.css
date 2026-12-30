@@ -1,0 +1,27 @@
+/* When switching images use a single color/shape interpolation. Replaying
+   the generic entrance effect would dim the entire diagram on every click. */
+.preview-panel .tone-histogram.has-color-frame[open] > :is(canvas,[role=status]),
+.preview-panel .inspector-palette.has-color-frame .inspector-swatch { animation:none; }
+:where(.tone-histogram) [role=status] { min-height:1lh; }
+.inspector-palette .inspector-color-seed {
+  display:block; pointer-events:none; min-width:0; flex:0 1 37px;
+  width:clamp(21px,2.7vw,37px); aspect-ratio:1; border-radius:8px;
+  border:1px solid color-mix(in srgb,var(--line) 50%,transparent);
+}
+.inspector-palette .inspector-color-tail {
+  display:flex; pointer-events:none; flex:0 1 auto; gap:5px; min-width:0;
+  transform-origin:right center;
+}
+.inspector-palette .inspector-color-label {
+  white-space:nowrap; margin-right:auto; font-weight:550; color:var(--ink);
+  font-size:var(--inspector-text-size,14px);
+}
+.tone-histogram [aria-hidden=true] { pointer-events:none; user-select:none; }
+@media (prefers-reduced-motion:no-preference) {
+  /* A slow/network decode must not leave a stale analysis visible indefinitely. */
+  .preview-panel .tone-histogram.has-color-frame[open][aria-busy=true] > [aria-hidden=true],
+  .preview-panel .inspector-palette[aria-busy=true] .inspector-color-seed {
+    animation:inspector-color-wait 180ms cubic-bezier(.32,0,.25,1) 280ms forwards;
+  }
+  @keyframes inspector-color-wait { to { opacity:0; } }
+}

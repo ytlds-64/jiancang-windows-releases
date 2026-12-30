@@ -59,10 +59,18 @@ const path=require('node:path');
           else if (n==='toggle') document.getElementById('toggle-inspector').click();
           else document.querySelector('#asset-grid [data-asset-id$="'+n+'"].asset-card').click();
           const y=sel=>panel.querySelector(sel)?.getBoundingClientRect().top;
+          // Check layout and composited movement independently. A transition
+          // may move the painted row, never its reserved layout position.
+          const dy=sel=>{
+            const el=panel.querySelector(sel);
+            const t=el&&getComputedStyle(el).transform;
+            return !t || t==='none' ? 0 : new DOMMatrixReadOnly(t).m42;
+          };
           function frame(){
             const box=panel.getBoundingClientRect();
             frames.push({x:box.x,width:box.width,header:y('.preview-head'),title:y('#inspector-name'),
-              metrics:y('.a2-metrics'),rating:y('.a2-rate'),info:y('.info'),scroll:panel.scrollTop,
+              metrics:y('.a2-metrics'),rating:y('.a2-rate')-dy('.a2-rate'),info:y('.info')-dy('.info'),
+              ratingShift:dy('.a2-rate'),infoShift:dy('.info'),scroll:panel.scrollTop,
               moving:panel.classList.contains('panel-sliding'),id:panel.dataset.inspectedAsset?.slice(-1)});
             if (performance.now()-start>=ms) resolve(frames);
             else requestAnimationFrame(frame);
@@ -82,6 +90,13 @@ const path=require('node:path');
           if(!values.length){problems.push(n+' missing '+k); continue;}
           delta[k]=+(Math.max(...values)-Math.min(...values)).toFixed(2);
           if(delta[k]>1) problems.push(n+' '+k+' moved '+delta[k]+'px');
+        }
+        for (const k of ['ratingShift','infoShift']) {
+          const shifts=frames.map(f=>Math.abs(f[k]));
+          if(shifts.at(-1)>.1) problems.push(n+' unfinished '+k);
+          if(reducedMotion==='reduce' && shifts.some(v=>v>.1)) problems.push(n+' reduced '+k);
+          if(reducedMotion==='no-preference' && (n===5||n===6) &&
+             !shifts.some(v=>v>1 && v<Math.max(...shifts)-1)) problems.push(n+' missing interpolation '+k);
         }
         if(frames.some(f=>f.moving)) problems.push('unrequested slide');
         if(typeof n==='number'&&frames.at(-1).id!==String(n)) problems.push('wrong selection '+n);

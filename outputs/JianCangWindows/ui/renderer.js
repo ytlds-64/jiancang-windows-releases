@@ -4842,10 +4842,34 @@ function isStillPhoto(asset) { return asset.kind === 'image' && asset.extension 
 function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
   const originalURL = assetURL('original', asset);
   const thumbnailURL = assetURL('thumbnail', asset);
+  if (element !== viewerMedia) {
+    const seed=displayed?.dataset.previewPhotoId===asset.id ? displayed : photoSeed(asset,false);
+    const ratio=mediaRatio(asset.width,asset.height);
+    if (ratio) {
+      element.classList.add('is-fitted');
+      element.style.setProperty('--preview-ratio',ratio);
+    }
+    ticket.loadingPrevious = !seed;
+    window.inspectorContinuity.photo(element,asset,seed,originalURL,thumbnailURL,{
+      active:()=>mediaLoads.get(element)===ticket,
+      read:(url,loaded,failed)=>loadImageSources(makePhoto(asset.name),[url],{decoded:true,loaded,failed}),
+      ready:(img,full)=>{
+        ticket.loadingPrevious = false;
+        if (full && !ratio && originalImageFormats.has(asset.extension)) updateInspectorDimensions(asset,img);
+        onMediaChange?.(img);
+      },
+      failed:()=>{
+        ticket.loadingPrevious = false;
+        element.closest('.inspector-body')?.querySelector('.detail-outgoing-photo')?.remove();
+        element.replaceChildren(retryMessage('image','暂时无法预览。可以导出原件，或在资源管理器中查看。',asset));
+        onMediaChange?.(null);
+      }
+    });
+    return;
+  }
   const image = makePhoto(asset.name);
   image.dataset.previewPhotoId = asset.id;
-  const isViewer = element === viewerMedia;
-  const changingPage = isViewer && viewer?.pageDirection;
+  const changingPage = viewer?.pageDirection;
   const warmURL = warmPhotos.has(originalURL) ? originalURL : thumbnailURL;
   const warmed = changingPage && warmPhotos.get(warmURL);
   const ready = warmed?.complete && warmed.naturalWidth && warmed.dataset.decoded;
@@ -4854,21 +4878,14 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
     warmed.dataset.previewPhotoId=asset.id;
     warmed.alt=asset.name;warmed.draggable=false;
   }
-  const seed = ready ? warmed : displayed?.dataset.previewPhotoId === asset.id ? displayed : photoSeed(asset, isViewer) || displayed;
-  const loadingPrevious = seed && seed.dataset.previewPhotoId !== asset.id;
-  const underlay = isViewer ? 'viewer-photo-underlay' : 'inspector-photo-underlay';
-  const loading = loadingPrevious ? node('div', 'inspector-photo-loading', '正在读取图片…') : null;
-  ticket.loadingPrevious = !!loading;
+  const seed = ready ? warmed : displayed ?? photoSeed(asset, true);
+  const underlay = 'viewer-photo-underlay';
   if (seed) {
     for (const animation of seed.getAnimations()) animation.cancel();
     seed.classList.remove(underlay);
   }
   if (element.firstElementChild !== seed || element.childElementCount !== 1) {
     element.replaceChildren(seed || mediaMessage('image', '正在读取图片…'));
-  }
-  if (loading) {
-    loading.setAttribute('role', 'status');
-    element.append(loading);
   }
   if (seed) onMediaChange?.(seed);
   if(ready && warmURL===originalURL)return;
@@ -4880,8 +4897,6 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
         image.dataset.previewOriginal = 'true';
         updateInspectorDimensions(asset, image);
       }
-      ticket.loadingPrevious = false;
-      loading?.remove();
       if (seed && !changingPage && !reduceMotion.matches) {
         seed.classList.add(underlay);
         image.style.opacity = '0';
@@ -4896,11 +4911,10 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
       }
       element.replaceChildren(image);
       onMediaChange?.(image);
-      if (!seed && isViewer && !changingPage) motion(image, [{ opacity: 0.35 }, { opacity: 1 }], 125);
+      if (!seed && !changingPage) motion(image, [{ opacity: 0.35 }, { opacity: 1 }], 125);
     },
     failed: () => {
-      if (mediaLoads.get(element) !== ticket || (seed && !loadingPrevious)) return;
-      ticket.loadingPrevious = false;
+      if (mediaLoads.get(element) !== ticket || seed) return;
       element.replaceChildren(retryMessage('image', '暂时无法预览。可以导出原件，或在资源管理器中查看。', asset));
       onMediaChange?.(null);
     },
@@ -4908,6 +4922,7 @@ function mountPhoto(element, asset, onMediaChange, ticket, displayed) {
 }
 
 function disposeDocumentPreview(element) {
+  window.inspectorContinuity.clear(element);
   livePhotoPlayers.get(element)?.stop({ quiet: true });
   livePhotoPlayers.delete(element);
   window.disposeJianCangTextPreview(element);
@@ -4921,9 +4936,8 @@ function mountMedia(element, asset, onMediaChange) {
   const previous = mediaLoads.get(element);
   const photo = isStillPhoto(asset);
   const samePhoto = previous?.assetId === asset.id;
-  const keepVisible = samePhoto || (element.classList.contains('preview-stage') && asset.available);
-  const visible = photo && previous?.photo && keepVisible ? displayedPhoto(element) : null;
-  const displayed = visible && (asset.available || visible.dataset.previewPhotoId === asset.id) ? visible : null;
+  const visible = photo && previous?.photo && samePhoto ? displayedPhoto(element) : null;
+  const displayed = visible?.dataset.previewPhotoId === asset.id ? visible : null;
   disposeDocumentPreview(element);
   const ticket = { assetId: asset.id, photo };
   mediaLoads.set(element, ticket);
@@ -6118,152 +6132,141 @@ function openStudio(initial){
   status.textContent='拖动参考图框选 · 每次分析当前范围 200 项 · 视频按时长取三帧';
 }
 
-function inspectorHistogram(asset) {
+function inspectorHistogram(asset, frame) {
   const panel = node('details', 'tone-histogram');
-  const status = node('div', '', '正在分析…');
+  const status = node('div');
   status.setAttribute('role', 'status');
-  // Reserve the plot while decoding. Inserting its height later moves every
-  // field below the histogram and can clamp a scrolled inspector twice.
   const placeholder = node('div', 'tone-placeholder');
   placeholder.setAttribute('aria-hidden', 'true');
-  panel.append(node('summary', '', '直方图'), placeholder, status);
-  let loading = false;
+  const canvas = node('canvas');
+  canvas.width = 768;
+  canvas.height = 144;
+  canvas.setAttribute('role', 'img');
+  const ctx = canvas.getContext('2d');
+  const paths = new Map();
+  const {keys, colors} = inspectorColorMotion;
+  let result, loading = false;
+  const labels = ['红色','绿色','蓝色','亮度'];
+  const controls = node('div', 'tone-channels');
+  controls.setAttribute('role', 'group');
+  controls.setAttribute('aria-label', '独显通道，再点恢复 RGB');
+  const mode = node('select');
+  mode.setAttribute('aria-label', '直方图通道');
+  mode.append(new Option('RGB', 'rgb'), ...keys.map((key, i) => new Option(labels[i], key)));
+  mode.value = frame?.mode || 'rgb';
+  function selectChannel(key) {
+    mode.value = mode.value === key ? 'rgb' : key;
+    mode.onchange();
+  }
+  const dots = keys.slice(0,3).map((key, i) => {
+    const dot = node('button', 'tone-dot');
+    dot.type = 'button';
+    dot.dataset.channel = key;
+    dot.style.setProperty('--tone', colors[i]);
+    dot.setAttribute('aria-label', '独显' + labels[i] + '通道');
+    dot.onclick = () => selectChannel(key);
+    return dot;
+  });
+  controls.append(...dots, mode);
+  // Hit the actual filled paths in canvas coordinates, including at non-integer DPI.
+  function channelAt(event) {
+    if (!result) return null;
+    if (mode.value !== 'rgb') return 'rgb';
+    const rect = canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * canvas.width / rect.width;
+    const y = (event.clientY - rect.top) * canvas.height / rect.height;
+    let best = null, top = -1;
+    for (const [key, path] of paths) {
+      if (!ctx.isPointInPath(path, x, y)) continue;
+      // At an overlap choose the closest upper edge above the pointer.
+      let low = 0, high = y;
+      while (high - low > .125) {
+        const mid = (low + high) / 2;
+        if (ctx.isPointInPath(path, x, mid)) high = mid;
+        else low = mid;
+      }
+      if (high > top) { best = key; top = high; }
+    }
+    return best;
+  }
+  canvas.onclick = event => {
+    const key = channelAt(event);
+    if (key) selectChannel(key);
+  };
+  canvas.onpointermove = event => {
+    const key = channelAt(event);
+    canvas.style.cursor = key ? 'pointer' : 'default';
+    canvas.title = !key ? '' : key === 'rgb' ? '恢复 RGB' : '独显' + labels[keys.indexOf(key)] + '通道';
+  };
+
+  function setMode() {
+    dots.forEach((dot, i) => {
+      const active = keys[i] === mode.value;
+      dot.setAttribute('aria-pressed', String(active));
+      dot.title = active ? '恢复 RGB' : dot.getAttribute('aria-label');
+    });
+    const rgb = mode.value === 'rgb';
+    canvas.setAttribute('aria-label', mode.selectedOptions[0].text + '分布');
+    canvas.title = rgb ? '点击色块独显通道' : '恢复 RGB';
+    canvas.style.cursor = rgb ? 'default' : 'pointer';
+
+    if (result) inspectorColorMotion.draw(panel,ctx,paths,inspectorColorMotion.plotFor(result.bins, mode.value));
+  }
+  mode.onchange = setMode;
+  const summary = node('summary', '', '直方图');
+  let expanded = true;
+  try { expanded = localStorage.getItem('jc.histogram') !== 'closed'; } catch {}
+  panel.open = expanded;
+  if (expanded && frame?.plot) {
+    panel.classList.add('has-color-frame');
+    panel.setAttribute('aria-busy', 'true');
+    controls.inert = true;
+    canvas.setAttribute('aria-hidden', 'true');
+    status.setAttribute('aria-hidden', 'true');
+    if (frame.plotAlpha < 1) canvas.style.opacity = status.style.opacity = frame.plotAlpha;
+    status.append(...frame.stats.map(text => node('span', '', text)));
+    setMode();
+    inspectorColorMotion.draw(panel,ctx,paths,frame.plot);
+    panel.append(summary, controls, canvas, status);
+  } else panel.append(summary, placeholder, status);
+
+  function unavailable(message) {
+    inspectorColorMotion.discard(panel);
+    panel.classList.remove('has-color-frame');
+    panel.removeAttribute('aria-busy');
+    controls.remove();
+    canvas.remove();
+    summary.after(placeholder);
+    status.removeAttribute('aria-hidden');
+    status.style.removeProperty('opacity');
+    status.textContent = message;
+  }
   panel.ontoggle = async () => {
-    if (!panel.open || loading) return;
+    if (!panel.isConnected) return;
+    try { localStorage.setItem('jc.histogram',panel.open?'open':'closed'); } catch {}
+    if (!panel.open || loading || result) return;
     loading = true;
+    panel.setAttribute('aria-busy', 'true');
     try {
-      const image = makePhoto('');
-      image.crossOrigin = 'anonymous';
-      image.src = assetURL('palette-image', asset);
-      await image.decode();
-      if (!panel.isConnected || !panel.open) { loading = false; return; }
-      const scale = Math.min(1, 160 / Math.max(image.naturalWidth, image.naturalHeight));
-      const canvas = node('canvas');
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      const bins = Array.from({length: 4}, () => new Float64Array(64));
-      let weight = 0, sum = 0, dark = 0, light = 0;
-      for (let i = 0; i < pixels.length; i += 4) {
-        const a = pixels[i + 3] / 255;
-        if (!a) continue;
-        // Quantize once so the two tail percentages agree with the outer 16 luma bins.
-        const y = Math.floor((pixels[i]*2126 + pixels[i+1]*7152 + pixels[i+2]*722 + 5000) / 10000);
-        for (let c = 0; c < 3; c++) bins[c][pixels[i+c] >> 2] += a;
-        bins[3][y >> 2] += a;
-        weight += a;
-        sum += a * y;
-        if (y <= 63) dark += a;
-        if (y >= 192) light += a;
+      const key = assetURL('palette-image', asset);
+      let value = inspectorHistogramCache.get(key);
+      if (!value) {
+        const image = await inspectorColorImage(key);
+        if (!panel.isConnected || !panel.open) return;
+        value = sampleInspectorHistogram(image);
+        if (inspectorHistogramCache.size >= 64) inspectorHistogramCache.delete(inspectorHistogramCache.keys().next().value);
+        inspectorHistogramCache.set(key,value);
       }
-      if (!weight) { status.textContent = '图片完全透明'; return; }
-      const keys = ['red','green','blue','luma'];
-      const labels = ['红色','绿色','蓝色','亮度'];
-      const colors = ['#fa7767','#50ba85','#6685ed','#929299'];
-      const controls = node('div', 'tone-channels');
-      controls.setAttribute('role', 'group');
-      controls.setAttribute('aria-label', '独显通道，再点恢复 RGB');
-      const mode = node('select');
-      mode.setAttribute('aria-label', '直方图通道');
-      mode.append(new Option('RGB', 'rgb'), ...keys.map((key, i) => new Option(labels[i], key)));
-      function selectChannel(key) {
-        mode.value = mode.value === key ? 'rgb' : key;
-        mode.onchange();
-      }
-      const dots = keys.slice(0,3).map((key, i) => {
-        const dot = node('button', 'tone-dot');
-        dot.type = 'button';
-        dot.dataset.channel = key;
-        dot.style.setProperty('--tone', colors[i]);
-        dot.setAttribute('aria-label', '独显' + labels[i] + '通道');
-        dot.onclick = () => selectChannel(key);
-        return dot;
-      });
-      controls.append(...dots, mode);
-      canvas.width = 768;
-      canvas.height = 144;
-      canvas.setAttribute('role', 'img');
-      // Hit the actual filled paths in canvas coordinates, including at non-integer DPI.
-      const paths = new Map();
-      function channelAt(event) {
-        if (mode.value !== 'rgb') return 'rgb';
-        const rect = canvas.getBoundingClientRect();
-        const x = (event.clientX - rect.left) * canvas.width / rect.width;
-        const y = (event.clientY - rect.top) * canvas.height / rect.height;
-        let best = null, top = -1;
-        for (const [key, path] of paths) {
-          if (!ctx.isPointInPath(path, x, y)) continue;
-          // At an overlap choose the closest upper edge above the pointer.
-          let low = 0, high = y;
-          while (high - low > .125) {
-            const mid = (low + high) / 2;
-            if (ctx.isPointInPath(path, x, mid)) high = mid;
-            else low = mid;
-          }
-          if (high > top) { best = key; top = high; }
-        }
-        return best;
-      }
-      canvas.onclick = event => {
-        const key = channelAt(event);
-        if (key) selectChannel(key);
-      };
-      canvas.onpointermove = event => {
-        const key = channelAt(event);
-        canvas.style.cursor = key ? 'pointer' : 'default';
-        canvas.title = !key ? '' : key === 'rgb' ? '恢复 RGB' : '独显' + labels[keys.indexOf(key)] + '通道';
-      };
-      mode.onchange = () => {
-        paths.clear();
-        dots.forEach((dot, i) => {
-          const active = keys[i] === mode.value;
-          dot.setAttribute('aria-pressed', String(active));
-          dot.title = active ? '恢复 RGB' : dot.getAttribute('aria-label');
-        });
-        const rgb = mode.value === 'rgb';
-        const channels = rgb ? [0,1,2] : [keys.indexOf(mode.value)];
-        const peak = Math.max(...channels.map(c => Math.max(...bins[c])));
-        const { width, height } = canvas;
-        const step = width / bins[0].length;
-        ctx.clearRect(0, 0, width, height);
-        ctx.save();
-        // Add on the transparent canvas so overlaps are independent of channel order.
-        if (rgb) {
-          ctx.globalCompositeOperation = 'lighter';
-          ctx.globalAlpha = .44;
-        }
-        for (const c of channels) {
-          const ys = bins[c].map(count => height - (height - 5) * count / peak);
-          // Monotone interpolation passes through bin centers without inventing peaks.
-          const slopes = ys.map((y, i) => {
-            const left = y - ys[i-1], right = ys[i+1] - y;
-            return left * right > 0 ? 2 * left * right / (left + right) : 0;
-          });
-          ctx.fillStyle = colors[c];
-          const path = new Path2D();
-          path.moveTo(0, height);
-          path.lineTo(0, ys[0]);
-          path.lineTo(step / 2, ys[0]);
-          for (let i = 1; i < ys.length; i++) {
-            const x = (i + .5) * step;
-            path.bezierCurveTo(x - step * 2/3, ys[i-1] + slopes[i-1]/3,
-              x - step/3, ys[i] - slopes[i]/3, x, ys[i]);
-          }
-          path.lineTo(width, ys[ys.length-1]);
-          path.lineTo(width, height);
-          path.closePath();
-          ctx.fill(path);
-          if (rgb) paths.set(keys[c], path);
-        }
-        ctx.restore();
-        canvas.setAttribute('aria-label', mode.selectedOptions[0].text + '分布');
-        canvas.title = rgb ? '点击色块独显通道' : '恢复 RGB';
-        canvas.style.cursor = rgb ? 'default' : 'pointer';
-      };
-      mode.onchange();
-      placeholder.replaceWith(controls, canvas);
+      const {weight, sum, dark, light} = value;
+      if (!weight) { unavailable('图片完全透明'); return; }
+      result = value;
+      if (placeholder.parentNode) placeholder.replaceWith(controls, canvas);
+      if (panel.classList.contains('has-color-frame')) inspectorColorMotion.resume(panel, canvas, status);
+      controls.inert = false;
+      canvas.removeAttribute('aria-hidden');
+      status.removeAttribute('aria-hidden');
+      panel.removeAttribute('aria-busy');
+      setMode();
       const percentage = value => {
         const percent = 100 * value / weight;
         return percent > 0 && percent < .1 ? '<0.1%' : percent.toFixed(1) + '%';
@@ -6276,27 +6279,67 @@ function inspectorHistogram(asset) {
       status.title = '按全图缩略图估算 · 暗部 0–63，高光 192–255';
       panel.append(node('small', '', status.title));
     } catch {
-      status.textContent = '无法读取图片，收起后可重试';
+      if (panel.isConnected) unavailable('无法读取图片，收起后可重试');
+    } finally {
       loading = false;
     }
   };
-  let expanded=true;
-  try { expanded=localStorage.getItem('jc.histogram')!=='closed'; }catch{}
-  panel.open=expanded;
-  panel.addEventListener('toggle',()=>{if(panel.isConnected)try{localStorage.setItem('jc.histogram',panel.open?'open':'closed')}catch{}});
   return panel;
 }
 
-function inspectorPalette(asset, indexed) {
+// Only compact measurements survive a read. Both panels can use the same
+// in-flight decoded image; no bitmap or full-resolution source is cached.
+const inspectorHistogramCache = new Map();
+const pendingColorImages = new Map();
+function inspectorColorImage(key) {
+  if (pendingColorImages.has(key)) return pendingColorImages.get(key);
+  const image = makePhoto('');
+  image.crossOrigin = 'anonymous';
+  image.src = key;
+  const read = image.decode().then(() => image).finally(() => {
+    if (pendingColorImages.get(key) === read) pendingColorImages.delete(key);
+  });
+  if (pendingColorImages.size >= 64) pendingColorImages.delete(pendingColorImages.keys().next().value);
+  pendingColorImages.set(key, read);
+  return read;
+}
+
+function sampleInspectorHistogram(image) {
+  const scale = Math.min(1, 160 / Math.max(image.naturalWidth, image.naturalHeight));
+  const canvas = node('canvas');
+  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const bins = Array.from({length: 4}, () => new Float64Array(64));
+  let weight = 0, sum = 0, dark = 0, light = 0;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const a = pixels[i + 3] / 255;
+    if (!a) continue;
+    // Quantize once so the two tail percentages agree with the outer 16 luma bins.
+    const y = Math.floor((pixels[i]*2126 + pixels[i+1]*7152 + pixels[i+2]*722 + 5000) / 10000);
+    for (let c = 0; c < 3; c++) bins[c][pixels[i+c] >> 2] += a;
+    bins[3][y >> 2] += a;
+    weight += a;
+    sum += a * y;
+    if (y <= 63) dark += a;
+    if (y >= 192) light += a;
+  }
+  return {bins, weight, sum, dark, light};
+}
+
+function inspectorPalette(asset, indexed, frame) {
   const swatches = node('div', 'inspector-palette');
   swatches.setAttribute('role', 'group');
   swatches.setAttribute('aria-label', '图片色板');
   swatches.hidden = true;
   function show(colors) {
     const valid = colors.filter(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)).slice(0, 5);
+    const alpha = inspectorColorMotion.opacity(swatches.querySelector('.inspector-color-seed'));
     swatches.removeAttribute('aria-busy');
     if (!valid.length) {
-      if (!swatches.hidden) swatches.lastElementChild.textContent = '暂不可用';
+      if (!swatches.hidden) swatches.replaceChildren(node('span','inspector-color-label','取色盘'), node('span','palette-state','暂不可用'));
       return;
     }
     swatches.replaceChildren(...valid.map(color => {
@@ -6306,7 +6349,7 @@ function inspectorPalette(asset, indexed) {
       swatch.setAttribute('aria-label', swatch.title);
       swatch.setAttribute('aria-haspopup', 'dialog');
       swatch.style.backgroundColor = color;
-      swatch.addEventListener('click', () => void visual.openColor(color));
+      swatch.addEventListener('click', () => { if (swatch.isConnected) void visual.openColor(color); });
       return swatch;
     }));
     const menu = node('div', 'collection-menu inspector-palette-menu');
@@ -6314,6 +6357,7 @@ function inspectorPalette(asset, indexed) {
     menu.setAttribute('role', 'group');
     menu.setAttribute('aria-label', '复制色板格式');
     const copy = makeButton('取色盘', 'copy', 'inspector-palette-copy', () => {
+      if (!copy.isConnected) return;
       if (menu.matches(':popover-open')) {
         menu.hidePopover();
         return;
@@ -6340,6 +6384,7 @@ function inspectorPalette(asset, indexed) {
       ['png', '复制色板图片', '色板图片已复制'],
     ]) {
       menu.append(makeButton(label, null, '', async () => {
+        if (!copy.isConnected) return;
         menu.hidePopover();
         copy.focus({ preventScroll: true });
         try {
@@ -6351,14 +6396,18 @@ function inspectorPalette(asset, indexed) {
       }));
     }
     swatches.append(copy, menu);
+    inspectorColorMotion.colorize(swatches, frame?.swatches, alpha);
     swatches.hidden = false;
   }
   if (indexed?.length) show(indexed);
   else if ((asset.kind === 'image' || asset.extension === 'livp') && (asset.available || asset.thumbnailAvailable)) {
     swatches.hidden = false;
     swatches.setAttribute('aria-busy', 'true');
-    swatches.append(node('span', '', '取色盘'), node('span', 'palette-state', '正在取色…'));
-    void cachedPalette(asset).then(show);
+    swatches.append(node('span','inspector-color-label','取色盘'));
+    inspectorColorMotion.holdSwatches(swatches, frame?.swatches || [], frame?.swatchAlpha);
+    void cachedPalette(asset).then(colors => {
+      if (swatches.isConnected) show(colors);
+    });
   }
   return swatches;
 }
@@ -6367,16 +6416,7 @@ function inspectorPalette(asset, indexed) {
 function cachedPalette(asset) {
   const key = assetURL('palette-image', asset);
   if (!inspectorPalettes.has(key)) {
-    const sample = makePhoto('');
-    sample.crossOrigin = 'anonymous';
-    const colors = new Promise(resolve => {
-      sample.addEventListener('load', () => {
-        try { resolve(sampleInspectorColors(sample)); }
-        catch { resolve([]); }
-      }, { once: true });
-      sample.addEventListener('error', () => resolve([]), { once: true });
-      sample.src = key;
-    });
+    const colors = inspectorColorImage(key).then(sampleInspectorColors).catch(() => []);
     if (inspectorPalettes.size >= 64) inspectorPalettes.delete(inspectorPalettes.keys().next().value);
     inspectorPalettes.set(key, colors);
     void colors.then(value => {
@@ -7265,7 +7305,10 @@ function updateInspectorDimensions(asset, image) {
   const field = byId('inspector-dimensions');
   const value = inspectorDimensions(asset, image);
   if (!field || !value) return;
-  field.textContent = value;
+  if (field.textContent !== value) {
+    field.textContent = value;
+    window.inspectorContinuity.changed(field);
+  }
   field.hidden = field.previousElementSibling.hidden = false;
 }
 
@@ -7424,6 +7467,10 @@ function renderInspector() {
   const previousMedia = mediaLoads.get(previousStage);
   const sameStageKey = previousStage?.dataset.previewKey === stageKey;
   // Tag and collection edits do not replace the photo or reset its channel.
+  const sameLibrary = previousStage?.dataset.previewLibrary === asset.sourceLibraryId;
+  const previousFrame = window.inspectorContinuity.capture(preview, asset.id,
+    sameLibrary && previousMedia?.photo && asset.available && isStillPhoto(asset));
+  const colorFrame = captureInspectorColors(preview, sameLibrary && !sameStageKey);
   const previousHistogram = sameStageKey && preview.querySelector('.tone-histogram');
   const previousPalette = sameStageKey && preview.querySelector('.inspector-palette');
   const refreshPhoto = !sameStageKey && isStillPhoto(asset) && previousMedia?.photo;
@@ -7473,6 +7520,7 @@ function renderInspector() {
   const stage = reuseStage ? previousStage : node('div', 'preview-stage');
   stage.dataset.previewAssetId = asset.id;
   stage.dataset.previewKey = stageKey;
+  stage.dataset.previewLibrary = asset.sourceLibraryId;
   if (canDragInspectorPreview(asset)) stage.title = asset.available ? '也可以从这里拖出图片副本' : '';
   if (!reuseStage) {
     stage.hidden = stageHidden;
@@ -7515,11 +7563,11 @@ function renderInspector() {
   const colors = recognition?.palette ?? (recognition?.primaryColor ? [recognition.primaryColor] : []);
   const paletteKey = JSON.stringify(colors);
   const palette = previousPalette && previousPalette.dataset.colors === paletteKey
-    ? previousPalette : inspectorPalette(asset, colors);
+    ? previousPalette : inspectorPalette(asset, colors, colorFrame);
   palette.dataset.colors = paletteKey;
   body.append(palette);
   if ((asset.kind === 'image' || asset.extension === 'livp') && (asset.available || asset.thumbnailAvailable)) {
-    body.append(previousHistogram || inspectorHistogram(asset));
+    body.append(previousHistogram || inspectorHistogram(asset, colorFrame));
   }
   body.append(inspectorEditor(asset, collections, gate, previousCollections));
 
@@ -7589,10 +7637,9 @@ function renderInspector() {
   if (reuseStage) preview.firstElementChild.replaceWith(header);
   else preview.replaceChildren(header, body);
   updateInspectorVideoMetadata();
-  if (!sameAsset && !preview.hidden) {
-    motion(body.querySelector('.inspector-field-name'), [{ opacity: .72 }, { opacity: 1 }], 120);
-  }
   preview.scrollTop = scrollTop;
+  if (previousFrame) window.inspectorContinuity.apply(preview,body,previousFrame);
+  else if (!sameAsset && !preview.hidden) window.inspectorContinuity.changed(body.querySelector('#inspector-name'));
   if (focused) {
     const button = [...preview.querySelectorAll('[data-quick-action]')].find(control => control.dataset.quickAction === focused);
     (button ?? params.querySelector('.inspector-star'))?.focus({ preventScroll: true });
