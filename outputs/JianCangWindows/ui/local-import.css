@@ -122,3 +122,18 @@ dialog.local-import-dialog .local-intake-actions :is(button, label),
   .import-receipt button:enabled:active { scale:.95; }
   @keyframes intake-reveal { from { opacity:0; translate:0 6px; } }
 }
+.intake-cover { display:grid; flex:none; }
+.intake-cover img { width:29px; height:29px; object-fit:cover; border-radius:6px; margin-right:4px; }
+.import-receipt .intake-tools {
+  position:fixed; margin:0; inset:auto; width:min(280px,calc(100vw - 16px)); padding:5px; overflow-y:auto;
+  border:1px solid var(--line); border-radius:12px; box-shadow:0 8px 30px #0003;
+  background:var(--paper); color:var(--ink); font-size:13px; overscroll-behavior:contain;
+}
+.intake-tools .intake-caption { padding:6px 9px; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.import-receipt .intake-command { display:flex; width:100%; text-align:left; gap:9px; padding:8px 9px; color:var(--ink); overflow-wrap:anywhere; }
+.intake-command svg { flex:none; color:var(--muted); }
+.intake-tools input { width:100%; border:0; background:var(--hover); color:var(--ink); margin:4px 0; border-radius:6px; min-height:31px; padding-inline:9px; }
+@media (prefers-reduced-motion:no-preference) {
+  .intake-cover img { animation:intake-land .22s cubic-bezier(.22,.84,.26,1); }
+  @keyframes intake-land { from { opacity:0; transform:translateY(-5px) rotate(-4deg) scale(1.12); } }
+}

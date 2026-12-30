@@ -100,6 +100,8 @@
     <link rel="stylesheet" href="./picking-tray.css">
     <link rel="stylesheet" href="./pick-sheet.css">
     <script src="./pick-sheet.js" defer></script>
+    <link rel="stylesheet" href="./presentation.css">
+    <script src="./presentation.js" defer></script>
     <script src="./picking-tray.js" defer></script>
     <script src="./renderer.js" defer></script>
   </head>
@@ -298,7 +300,12 @@
                 <option value="default" id="gallery-use-default" hidden>恢复默认显示</option>
               </select>
             </label>
-            </div><div class="a2-row"><span>缩略图</span><label class="thumbnail-control" title="调节缩略图大小">
+            </div><div class="a2-row" id="thumbnail-controls"><span>缩略图</span>
+            <div class="tile-presets" role="group" aria-label="缩略图密度">
+              <button type="button" data-tile-size="136" title="紧凑 · 小缩略图" aria-label="紧凑" aria-pressed="false"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 2h4v4H2zM7 2h4v4H7zM12 2h4v4h-4zM2 7h4v4H2zM7 7h4v4H7zM12 7h4v4h-4zM2 12h4v4H2zM7 12h4v4H7zM12 12h4v4h-4z"/></svg></button>
+              <button type="button" data-tile-size="210" title="舒展 · 大缩略图" aria-label="舒展" aria-pressed="false"><svg viewBox="0 0 18 18" aria-hidden="true"><path d="M2 2h6v6H2zM10 2h6v6h-6zM2 10h6v6H2zM10 10h6v6h-6z"/></svg></button>
+            </div>
+            <label class="thumbnail-control" title="调节缩略图大小">
               <span data-icon="image" aria-hidden="true"></span>
               <input id="thumbnail-size" type="range" min="108" max="310" step="2" value="170" aria-label="缩略图大小">
             </label>

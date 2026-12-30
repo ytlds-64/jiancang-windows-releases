@@ -4,7 +4,7 @@
 // original files, mutations of library metadata, or another copy of the catalog.
 window.createJianCangPickingTray = function ({
   browser, gallery, glyph, button, stash, lookup, image, thumbnail, current, selected,
-  update, openStash, openSheet, frameImage, compare, board, notify, preview, collectionTarget, collect, destinations, hasCollections
+  update, openStash, openSheet, present, frameImage, compare, board, notify, preview, collectionTarget, collect, destinations, hasCollections
 }) {
   const limit = 80; // Same as one project board.
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -32,6 +32,14 @@ window.createJianCangPickingTray = function ({
   project.append(make('span', 'pick-label', '参考板'));
   const close = button('收起暂存栏', 'chevronDown', 'pick-close');
   const expand = button('展开全部', 'expand', 'pick-expand');
+  const show = button('按暂存顺序演示', 'display', 'pick-present');
+  show.onclick = () => {
+    closePreview();
+    closeFolder();
+    transient = false;
+    clearTimeout(timer);
+    present([...stash]);
+  };
   const sample = button('按暂存顺序生成样张', 'document', 'pick-sample');
   sample.append(make('span','pick-label','样张'));
   sample.onclick = () => {
@@ -126,7 +134,7 @@ window.createJianCangPickingTray = function ({
   chooser.addEventListener('focusout', e => {
     if (e.relatedTarget && !chooser.contains(e.relatedTarget) && !folder.contains(e.relatedTarget)) closeFolder();
   });
-  tray.append(skin, all, list, hint, expand, add, match, project, sample, folder, close, chooser);
+  tray.append(skin, all, list, hint, expand, add, match, project, show, sample, folder, close, chooser);
   let origin;
   browser.append(tray);
   const triggers = [0,1].map(() => {
@@ -207,7 +215,7 @@ window.createJianCangPickingTray = function ({
 
   // Capture current interpolated positions before interrupting a transition.
   // Only the dock and its visible children are measured, never the gallery.
-  const parts = () => [skin, all, ...Array.from(previews.values(), entry => entry.slot), hint, expand, add, match, project, sample, folder, close];
+  const parts = () => [skin, all, ...Array.from(previews.values(), entry => entry.slot), hint, expand, add, match, project, show, sample, folder, close];
   const moving = new WeakMap();
   function capture() {
     return reduced.matches || !tray.classList.contains('is-open') ? null
@@ -683,7 +691,7 @@ window.createJianCangPickingTray = function ({
     expand.setAttribute('aria-label', expand.title = expanded ? '仅显示最近 8 项' : '展开全部 ' + size + ' 项');
     list.hidden = !size;
     hint.hidden = !!size;
-    match.hidden = project.hidden = sample.hidden = !size;
+    match.hidden = project.hidden = show.hidden = sample.hidden = !size;
     folder.hidden = !size || !hasCollections();
     match.disabled = items.length < 2;
     project.disabled = !items.length;

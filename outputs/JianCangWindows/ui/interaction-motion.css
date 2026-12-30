@@ -243,3 +243,43 @@
   }
   @keyframes inspector-content-in { from { opacity:.55; } }
 }
+
+/* Keep thumbnail density independent of text density and custom spacing. */
+#thumbnail-controls { gap:6px; }
+#thumbnail-controls .tile-presets { display:flex; gap:2px; }
+.tile-presets button {
+  display:grid; place-items:center; width:28px; height:28px;
+  padding:0; border:0; border-radius:6px; color:var(--muted); background:transparent;
+}
+.tile-presets button:hover { color:var(--ink); background:var(--hover); }
+.tile-presets button[aria-pressed=true] { color:var(--accent); background:color-mix(in srgb,var(--accent) 11%,transparent); }
+.tile-presets svg { width:17px; height:17px; fill:currentColor; stroke:none; }
+#thumbnail-controls .thumbnail-control { min-width:0; }
+#thumbnail-controls .thumbnail-control input { width:126px; max-width:100%; min-width:0; }
+.preview-panel .preview-stage { --preview-height-limit:clamp(100px,19vh,212px); margin-bottom:6px; }
+body.in-viewer .preview-panel .preview-stage { --preview-height-limit:clamp(90px,14vh,154px); }
+.preview-panel .inspector-editor:not(.inspector-batch-editor) .inspector-field-name #inspector-name {
+  font-size:15px; max-height:2lh; line-height:1.4;
+}
+.preview-panel .inspector-editor:not(.inspector-batch-editor) .inspector-field textarea#inspector-note {
+  max-height:3lh;
+}
+.preview-panel .inspector-editor:not(.inspector-batch-editor) .inspector-field :is(#inspector-name,#inspector-note):focus {
+  max-height:10lh; overflow-y:auto; background:var(--hover); border-radius:4px;
+}
+.preview-panel .inspector-editor .a2-metrics dl { padding-block:3px 6px; }
+.preview-panel .inspector-editor:not(.inspector-batch-editor) > :is(.inspector-field,.inspector-collections,.a2-rate) {
+  padding-block:5px;
+}
+.preview-panel .inspector-editor .a2-rate > span { font-weight:400; color:var(--muted); }
+.preview-panel details.info { margin-top:8px; padding-top:0; }
+.preview-panel details.info > summary { cursor:pointer; padding-block:11px; color:var(--muted); font-size:13px; }
+.preview-panel details.info > summary:hover { color:var(--ink); }
+@media (prefers-reduced-motion:no-preference) {
+  .tile-presets button { transition:background-color 130ms,color 130ms,scale 130ms; }
+  .tile-presets button:active { scale:.93; }
+  .preview-panel .inspector-field :is(#inspector-name,#inspector-note) {
+    transition:max-height 155ms var(--jc-reach),background-color 135ms;
+  }
+  .preview-panel details.info[open] > dl { animation:inspector-content-in 135ms ease-out; }
+}

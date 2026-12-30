@@ -362,8 +362,6 @@ function createA2Workspace() {
       palette.after(line);
       if (histogram) line.after(histogram);
     }
-    const info = body.querySelector('.info');
-    if (info) info.querySelector('h3').textContent = '更多信息';
   }
   return { updateFilm, clearFilm, formatInspector, changeLayout, toggleLeft };
 }

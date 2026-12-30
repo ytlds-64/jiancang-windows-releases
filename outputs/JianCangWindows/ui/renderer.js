@@ -48,6 +48,7 @@ const icons = Object.freeze({
   grip: 'M9 5h.01M15 5h.01M9 12h.01M15 12h.01M9 19h.01M15 19h.01',
   eagle: 'M3 7h18v12H3zM6 7V4h12v3M8 13h8m-6 3h4',
   warning: 'M12 3 2 20h20L12 3zm0 6v5m0 3h.01',
+  slidePlay: 'M6 4v16l13-8z',
   display: 'M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM12 17v4M8 21h8',
   moon: 'M20.4 15.1A8.7 8.7 0 0 1 8.9 3.6a8.8 8.8 0 1 0 11.5 11.5Z',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4',
@@ -255,7 +256,9 @@ const cancelMarquee = continuous.selectMarquee({
   },
 });
 const assetFilters = window.createJianCangFilters({ kind: byId('kind-filter'), onChange: resetGallery });
-const boards = window.createJianCangProjectBoards({ getAssets: () => visibleAssets, getAsset: boardAsset,
+const boards = window.createJianCangProjectBoards({
+  present:assets => presentReadOnly(assets.map(asset => ({asset}))),
+  getAssets: () => visibleAssets, getAsset: boardAsset,
   getImage: asset => assetURL('board-image', asset), exportBoard: bridge.exportBoard,
   getLibraries: () => state.libraries, importProject: bridge.importBoardProject, bridge,
   exportOriginals: board => exportTools.openBoard(board), notify: showToast });
@@ -596,6 +599,13 @@ const importReceipts = window.createImportReceipts({
     const asset = assetById.get(collectionKey(b.id, id));
     return asset && !asset.trashed;
   }),
+  lookup:(reg,id) => pickableAsset(collectionKey(reg,id)), notify:showToast,
+  thumbnail:(img,a) => loadThumbnail(img,a,false,{failed:()=>img.remove()}),
+  stageBatch:rows => updateSelectionStash(rows,'add'),
+  presentBatch:rows => presentReadOnly(rows.map(asset => ({asset}))),
+  destinations:pickDestinations,
+  collectBatch:(dest,rows) => addAssetsToCollection(dest.registrationId,dest.item,
+    rows.map(a => a.sourceAssetId), {fromTray:true}),
   showBatch: showImportedBatch,
   leaveBatch: () => leaveImportedBatch(true),
   openQueue: (libraryId, showFailures) => void intake.open({ libraryId, showFailures }),
@@ -690,6 +700,17 @@ function galleryLayout() {
   return {...collectionLayouts.read(collectionLayoutKey(), preferences),compact:preferences.compact && !searchInput.value.trim()};
 }
 
+// Search matches include an extra line of context even in immersive mode.
+// Use one projection for initial render, slider input and layout resets.
+function projectedLayout(layout) {
+  return { ...layout, captions: layout.captions || Boolean(searchInput.value.trim()) };
+}
+
+const tilePresets = document.querySelectorAll('#thumbnail-controls [data-tile-size]');
+for (const button of tilePresets) {
+  button.addEventListener('click', () => applyGalleryLayout({tileSize: Number(button.dataset.tileSize)}));
+}
+
 function syncGalleryLayout(layout = galleryLayout()) {
   const key = collectionLayoutKey();
   layoutSelect.value = layout.layout;
@@ -703,6 +724,10 @@ function syncGalleryLayout(layout = galleryLayout()) {
     });
   }
   preferredSize.value = layout.tileSize;
+  byId('thumbnail-controls').hidden = layout.layout === 'list';
+  for (const button of tilePresets) {
+    button.setAttribute('aria-pressed', String(Number(button.dataset.tileSize) === layout.tileSize));
+  }
   byId('tile-gap').value = layout.gap;
   byId('gap-value').value = layout.gap;
   byId('spacing-row').hidden = layout.layout === 'list';
@@ -718,7 +743,7 @@ function applyGalleryLayout(patch, persist = true) {
   else Object.assign(preferences, patch);
   const layout = galleryLayout();
   syncGalleryLayout(layout);
-  continuous.relayout({ ...layout, animate: true });
+  continuous.relayout({ ...projectedLayout(layout), animate: true });
   if (persist) {
     if (key) collectionLayouts.save();
     else savePreferences();
@@ -3782,6 +3807,14 @@ function makeCard(asset, isList) {
   }
   const button = makeButton('', null, isList ? 'asset-card asset-list-row' : 'asset-card', event => {
     const current = assetById.get(asset.id);
+    // The first click of a double-click normally collapses a multi-selection.
+    // Capture it only for this click sequence, without delaying ordinary clicks.
+    if (event.detail === 1) {
+      const multiple = batchMode && batchIds.has(asset.id) && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+      previewClick = multiple ? { id:asset.id, selection:previewSelection() } : null;
+      clearTimeout(previewClickTimer);
+      if (multiple) previewClickTimer = setTimeout(() => { previewClick = null; }, 1600);
+    }
     if (current) chooseCard(current, button, event);
   });
   button.dataset.assetId = asset.id;
@@ -3840,8 +3873,9 @@ function makeCard(asset, isList) {
     const current = assetById.get(asset.id);
     if (!batchMode && current) {
       if (photoStacks.badges.get(asset.id) > 0) changeStack(asset.id, 'stack-toggle');
-      else openViewer(current, button);
+      else openViewer(current, button, previewClick?.id === current.id ? previewClick.selection : null);
     }
+    previewClick = null;
   });
   return button;
 }
@@ -3949,6 +3983,8 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   // Switching grouping off clears its projection. Capture those covers first.
   let stackCovers = animateStacks && !photoStacks.enabled ? photoStacks.memberCovers() : null;
   const previousRows = visibleAssets;
+  const previousPrimary = viewer?.entryId ?? selectedId;
+  const previousIndex = previousPrimary && visiblePositions.get(previousPrimary);
   visibleAssets = importFocus
     ? photoStacks.project(importFocus.keys.map(id => assetById.get(id)).filter(asset => asset && !asset.trashed), true)
     : photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
@@ -3956,12 +3992,21 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   updatePositions(visiblePositions, visibleAssets, previousRows);
   if (batchMode) {
     const remaining = new Set([...batchIds].filter(id => visiblePositions.has(id)));
-    storeAssetSelection(remaining, remaining.has(selectedId) ? selectedId : remaining.values().next().value);
+    storeAssetSelection(remaining, remaining.has(selectedId) ? selectedId :
+      remaining.size && nearestSurvivor(previousRows, previousIndex, visiblePositions, remaining));
     if (!visiblePositions.has(batchAnchor)) batchAnchor = selectedId;
   }
   const previousPreview = previewableAssets;
   previewableAssets = visibleAssets.filter(canPreview);
   updatePositions(previewIndices, previewableAssets, previousPreview);
+  let returnAfterRender = false;
+  if (viewer && !visiblePositions.has(viewer.entryId)) {
+    const retained = viewer.selection?.ids;
+    const candidate = retained?.size && nearestSurvivor(previousRows, previousIndex, visiblePositions, retained);
+    viewer.entryId = candidate || nearestSurvivor(previousRows, previousIndex, visiblePositions);
+    viewer.changedAnchor = true;
+    selectedId = viewer.entryId;
+  }
   if (viewer && !previewIndices.has(viewer.assetId)) {
     if (viewerRemoval?.id === viewer.assetId) {
       const replacementIndex = Math.min(viewerRemoval.index, previewableAssets.length - 1);
@@ -3971,13 +4016,16 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
       animate = false;
       if (next) {
         prepareViewerPageMotion(direction);
-        viewer.assetId = viewer.entryId = selectedId = next.id;
+        viewer.assetId = next.id;
+        if (!viewer.selection) viewer.entryId = selectedId = next.id;
+        viewer.changedAnchor = true;
         rememberView(next);
-      } else closeViewer({ restore: false });
-    } else closeViewer({ restore: false });
+      } else returnAfterRender = true;
+    } else returnAfterRender = true;
   }
   if (selectedId && !visiblePositions.has(selectedId)) selectedId = null;
   renderGalleryGrid({ animate, preserveViewport, stackCovers, stackAnchor });
+  if (returnAfterRender) closeViewer({ immediate: true });
   updateAssetListControls();
   updateBatchActions();
   const inStash = section === 'stash';
@@ -4024,7 +4072,7 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
   const presented = visibleAssets;
   const layout = galleryLayout();
   syncGalleryLayout(layout);
-  continuous.render(presented, { ...layout, captions: layout.captions || Boolean(searchInput.value.trim()), selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport, stackCovers, stackAnchor });
+  continuous.render(presented, { ...projectedLayout(layout), selectedId, batchIds: batchMode ? batchIds : null, animate, preserveViewport, stackCovers, stackAnchor });
   const inStash = section === 'stash';
   const unavailable = inStash ? [...selectionStash].filter(id => {
     const asset = resolvePick(id);
@@ -5112,8 +5160,28 @@ function animateViewerEntry(asset, from) {
   else video.addEventListener('loadeddata', reveal, { once: true });
 }
 
-function openViewer(asset, card) {
-  if (!canPreview(asset) || viewer || batchMode) return;
+let previewClick, previewClickTimer;
+function previewSelection() {
+  return { ids: currentSelectionIds(), anchor: batchAnchor };
+}
+
+// Prefer the next surviving item at equal distance. Do not select an unseen
+// replacement from a different search or library when nothing survives.
+function nearestSurvivor(rows, origin, available, subset) {
+  const eligible = id => id && available.has(id) && (!subset || subset.has(id));
+  if (Number.isInteger(origin)) for (let offset = 0; offset < rows.length; offset++) {
+    const next = rows[origin + offset]?.id;
+    if (eligible(next)) return next;
+    const previous = rows[origin - offset]?.id;
+    if (eligible(previous)) return previous;
+  }
+  return null;
+}
+
+function openViewer(asset, card, selection = null) {
+  if (!canPreview(asset) || viewer) return;
+  if (batchMode && batchIds.has(asset.id)) selection = previewSelection();
+  previewClick = null;
   desktopWorkspace?.stopHover();
   audioCardPreview.stop();
   rememberWorkspace();
@@ -5133,6 +5201,7 @@ function openViewer(asset, card) {
   viewer = {
     assetId: asset.id,
     entryId: asset.id,
+    selection,
     scrollTop: scrollingGallery.scrollTop,
     focus: false,
     key: null,
@@ -5186,15 +5255,16 @@ function warmViewer(index) {
     }
   }, 35);
 }
-function closeViewer({ restore = true } = {}) {
+function closeViewer({ restore = true, immediate = false } = {}) {
   clearTimeout(warmTimer);
   for (const image of warmPhotos.values()) image.removeAttribute('src');
   warmPhotos.clear();
   if (!viewer) return;
-  if (viewer.closing && restore) return;
+  if (viewer.closing && restore && !immediate) return;
   cancelViewerMotion();
   cancelViewerPageMotion();
   const closing = viewer;
+  if (immediate) return finishCloseViewer(closing, restore, null);
   const picture = restore && !reduceMotion.matches
     ? zoomableImage() || viewerMedia.querySelector('.desktop-video-picture > video')
     : null;
@@ -5232,9 +5302,17 @@ function finishCloseViewer(closing, restore, from) {
   scrollingGallery.inert = false;
   document.querySelector('.gallery-toolbar').inert = false;
   if (!restore) { continuous.refreshVisibility(); return; }
-  selectAsset(assetById.has(entryId) ? entryId : null);
-  scrollingGallery.scrollTop = scrollTop;
-  if (!continuous.focus(entryId, { scroll: false })) searchInput.focus({ preventScroll: true });
+  const selected = visiblePositions.has(entryId) ? entryId : null;
+  const retained = new Set([...(closing.selection?.ids || [])].filter(id => visiblePositions.has(id)));
+  if (retained.size) {
+    batchAnchor = retained.has(closing.selection.anchor) ? closing.selection.anchor : selected;
+    applyAssetSelection(retained, selected);
+  } else selectAsset(selected);
+  if (!closing.changedAnchor) scrollingGallery.scrollTop = scrollTop;
+  const reveal = closing.changedAnchor || !continuous.isVisible(selectedId);
+  if (!continuous.focus(selectedId, { scroll: reveal })) {
+    searchInput.focus({ preventScroll: true });
+  }
   continuous.refreshVisibility();
   if (from) {
     const card = continuous.renderedCard(assetId);
@@ -7382,6 +7460,7 @@ function renderInspector() {
   }
 
   const recognition = visual.record(asset);
+  const previousInfoOpen = preview.querySelector('details.info')?.open;
   const body = reuseStage ? stage.parentElement : node('div', 'inspector-body');
   if (reuseStage) {
     while (stage.nextSibling) stage.nextSibling.remove();
@@ -7402,7 +7481,8 @@ function renderInspector() {
   }
   body.append(inspectorEditor(asset, collections, gate, previousCollections));
 
-  const info = node('div', 'info');
+  const info = node('details', 'info');
+  info.open = !!(sameAsset && previousInfoOpen);
   const params = node('dl');
   const addParam = (label, value) => { if (value) params.append(node('dt', '', label), node('dd', '', value)); };
   addParam('类型', asset.extension === 'livp' ? '实况照片' : (asset.extension || labels[asset.kind]));
@@ -7450,7 +7530,7 @@ function renderInspector() {
   else addParam('评分', asset.rating ? `${asset.rating} / 5` : '');
   if (scopeId === null) addParam('素材库', asset.sourceName);
   if (asset.favorite && (!canQuickEdit || asset.sourceKind === 'eagle')) addParam('收藏', '已收藏');
-  info.append(node('h3', '', '素材信息'), params);
+  info.append(node('summary', '', '更多信息'), params);
   if (recognition?.text) {
     const details = node('details', 'visual-ocr-details');
     details.append(node('summary', '', '图片文字'), node('p', '', recognition.text),
@@ -7663,7 +7743,6 @@ gallery.addEventListener('keydown', event => {
     if (event.repeat) return;
     if (event.code === 'Space' && (event.ctrlKey || event.metaKey)) toggleBatchItem(asset.id);
     else if (canPreview(asset)) {
-      if (batchMode) selectAsset(asset.id, target);
       openViewer(asset, target);
     }
   }
@@ -8259,7 +8338,7 @@ layoutSelect.addEventListener('change', () => {
     collectionLayouts.clear(collectionLayoutKey());
     const layout = galleryLayout();
     syncGalleryLayout(layout);
-    continuous.relayout({ ...layout, animate: true });
+    continuous.relayout({ ...projectedLayout(layout), animate: true });
   } else applyGalleryLayout({ layout: layoutSelect.value });
 });
 listHeader.addEventListener('click', event => {
@@ -8705,6 +8784,28 @@ function resolvePick(id) {
   const a = pickableAsset(shot.id);
   return a?.kind === 'video' && assetContentRevision(a) === shot.revision ? a : null;
 }
+function presentReadOnly(items) {
+  viewer?.player?.pause();
+  window.presentSelection({
+    items, button:makeIconAction,
+    source:a => directlyPreviewableVideo.has(a.extension) && assetURL('video',a,{playback:true}),
+    still:({asset:a,frame},signal) => {
+      if (frame) return studioImage(a,frame.seconds,signal);
+      const sources = [
+        isProjectImage(a) && a.available && assetURL('board-image',a),
+        a.thumbnailAvailable && assetURL('thumbnail',a)
+      ].filter(Boolean);
+      if (!sources.length) return null;
+      return new Promise(resolve => {
+        const image = new Image();
+        const cancel = () => { image.removeAttribute('src'); resolve(null); };
+        const done = result => { signal.removeEventListener('abort',cancel); resolve(result); };
+        signal.addEventListener('abort',cancel,{once:true});
+        loadImageSources(image,sources,{loaded:done,failed:() => done(null),decoded:true});
+      });
+    }
+  });
+}
 function openPickSheet(ids) {
   viewer?.player?.pause();
   pickSheet.open({
@@ -8722,6 +8823,7 @@ const pickingTray = window.createJianCangPickingTray({
   browser, gallery, glyph, button:makeIconAction, stash:selectionStash,
   lookup:resolvePick, image:isProjectImage, current:() => viewer?.assetId,
   openSheet:openPickSheet, frameImage:studioImage,
+  present:ids => presentReadOnly(ids.map(id => ({asset:resolvePick(id),frame:pickSheet.parseFrame(id)}))),
   thumbnail:(img, asset) => loadThumbnail(img, asset, false, { failed:() => img.remove() }),
   preview:(img, asset, failed) => loadImageSources(img, [
     isProjectImage(asset) && asset.available && assetURL('original', asset), assetURL('thumbnail', asset)

@@ -564,19 +564,25 @@ fn receipt(c: &Context, reg: &str, batch: &str) -> Answer {
     let queue = cache.get("intake").ok_or(INVALID)?;
     let mut pending = 0;
     let mut failed = 0;
+    let mut failed_ids = Vec::new();
     for task in rows(&queue["tasks"])
         .iter()
         .filter(|v| v["targetId"] == reg && v["batchId"] == batch)
     {
         match string(&task["status"]) {
             "pending" | "running" => pending += 1,
-            "failed" => failed += 1,
+            "failed" => {
+                failed += 1;
+                if let Some(id) = task["id"].as_str() {
+                    failed_ids.push(id);
+                }
+            }
             _ => (),
         }
     }
     Ok(
         json!({"ok":true,"targetId":reg,"batchId":batch,"libraryId":receipt["libraryId"],
-        "total":receipt["total"],"pending":pending,"failed":failed,"paused":queue["paused"][reg]==true,
+        "total":receipt["total"],"pending":pending,"failed":failed,"failedIds":failed_ids,"paused":queue["paused"][reg]==true,
         "duplicates":receipt["duplicates"],"added":rows(&receipt["newIds"]).len(),
         "newIds":if pending==0 { &receipt["newIds"] } else { &Value::Null }}),
     )
@@ -1117,8 +1123,8 @@ mod tests {
             "intake",
             json!({"tasks":[
                 {"targetId":reg,"batchId":batch,"status":"pending"},
-                {"targetId":reg,"batchId":batch,"status":"failed"},
-                {"targetId":reg,"batchId":"other","status":"failed"}
+                {"targetId":reg,"batchId":batch,"status":"failed","id":"first"},
+                {"targetId":reg,"batchId":"other","status":"failed","id":"second"}
             ]}),
         );
         let read = || {
@@ -1131,6 +1137,7 @@ mod tests {
         let waiting = read();
         assert_eq!(waiting["pending"], 1);
         assert_eq!(waiting["failed"], 1);
+        assert_eq!(waiting["failedIds"], json!(["first"]));
         assert_eq!(waiting["duplicates"], 1);
         assert!(waiting["newIds"].is_null());
         c.set("intake", json!({"tasks":[]}));

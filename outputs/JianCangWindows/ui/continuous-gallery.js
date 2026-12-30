@@ -154,8 +154,12 @@
     // identity checks prevent stale labels, ordering and source revisions.
     let currentGeometry, previousGeometry, currentKey;
     let firstRatioChange = Infinity;
+    function layoutKey(prefs) {
+      return [width, prefs.layout, prefs.tileSize, prefs.gap, prefs.captions, prefs.compact].join('/');
+    }
+
     function resolveLayout() {
-      const key = [width, options.layout, options.tileSize, options.gap, options.captions, options.compact].join('/');
+      const key = layoutKey(options);
       currentKey = key;
       const cached = previousGeometry;
       const resume = firstRatioChange < assets.length && currentGeometry?.items === assets &&
@@ -177,8 +181,38 @@
     let pendingAnimation = false;
     let pendingViewportPreservation = false;
     let mediaLayoutTimer, relayoutTimer;
+    let lastSwitch = -Infinity, skipMotionUntil = 0;
+    const frameBudget = 1000 / 60;
+    // When layout or painting used up a frame, let a burst of further slider
+    // events land immediately. An isolated switch can animate again after idle.
+    function sampleSwitch(start) {
+      const finish = performance.now();
+      lastSwitch = start;
+      if (finish - start > frameBudget) skipMotionUntil = finish + 300;
+      else requestAnimationFrame(() => {
+        const now = performance.now();
+        if (lastSwitch === start && now - start > frameBudget + 2) skipMotionUntil = now + 300;
+      });
+    }
+
+    function cancelPendingLayout() {
+      clearTimeout(relayoutTimer);
+      relayoutTimer = undefined;
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      pendingLayout = pendingAnimation = pendingViewportPreservation = false;
+    }
     const ratios = new Map();
     const cards = new Map();
+    // Size scrubbing frequently needs the same edge thumbnails again a frame
+    // later. Keep only a small detached image buffer for the current projection.
+    const spareImages = new Map();
+    let spareTimer;
+    function clearSpareImages() {
+      clearTimeout(spareTimer);
+      for (const {element} of spareImages.values()) removeCard(element);
+      spareImages.clear();
+    }
     const departing = new Map();
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     // The renderer preserves its own viewport anchor during size changes.
@@ -248,7 +282,9 @@
     }
 
     let lastScrollTop;
-    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers, scrollOnly = false, panelTiming) {
+    function updateViewport(previousBoxes = null, replacing = false, switchingMode = false, stackCovers, scrollOnly = false, panelTiming, geometryOnly = false) {
+      const reuseCards = geometryOnly && !switchingMode && !layout.isList;
+      if (!reuseCards && !scrollOnly && spareImages.size) clearSpareImages();
       const current = viewport();
       const margin = bound(scroller.clientHeight * 0.65, 280, 820);
       const delta = scrollOnly && Number.isFinite(lastScrollTop) ? current.top - lastScrollTop : 0;
@@ -298,7 +334,15 @@
               width: cover.width, height: cover.bottom - cover.y });
           }
           exit(card.element, id, folded, previousBoxes.get(id).opacity);
+        } else if (reuseCards && card.asset.kind === 'image' && spareImages.size < 48 && !card.element.matches?.('.asset-drag-source')) {
+          setCardVisible?.(card.element, false);
+          card.element.remove();
+          spareImages.set(id, card);
         } else removeCard(card.element);
+      }
+      if (reuseCards && spareImages.size) {
+        clearTimeout(spareTimer);
+        spareTimer = setTimeout(clearSpareImages, 380);
       }
 
       // Walk in catalog order so tab traversal follows the actual list.
@@ -308,7 +352,12 @@
         while (departing.has(insertionPoint)) insertionPoint = insertionPoint.nextElementSibling;
         const id = tile.asset.id;
         let card = cards.get(id);
-        const key = scrollOnly && card?.asset === tile.asset ? card.key : cardKey(tile.asset, layout.isList);
+        if (!card && spareImages.has(id)) {
+          card = spareImages.get(id);
+          spareImages.delete(id);
+          cards.set(id, card);
+        }
+        const key = (scrollOnly || reuseCards) && card?.asset === tile.asset ? card.key : cardKey(tile.asset, layout.isList);
         if (card && (card.isList !== layout.isList || card.key !== key)) {
           if (card.element === insertionPoint) insertionPoint = insertionPoint.nextElementSibling;
           removeCard(card.element);
@@ -319,7 +368,7 @@
           const element = makeCard(tile.asset, layout.isList);
           card = { key, asset: tile.asset, element, motion: null, isList: layout.isList };
           cards.set(id, card);
-        } else if (card.asset !== tile.asset || !scrollOnly) {
+        } else if (card.asset !== tile.asset || (!scrollOnly && !reuseCards)) {
           updateCard(card.element, tile.asset, card.asset);
           card.asset = tile.asset;
         }
@@ -339,7 +388,10 @@
         cards.get(focusedID)?.element.focus({ preventScroll: true });
       }
       if (!previousBoxes) return;
-      const visible = required.filter(tile => tile.bottom >= current.top && tile.y <= current.bottom);
+      // During a reflow only thumbnails with both endpoints on screen
+      // participate. A newly visible row has no previous position to move from.
+      const visible = required.filter(tile => tile.y + tile.imageHeight > current.top && tile.y < current.bottom &&
+        (replacing || previousBoxes.has(tile.asset.id)));
       // All final layouts are committed above. Measure in a single pass
       // before starting motion, including cards resized by the slider.
       const finalBoxes = visible.map(tile => ({
@@ -401,13 +453,16 @@
 
     function recalculate({ animate = false, replacing = false, preserveViewport = false, resizePanels, stackCovers, panelTiming, stackAnchor } = {}) {
       const previous = viewport();
-      const useMotion = animate && !reducedMotion.matches && scroller.clientHeight > 0 &&
+      const changingLayout = !replacing && !resizePanels && scroller.dataset.layout &&
+        currentKey !== layoutKey(options);
+      const start = changingLayout && animate && !reducedMotion.matches ? performance.now() : null;
+      const useMotion = animate && !reducedMotion.matches && !scroller.inert && scroller.clientHeight > 0 &&
+        (start === null || (start >= skipMotionUntil && start - lastSwitch > 50)) &&
         getComputedStyle(scroller).visibility === 'visible';
       const boxes = useMotion ? new Map() : null;
-      const changingLayout = !replacing && scroller.dataset.layout && scroller.dataset.layout !== options.layout;
       if (boxes) {
         for (const [id, card] of cards) {
-          if (card.tile.bottom >= previous.top && card.tile.y <= previous.bottom) {
+          if (card.tile.y + (changingLayout ? card.tile.imageHeight : card.tile.bottom - card.tile.y) > previous.top && card.tile.y < previous.bottom) {
             const box = card.element.getBoundingClientRect();
             if (box.width > 0 && box.height > 0) {
               const opacity = card.motion?.playState === 'running' ?
@@ -415,6 +470,8 @@
               // Only sample the image itself during explicit view switches. This
               // captures the current frame even when the last switch is unfinished.
               const image = changingLayout ? card.element.querySelector?.('.asset-frame')?.getBoundingClientRect() : null;
+              if (image && (image.bottom <= previous.contentTop ||
+                  image.top >= previous.contentTop + previous.bottom - previous.top)) continue;
               boxes.set(id, {left:box.left, top:box.top, width:box.width, height:box.height, opacity, image});
             }
           }
@@ -428,10 +485,10 @@
         dirtyLayout = true;
         return;
       }
-      const selected = changingLayout && layout.tiles.get(options.selectedId);
-      const trackSelection = selected && selected.y < previous.bottom && selected.bottom > previous.top;
+      const selected = !replacing && layout.tiles.get(options.selectedId);
+      const trackSelection = selected && selected.y < previous.bottom && selected.y + selected.imageHeight > previous.top;
       const canAnchor = (!replacing || preserveViewport) && (scroller.scrollTop > 16 || trackSelection);
-      const anchors = canAnchor ? inRange(layout.lanes, previous.top, preserveViewport ? previous.bottom : previous.top + 4)
+      const anchors = trackSelection && !stackAnchor ? [selected] : canAnchor ? inRange(layout.lanes, previous.top, preserveViewport ? previous.bottom : previous.top + 4)
         .filter(tile => tile.bottom > previous.top) : [];
       if (preserveViewport) {
         const preferred = stackAnchor ?? options.selectedId;
@@ -474,7 +531,9 @@
         scroller.scrollTop += target.y + safeOffset - viewport().top;
         break;
       }
-      updateViewport(boxes, replacing || Boolean(resizePanels), switchingMode, stackCovers, false, panelTiming);
+      const overBudget = start !== null && performance.now() - start >= frameBudget;
+      updateViewport(overBudget ? null : boxes, replacing || Boolean(resizePanels), switchingMode, stackCovers, false, panelTiming, changingLayout);
+      if (start !== null) sampleSwitch(start);
     }
 
     function schedule(needsLayout = false, animate = false, preserveViewport = false) {
@@ -606,8 +665,10 @@
       refreshVisibility,
       render(nextAssets, nextOptions = {}) {
         const { animate = false, preserveViewport = false, stackCovers, stackAnchor, ...rest } = nextOptions;
+        if (pendingLayout || relayoutTimer) cancelPendingLayout();
         const sameItems = assets === nextAssets;
-        const sameLayout = !dirtyLayout && currentKey === [width, rest.layout ?? options.layout, rest.tileSize ?? options.tileSize, rest.gap ?? options.gap, rest.captions ?? options.captions, rest.compact ?? options.compact].join("/") && width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&
+        const sameLayout = !dirtyLayout && !Number.isFinite(firstRatioChange) && currentKey === layoutKey({...options,...rest}) &&
+          width === gallery.clientWidth && layout.tiles.size === nextAssets.length &&
           (rest.layout ?? options.layout) === options.layout && (rest.tileSize ?? options.tileSize) === options.tileSize &&
           (rest.gap ?? options.gap) === options.gap && (rest.compact ?? options.compact) === options.compact && (rest.captions ?? options.captions) === options.captions && assets.length === nextAssets.length &&
           nextAssets.every((asset, index) => {
@@ -778,9 +839,7 @@
         if (!layout.isList && options.layout !== 'grid') scheduleMediaLayout();
       },
       resizePanels(apply, animate = true, panelTiming) {
-        if (frame) cancelAnimationFrame(frame);
-        frame = 0;
-        pendingLayout = pendingAnimation = pendingViewportPreservation = false;
+        cancelPendingLayout();
         recalculate({ resizePanels: apply, animate, panelTiming, preserveViewport: true });
       },
       relayout(nextOptions = {}) {
@@ -788,8 +847,17 @@
         const { animate = false, ...rest } = nextOptions;
         options = { ...options, ...rest };
         if (assets.length >= 50000) {
-          relayoutTimer = setTimeout(() => schedule(true, animate, true), 100);
+          relayoutTimer = setTimeout(() => {
+            relayoutTimer = undefined;
+            schedule(true, animate, true);
+          }, 100);
         } else schedule(true, animate, true);
+      },
+      isVisible(id) {
+        const tile = layout.tiles.get(id);
+        if (!tile) return false;
+        const current = viewport();
+        return tile.y < current.bottom && tile.y + tile.imageHeight > current.top;
       },
       renderedCard(id) { return cards.get(id)?.element; },
       renderedCards() { return Array.from(cards.values(), card => card.element); },

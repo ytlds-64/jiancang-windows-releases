@@ -27,9 +27,10 @@ const { pathToFileURL } = require('node:url');
             {id:'other',libraryId:'two',name:'B',kind:'local',root:'C:/other',available:true}],
             catalogs:[{libraryId:'test',library,revision},{libraryId:'other',library:{...library,assets:other},revision:1}],library};
         };
+        window.retries=[];
         const receipt={ok:true,targetId:'test',batchId,libraryId,total:154,pending:154,duplicates:0,failed:0,added:0};
         window.finishBatch=()=>{
-          Object.assign(receipt,{pending:0,duplicates:2,failed:1,added:150,newIds:incoming.map(asset=>asset.id)});
+          Object.assign(receipt,{pending:0,duplicates:2,failed:1,failedIds:["failed-31"],added:150,newIds:incoming.map(asset=>asset.id)});
           signal(['test']);
         };
         window.publishBatch=()=>{assets.unshift(...incoming);revision++;publish(state());};
@@ -37,6 +38,7 @@ const { pathToFileURL } = require('node:url');
         window.replaceLibrary=()=>{libraryId='replacement';revision++;publish(state());};
         window.jiancang=new Proxy({windowsCaption:true,getState:async()=>state(),
           onStateChange:f=>{publish=f;},onImportChange:f=>{signal=f;},
+          retryImport:async(id,key)=>{ window.retries.push([id,key]);return {ok:true}; },
           chooseImport:async id=>({ok:id==='test',queued:batchId==='batch1'?154:1,batchId,tasks:[]}),
           importTasks:async(id,o)=>o?.batchReceipt?
             (o.batchReceipt==='batch1'?{...receipt}:{...receipt,batchId:'batch2',total:1,added:0,failed:0,duplicates:1,newIds:[]}):
@@ -71,6 +73,18 @@ const { pathToFileURL } = require('node:url');
       assert.match(await receipt.innerText(),/新增 150 · 重复 2 · 失败 1 · 取消 1/);
       await page.evaluate(()=>window.publishBatch());
       await page.waitForFunction(()=>!document.querySelector('.intake-show').disabled);
+      assert.deepEqual(await view(),original);
+      await receipt.locator('.intake-retry').click();
+      assert.deepEqual(await page.evaluate(()=>window.retries),[['test','failed-31']]);
+      const more=receipt.locator('.intake-more');
+      await more.click();
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Escape');
+      assert.ok(await more.evaluate(el=>el===document.activeElement));
+      await more.click();
+      await page.getByRole('button',{name:'按导入顺序演示'}).click();
+      assert.equal(await page.locator('.show-index').innerText(),'1 / 150');
+      await page.keyboard.press('Escape');
       assert.deepEqual(await view(),original);
       for (const how of ['escape','return','back']) {
         await action.click();

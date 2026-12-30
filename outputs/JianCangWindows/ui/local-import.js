@@ -773,7 +773,8 @@ window.createJianCangLocalIntake = ({ bridge, receipts, getLibraries, getCopyLib
 
 // Each native receipt belongs to one enqueue operation, not to the current
 // queue totals. We keep the most recent batches only for this window.
-window.createImportReceipts = ({ browser, bridge, button, getLibrary, inScope, countReady, showBatch, leaveBatch, openQueue }) => {
+window.createImportReceipts = ({ browser, bridge, button, getLibrary, inScope, countReady, showBatch, leaveBatch, openQueue,
+  lookup, thumbnail, notify, stageBatch, presentBatch, destinations, collectBatch }) => {
   const region = document.createElement('aside');
   region.className = 'import-receipt';
   region.setAttribute('aria-label','本次导入');
@@ -789,7 +790,114 @@ window.createImportReceipts = ({ browser, bridge, button, getLibrary, inScope, c
   const progress = document.createElement('span');
   progress.className = 'intake-meter';
   progress.setAttribute('aria-hidden','true');
-  region.append(progress, previous, status, next, details, action, dismiss);
+  const cover = document.createElement('span');
+  cover.className = 'intake-cover';
+  cover.setAttribute('aria-hidden','true');
+  const more = button('整理本批新增素材','more','intake-more');
+  const retry = button('重试本批失败项','refresh','intake-retry');
+  const menu = document.createElement('div');
+  menu.className = 'intake-tools';
+  menu.id = 'intake-tools';
+  menu.popover = 'auto';
+  menu.setAttribute('role','group');
+  menu.setAttribute('aria-label','整理本批');
+  more.setAttribute('aria-controls',menu.id);
+  more.setAttribute('aria-expanded','false');
+  let coverAsset, owner;
+  const members = b => b.result.newIds?.map(id => lookup(b.id,id)).filter(Boolean) || [];
+  const active = b => b && b === (focused || current) && valid(b) && inScope(b.id);
+  function hideTools() {
+    if (menu.matches(':popover-open')) menu.hidePopover();
+    owner = null;
+    more.setAttribute('aria-expanded','false');
+  }
+  menu.ontoggle = () => { if (!menu.matches(':popover-open')) hideTools(); };
+  menu.onkeydown = e => {
+    e.stopPropagation();
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      hideTools();
+      more.focus({preventScroll:true});
+    }
+    if (!['ArrowUp','ArrowDown','Home','End'].includes(e.key)) return;
+    e.preventDefault();
+    const list = Array.from(menu.querySelectorAll('button:not([hidden])'));
+    const delta = e.key === 'ArrowUp' ? -1 : 1;
+    const index = e.key === 'Home' ? 0 : e.key === 'End' ? list.length-1 :
+      (list.indexOf(document.activeElement)+list.length+delta)%list.length;
+    list[index]?.focus({preventScroll:true});
+  };
+  more.onclick = () => {
+    if (menu.matches(':popover-open')) return hideTools();
+    const b = focused || current;
+    if (!active(b)) return;
+    const assets = members(b);
+    if (!assets.length) return;
+    const ids = assets.map(a => a.id);
+    owner = b;
+    menu.replaceChildren();
+    const info = document.createElement('div');
+    info.className = 'intake-caption';
+    info.textContent = b.name + ' · 本批可用 ' + ids.length + ' 份';
+    menu.append(info);
+    const command = (text, icon, handler) => {
+      const el = button(text,icon,'intake-command');
+      el.append(document.createTextNode(text));
+      el.onclick = () => {
+        const fresh = active(b) ? members(b) : [];
+        hideTools();
+        more.focus({preventScroll:true});
+        if (fresh.length !== ids.length || ids.some((id,i)=>fresh[i]?.id !== id)) {
+          notify('本批素材已变化，请重新选择。');
+          return;
+        }
+        handler(fresh);
+      };
+      menu.append(el);
+      return el;
+    };
+    command('加入暂存','tray',stageBatch);
+    command('按导入顺序演示','display',presentBatch);
+    const targets = destinations(ids).filter(row => row.registrationId === b.id && row.members.length === ids.length);
+    const field = document.createElement('input');
+    field.type = 'search';
+    field.placeholder = '加入集合 · 搜索路径';
+    field.setAttribute('aria-label',field.placeholder);
+    if (targets.length) menu.append(field);
+    const draw = () => {
+      while (field.nextSibling) field.nextSibling.remove();
+      const query = field.value.trim().toLowerCase();
+      for (const row of targets.filter(t => t.label.toLowerCase().includes(query)).slice(0,40)) {
+        command(row.label,'folder',fresh => collectBatch(row,fresh));
+      }
+    };
+    if (targets.length) { field.oninput = draw; draw(); }
+    menu.showPopover();
+    more.setAttribute('aria-expanded','true');
+    const box = more.getBoundingClientRect();
+    menu.style.left = Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,box.right-menu.offsetWidth))+'px';
+    menu.style.bottom = Math.max(8,innerHeight-box.top+10)+'px';
+    menu.style.maxHeight = Math.max(100,Math.min(350,box.top-18))+'px';
+    menu.querySelector('button').focus({preventScroll:true});
+  };
+  retry.onclick = async () => {
+    const b = focused || current;
+    if (!active(b) || b.retrying || b.result.pending) return;
+    const failed = [...new Set(b.result.failedIds || [])];
+    if (!failed.length) return;
+    b.retrying = true;
+    display();
+    try {
+      for (const task of failed) {
+        if (!active(b)) return;
+        const reply = await bridge.retryImport(b.id,task);
+        if (!reply?.ok) throw Error(reply?.message || '请打开导入队列检查原件后重试。');
+      }
+    } catch (error) { if (active(b)) notify(error.message); }
+    finally { b.retrying = false; void refresh(b); }
+  };
+  region.append(progress, previous, cover, status, next, retry, details, more, action, dismiss, menu);
+
   region.hidden = true;
   browser.append(region);
   const batches = [];
@@ -803,6 +911,7 @@ window.createImportReceipts = ({ browser, bridge, button, getLibrary, inScope, c
     const items = available();
     if (!items.includes(current)) current = items.at(-1);
     const b = focused || current;
+    if (owner && (!active(owner) || owner !== b)) hideTools();
     region.hidden = !b;
     if (!b) return;
     const index = items.indexOf(b);
@@ -810,6 +919,23 @@ window.createImportReceipts = ({ browser, bridge, button, getLibrary, inScope, c
     previous.disabled = index <= 0;
     next.disabled = index >= items.length - 1;
     const r = b.result;
+    const ready = !b.error && !r.pending && r.added && countReady(b);
+    const currentCover = ready && lookup && lookup(b.id,r.newIds[0]);
+    if (coverAsset !== currentCover) {
+      coverAsset = currentCover;
+      cover.replaceChildren();
+      if (currentCover?.thumbnailAvailable) {
+        const img = new Image();
+        img.alt = '';
+        thumbnail(img,currentCover);
+        cover.append(img);
+      }
+    }
+    cover.hidden = !cover.childElementCount;
+    more.hidden = !ready || !lookup;
+    retry.hidden = !!b.error || !r.failed || !r.failedIds?.length || !!r.pending;
+    retry.disabled = !!b.retrying;
+    retry.title = '重试本批 ' + r.failed + ' 份失败项';
     const cancelled = b.total-r.pending-r.failed-r.added-r.duplicates;
     const counts = r.pending ? (r.paused ? '已暂停 ' : '正在导入 ') + (b.total-r.pending)+' / '+b.total :
       ['新增 '+r.added, '重复 '+r.duplicates, '失败 '+r.failed, cancelled>0 && '取消 '+cancelled,

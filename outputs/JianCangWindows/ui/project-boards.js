@@ -296,7 +296,7 @@
     return { format, name, pages: output };
   }
 
-  window.createJianCangProjectBoards = function ({ getAssets, getAsset, getLibraries, getImage, exportBoard, importProject, exportOriginals, notify, bridge }) {
+  window.createJianCangProjectBoards = function ({ present, getAssets, getAsset, getLibraries, getImage, exportBoard, importProject, exportOriginals, notify, bridge }) {
     const state = readBoards();
     const dialog = element('dialog', 'project-board-dialog');
     const header = element('header', 'dialog-head');
@@ -1201,7 +1201,10 @@
       remove.disabled = exporting;
       const canvas = button('自由排版', 'outline-button board-layout', () => openCanvas(board));
       canvas.disabled = png.disabled;
-      actions.append(remove, copy, select, canvas);
+      const play = button('演示', 'outline-button board-present', () =>
+        present(board.entries.map(entry => assetForEntry(entry))));
+      play.disabled = png.disabled;
+      actions.append(remove, copy, select, canvas, play);
       if (window.jianCangArtworkReview) {
         const review = button('版本与审片','outline-button', () =>
           window.jianCangArtworkReview.open(board.entries.map(entry => assetForEntry(entry)).filter(Boolean)));

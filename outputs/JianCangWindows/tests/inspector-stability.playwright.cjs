@@ -93,6 +93,11 @@ const path=require('node:path');
       console.log('portrait to landscape',first.title,'->',second.title);
       if(Math.abs(first.title-second.title)>1)problems.push('aspect ratio shifted the title');
       await page.locator('.tone-dot[data-channel=red]').evaluate(el=>el.click());
+      // A collapsed note now leaves the panel entirely on screen at 900px.
+      // Exercise real scrolling in a smaller window, with metadata expanded.
+      await page.setViewportSize({width:1440,height:640});
+      await page.locator('#preview-panel details.info > summary').click();
+      await page.waitForTimeout(200);
       const saved=await page.evaluate(()=>{preview.scrollTop=preview.scrollHeight; return preview.scrollTop;});
       assert.ok(saved>40);
       const edit=inspect('edit',await sample('edit'));
