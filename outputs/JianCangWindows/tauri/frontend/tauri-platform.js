@@ -579,6 +579,7 @@
         source: () => call('nas-archive:source'),
         target: () => call('nas-archive:target'),
         configure: settings => call('nas-archive:configure', [settings]),
+        repair: () => call('nas-archive:repair'),
         run: () => call('nas-archive:run'),
         cancel: () => call('nas-archive:cancel'),
       }),

@@ -665,6 +665,7 @@ async fn library_command(
         | "nas-archive:issues"
         | "nas-archive:status"
         | "nas-archive:configure"
+        | "nas-archive:repair"
         | "nas-archive:run"
         | "nas-archive:cancel"
         | "local-backup:cancel"

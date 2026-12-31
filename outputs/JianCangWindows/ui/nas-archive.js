@@ -197,6 +197,7 @@
     release.disabled = locked || (!p.release && !ready);
 
     const retry = p.pending > 0 || p.error;
+    el('repair').disabled = locked || !ready || !!statusError;
     run.disabled = busy || (!statusError && (cancelling || !ready && !p.running));
     run.className = p.running && !statusError ? 'outline-button' : 'primary-button';
     run.textContent = statusError ? '重新读取' : cancelling ? '正在停止…' : p.running ? '停止本次'
@@ -321,6 +322,7 @@
     return act(() => api.configure({ release: true }), '允许释放本机副本？',
       '仅处理本次成功归档的新增原件。NAS 写入校验通过且确认 iCloud 已同步后，才请求释放本机副本。已归档的文件和后来重新下载的副本保持不变。云端原件保留，再次打开时可能需要联网下载。', '允许释放');
   };
+  el('repair').onclick = () => act(api.repair, '检查并修复 NAS 目录？', '核对已有原件并按集合和名称整理。不重新上传，不删除源文件。', '检查并修复');
   run.onclick = () => {
     if (statusError) return read();
     if (plan.running) return act(api.cancel, '停止本次归档？',

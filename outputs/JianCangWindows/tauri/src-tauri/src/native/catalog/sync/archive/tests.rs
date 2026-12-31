@@ -297,7 +297,11 @@ fn nas_archive_recovers_blob_published_before_record_and_keeps_other_memberships
         fs::read_dir(f.target.join("blobs/.incoming"))
             .unwrap()
             .count(),
-        1
+        0
+    );
+    assert_eq!(
+        fs::read(f.target.join("blobs/集合/图集/摄影/山花.jpg")).unwrap(),
+        BYTES
     );
 }
 
@@ -892,4 +896,38 @@ fn nas_archive_verify_existing_share() {
     assert_eq!((resumed.done, resumed.added), (1, 0));
     assert_eq!(before, tree(&f.source));
     sandbox.close().unwrap();
+}
+
+#[test]
+fn nas_layout_collision_repair_rename() {
+    let mut f = Fixture::new();
+    let dir = f.target.join("blobs/集合/图集/摄影");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("山花.jpg"), b"keep").unwrap();
+    assert_eq!(f.run().unwrap().added, 1);
+    let file = dir.join("山花 (2).jpg");
+    assert_eq!(fs::read(&file).unwrap(), BYTES);
+    let store = Store::read(&f.target).unwrap();
+    let op = store.ops.iter().find(|o| o.kind == "asset").unwrap();
+    let slot = f
+        .target
+        .join(format!("blobs/.incoming/{}.{}.jpg", f.key, op.id));
+    fs::rename(&file, &slot).unwrap();
+    f.other
+        .mutate(
+            &f.reg,
+            &json!({"action":"edit","ids":[f.key],"name":"新名"}),
+        )
+        .unwrap();
+    let before = tree(&f.source);
+    let mut p = Progress {
+        repair: true,
+        ..Default::default()
+    };
+    run(&f.ctx, &f.plan, &mut p).unwrap();
+    assert_eq!(fs::read(dir.join("新名.jpg")).unwrap(), BYTES);
+    assert_eq!(fs::read(dir.join("山花.jpg")).unwrap(), b"keep");
+    assert_eq!(p.added, 0);
+    assert_eq!(f.run().unwrap().added, 0);
+    assert_eq!(before, tree(&f.source));
 }

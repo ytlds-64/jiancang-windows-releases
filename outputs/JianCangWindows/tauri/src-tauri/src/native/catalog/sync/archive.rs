@@ -1,6 +1,8 @@
 //! A separate, append-only sync writer. Never use the current library's write
 //! journal here: it may belong to the source or have pending user edits.
 use super::*;
+#[path = "archive/layout.rs"]
+mod layout;
 use crate::native::Context;
 use serde::{Deserialize, Serialize};
 use std::{sync::atomic::Ordering, thread, time::Duration};
@@ -114,6 +116,8 @@ impl Plan {
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Progress {
+    #[serde(skip)]
+    repair: bool,
     running: bool,
     phase: &'static str,
     done: usize,
@@ -164,9 +168,13 @@ pub(crate) fn check_write(ctx: &Context, entry: &Value) -> R<()> {
 }
 
 fn launch(ctx: &Context, plan: &Plan) -> R<()> {
+    launch_mode(ctx, plan, false)
+}
+fn launch_mode(ctx: &Context, plan: &Plan, repair: bool) -> R<()> {
     plan.ready(ctx)?;
     let previous = ctx.get(STATUS);
     let mut p = Progress {
+        repair,
         previous_done: previous["done"]
             .as_u64()
             .filter(|_| previous["total"] != 0)
@@ -362,6 +370,7 @@ pub(crate) fn handle(ctx: &Context, name: &str, a: &[Value]) -> R<Value> {
                 launch(ctx, &plan)?
             }
         }
+        "nas-archive:repair" => launch_mode(ctx, &plan, true)?,
         "nas-archive:run" => launch(ctx, &plan)?,
         _ => return Err(INVALID.into()),
     }
@@ -707,10 +716,37 @@ impl<'a> Writer<'a> {
         let dir = if version >= 6 {
             folder(&base, ".incoming")?
         } else {
-            base
+            base.clone()
         };
         inside(self.root, &dir, true)?;
-        let dest = dir.join(filename);
+        let mut dest = dir.join(filename);
+        // If the immutable operation disappeared after a successful rename,
+        // reuse the journalled file after readback. Never stage a second copy.
+        if version == 6 {
+            let map = base.join(".locations").join(format!("{key}.{slot}.json"));
+            if map.try_exists().map_err(err)? {
+                let record = load_json(self.root, &map, 65536)?;
+                if record["version"] != 1 || ids(&record["paths"]).len() > 8 {
+                    return Err(UNSAFE.into());
+                }
+                for parts in ids(&record["paths"]) {
+                    let parts = ids(parts);
+                    if !(2..=41).contains(&parts.len())
+                        || !matches!(s(&parts[0]), "集合" | "回收站" | "历史原件" | "未分类")
+                        || !parts.iter().all(|v| childname(s(v)))
+                    {
+                        return Err(UNSAFE.into());
+                    }
+                    let path = parts.iter().fold(base.clone(), |p, x| p.join(s(x)));
+                    if path.try_exists().map_err(err)? {
+                        inside(self.root, &path, false)?;
+                        readback(ctx, self.root, &path, key, size)?;
+                        dest = path;
+                        break;
+                    }
+                }
+            }
+        }
         let mut copied_from = None;
         if !dest.try_exists().map_err(err)? {
             let mut staged = None;
@@ -813,6 +849,9 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
     let target = read_store(&dst, &plan.target_id)?;
     checkpoint(ctx)?;
     let source = read_store(&src, &plan.source_id)?;
+    if p.repair {
+        return layout::organize(ctx, plan, p, &dst, &source, &target);
+    }
     let metadata = if plan.sync_metadata {
         Some(metadata::Bridge::load(ctx, plan, &source, &target)?)
     } else {
@@ -985,6 +1024,10 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
         let latest = read_store(&src, &plan.source_id)?;
         let archived = read_store(&dst, &plan.target_id)?;
         bridge.merge(ctx, p, (&src, &latest), (&dst, &archived))?;
+    }
+    if p.done == p.total {
+        let fresh = read_store(&dst, &plan.target_id)?;
+        layout::organize(ctx, plan, p, &dst, &source, &fresh)?;
     }
     Ok(())
 }

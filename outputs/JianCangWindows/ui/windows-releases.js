@@ -4,6 +4,9 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.95.23', title: 'NAS 目录整理', items: [
+      '归档后按集合和素材名称整理原件，避免同名覆盖。可在归档设置中检查并修复目录。'
+    ] },
     { version: '0.95.22', title: '归档进度与本机模型', items: [
       'NAS 归档按已核验原件计数。阶段进度单独显示，等待中的原件不再算作完成。',
       'AI 接口设置可测试连接、读取模型状态并用内置色块测试图片输入。'
