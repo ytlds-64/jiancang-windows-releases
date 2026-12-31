@@ -109,7 +109,7 @@ fn nas_archive_creates_joinable_target_without_propagating_edits_or_deletes() {
             &json!({"action":"edit","ids":[f.key],"name":"后来修改"}),
         )
         .unwrap();
-    assert_eq!(f.run().unwrap().skipped, 1);
+    assert_eq!(f.run().unwrap().existing, 1);
     f.other
         .mutate(&f.reg, &json!({"action":"trash","ids":[f.key]}))
         .unwrap();
@@ -157,7 +157,7 @@ fn nas_archive_retains_unconfirmed_download_and_rejects_bad_nas_readback() {
     // Later previews and deliberate local downloads are outside this pass.
     let repeated = f.run().unwrap();
     assert_eq!(
-        (repeated.skipped, repeated.released, repeated.retained),
+        (repeated.pending, repeated.released, repeated.retained),
         (1, 0, 0)
     );
     assert_eq!(fs::read(&f.original).unwrap(), BYTES);
@@ -497,6 +497,9 @@ fn nas_metadata_preserves_both_conflicting_values_until_they_converge() {
         (p.metadata_to_source, p.metadata_to_target, p.conflicts),
         (1, 1, 1)
     );
+    assert_eq!(p.comparisons.len(), 1);
+    assert_eq!(p.comparisons[0]["cloud"], "iCloud");
+    assert_eq!(p.comparisons[0]["nas"], "NAS");
     assert_eq!(f.row(&f.source)["rating"], 1);
     assert_eq!(f.row(&f.target)["favorite"], false);
     let left = tree(&f.source);
@@ -673,4 +676,220 @@ fn nas_metadata_is_local_to_one_writer_and_one_library_pair() {
             .keys()
             .any(|path| path.to_string_lossy().contains("nas-metadata-v1-")));
     }
+}
+
+#[test]
+fn nas_archive_confirmed_scope_across_retry() {
+    let f = Fixture::new();
+    let store = Store::read(&f.source).unwrap();
+    let device = id();
+    let mut writer = Writer::new(&f.source, &device, &store);
+    let mut missing = vec![];
+    for i in 1..1092 {
+        if i == 48 {
+            assert_eq!(f.run().unwrap().added, 48);
+        }
+        let bytes = format!("sample-{i}");
+        let key = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+        let mut desc = store.ops[store.assets[&f.key].descriptor.unwrap()]
+            .descriptor
+            .clone();
+        desc["blob"] = json!({"sha256":key,"byteCount":bytes.len()});
+        let op = write::record(
+            "asset",
+            &key,
+            write::delta("asset", &Value::Null, &store.data["assets"][&f.key]),
+            &desc,
+        );
+        let path = f
+            .source
+            .join("blobs/.incoming")
+            .join(format!("{key}.{}.jpg", s(&op["id"])));
+        writer.append(op).unwrap();
+        if i < 55 {
+            fs::write(path, bytes).unwrap();
+        } else {
+            missing.push((path, bytes));
+        }
+    }
+    let first = f.run().unwrap();
+    assert_eq!(
+        (first.done, first.total, first.added, first.pending),
+        (55, 1092, 7, 1037)
+    );
+    let page = f
+        .ctx
+        .call("nas-archive:issues", &[json!({"offset":1032})])
+        .unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 5);
+    let reason = page["rows"][0]["reason"].clone();
+    let filtered = f
+        .ctx
+        .call("nas-archive:issues", &[json!({"reason":reason})])
+        .unwrap();
+    assert_eq!(filtered["total"], page["counts"][reason.as_str().unwrap()]);
+    assert_eq!(filtered["total"], 1037);
+    assert!(filtered["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["reason"] == reason));
+    let empty = f
+        .ctx
+        .call("nas-archive:issues", &[json!({"reason":"targetCheck"})])
+        .unwrap();
+    assert_eq!(empty["total"], 0);
+    let offline = f.target.with_file_name("NAS-offline");
+    fs::rename(&f.target, &offline).unwrap();
+    assert!(f.run().is_err());
+    fs::rename(&offline, &f.target).unwrap();
+    let reopened = Context::open(f._dir.path(), &f.ctx.profile, false, None).unwrap();
+    let plan = Plan::load(&reopened).unwrap();
+    let mut retry = Progress::default();
+    run(&reopened, &plan, &mut retry).unwrap();
+    assert_eq!((retry.done, retry.total, retry.added), (55, 1092, 0));
+    for (path, bytes) in missing {
+        fs::write(path, bytes).unwrap();
+    }
+    let finished = f.run().unwrap();
+    assert_eq!(
+        (finished.done, finished.total, finished.added),
+        (1092, 1092, 1037)
+    );
+    let again = f.run().unwrap();
+    #[cfg(unix)]
+    assert_eq!(again.reused, 1092);
+    assert_eq!((again.done, again.total, again.added), (1092, 1092, 0));
+}
+
+#[test]
+fn nas_archive_reuse_and_invalidation() {
+    let f = Fixture::new();
+    assert_eq!(f.run().unwrap().added, 1);
+    let warm = f.run().unwrap();
+    assert_eq!(json!(warm)["reused"], 1);
+    let target = load(&f.target, None).unwrap();
+    let path = &target.originals[&f.key];
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    fs::remove_file(path).unwrap();
+    fs::write(path, b"xxxx xxxxxxxx").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let damaged = f.run().unwrap();
+    assert_eq!((damaged.done, damaged.pending, damaged.released), (0, 1, 0));
+    let page = f.ctx.call("nas-archive:issues", &[]).unwrap();
+    assert_eq!(page["rows"][0]["reason"], "targetCheck");
+    assert_eq!(page["rows"][0]["id"], f.key);
+    assert!(page["rows"][0]["lastConfirmed"].is_number());
+    assert_eq!(fs::read(&f.original).unwrap(), BYTES);
+    fs::write(path, BYTES).unwrap();
+    assert_eq!(f.run().unwrap().done, 1);
+    assert_eq!(f.ctx.call("nas-archive:issues", &[]).unwrap()["total"], 0);
+    assert!(f
+        .ctx
+        .call(
+            "nas-archive:location",
+            &[json!({"id":f.key,"generation":page["generation"]})]
+        )
+        .is_err());
+}
+
+#[test]
+fn nas_archive_pending_details_are_scoped() {
+    let f = Fixture::new();
+    fs::remove_file(&f.original).unwrap();
+    assert_eq!(f.run().unwrap().pending, 1);
+    let page = f.ctx.call("nas-archive:issues", &[]).unwrap();
+    assert_eq!(page["rows"][0]["name"], "山花");
+    assert_eq!(page["rows"][0]["reason"], "sourceMissing");
+    let query = json!({"id":f.key,"generation":page["generation"]});
+    let found = f
+        .ctx
+        .call("nas-archive:location", &[query.clone()])
+        .unwrap();
+    assert_eq!(found["path"], json!(f.source));
+    assert_eq!(found["file"], false);
+    let other = folder(f.target.parent().unwrap(), "otherNAS").unwrap();
+    f.ctx.call("nas-archive:target", &[json!(other)]).unwrap();
+    assert!(f.ctx.call("nas-archive:location", &[query]).is_err());
+    assert_eq!(f.ctx.call("nas-archive:issues", &[]).unwrap()["total"], 0);
+}
+
+#[test]
+fn nas_archive_wrong_target_pauses() {
+    let mut f = Fixture::new();
+    f.plan.target_id = id();
+    f.plan.enabled = true;
+    f.plan.save(&f.ctx).unwrap();
+    f.ctx.call("nas-archive:run", &[]).unwrap();
+    for _ in 0..200 {
+        let state = f.ctx.call("nas-archive:status", &[]).unwrap();
+        if state["running"] == false {
+            assert_eq!(state["phase"], "需要检查");
+            assert_eq!(state["needsAttention"], true);
+            assert!(state["nextCheck"].is_null());
+            assert_eq!(state["added"], 0);
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("archive did not stop");
+}
+
+#[test]
+#[ignore = "Requires an explicit directory on a mounted test share"]
+fn nas_archive_isolated_share() {
+    let mut f = Fixture::new();
+    let share = std::env::var_os("JC_ARCHIVE_TEST_SHARE").unwrap();
+    let sandbox = tempfile::Builder::new()
+        .prefix("JianCang-QA-")
+        .tempdir_in(share)
+        .unwrap();
+    let target = folder(sandbox.path(), "NAS").unwrap();
+    f.ctx.call("nas-archive:target", &[json!(target)]).unwrap();
+    f.plan = Plan::load(&f.ctx).unwrap();
+    let before = tree(&f.source);
+    assert_eq!(f.run().unwrap().added, 1);
+    let offline = sandbox.path().join("offline");
+    fs::rename(&target, &offline).unwrap();
+    assert!(f.run().is_err());
+    fs::rename(&offline, &target).unwrap();
+    let next = f.run().unwrap();
+    assert_eq!((next.done, next.added), (1, 0));
+    assert_eq!(before, tree(&f.source));
+    sandbox.close().unwrap();
+}
+
+#[test]
+#[ignore = "Requires an explicit directory on a mounted test share"]
+fn nas_archive_verify_existing_share() {
+    let mut f = Fixture::new();
+    assert_eq!(f.run().unwrap().added, 1);
+    let before = tree(&f.source);
+    let sandbox = tempfile::Builder::new()
+        .prefix("JianCang-QA-")
+        .tempdir_in(std::env::var_os("JC_ARCHIVE_TEST_SHARE").unwrap())
+        .unwrap();
+    let target = folder(sandbox.path(), "NAS").unwrap();
+    for (file, data) in tree(&f.target) {
+        let dst = target.join(file.strip_prefix(&f.target).unwrap());
+        fs::create_dir_all(dst.parent().unwrap()).unwrap();
+        fs::write(dst, data).unwrap();
+    }
+    f.ctx.call("nas-archive:target", &[json!(target)]).unwrap();
+    f.plan = Plan::load(&f.ctx).unwrap();
+    let first = f.run().unwrap();
+    assert_eq!((first.done, first.added), (1, 0));
+    let offline = sandbox.path().join("offline");
+    fs::rename(&target, &offline).unwrap();
+    assert!(f.run().is_err());
+    fs::rename(&offline, &target).unwrap();
+    let resumed = f.run().unwrap();
+    assert_eq!((resumed.done, resumed.added), (1, 0));
+    assert_eq!(before, tree(&f.source));
+    sandbox.close().unwrap();
 }

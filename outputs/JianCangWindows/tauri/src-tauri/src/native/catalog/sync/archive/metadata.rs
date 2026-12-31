@@ -187,15 +187,15 @@ impl Bridge {
         let mut right = Writer::new(dst, &self.ledger.writer, target);
         let mut old = std::mem::take(&mut self.ledger.rows);
         let rows = source.data["assets"].as_object().ok_or(BAD)?;
-        p.total = rows.len();
-        p.done = 0;
+        p.stage_total = rows.len();
+        p.stage_done = 0;
         p.report(ctx, PHASE);
         let mut source_lease = None;
         let mut changed = false;
         for (key, a) in rows {
             checkpoint(ctx)?;
-            p.done += 1;
-            if p.done % 32 == 0 {
+            p.stage_done += 1;
+            if p.stage_done % 32 == 0 {
                 p.report(ctx, PHASE);
             }
             let b = &target.data["assets"][key];
@@ -217,6 +217,19 @@ impl Bridge {
             if let Some(prev) = old.remove(key).filter(|p| p.generation == row.generation) {
                 let [to_left, to_right] = row.reconcile(&prev, source, target, key);
                 p.conflicts += row.conflicts.len();
+                for field in row
+                    .conflicts
+                    .iter()
+                    .take(100usize.saturating_sub(p.comparisons.len()))
+                {
+                    let preview = |v: &Value| match v {
+                        Value::String(text) => Value::String(text.chars().take(512).collect()),
+                        _ => v.clone(),
+                    };
+                    p.comparisons.push(json!({"name":preview(&a["name"]),"field":field,
+                        "cloud":preview(&values(source,key).get(field).cloned().unwrap_or(Value::Null)),
+                        "nas":preview(&values(target,key).get(field).cloned().unwrap_or(Value::Null))}));
+                }
                 if to_left.as_object().is_some_and(|v| !v.is_empty()) {
                     if source_lease.is_none() {
                         source_lease = Some(Lease::acquire(src)?);

@@ -123,6 +123,11 @@ let state = { library: null, libraries: [], catalogs: [], activeLibraryId: null,
 let browseCatalog = null;
 let libraryCopies = null;
 let archivePlan;
+window.jianCangArchiveThumbnail = (id, libraryId) => {
+  const library = state?.libraries?.find(row => row.libraryId === libraryId && row.status !== 'unavailable');
+  const asset = library && assetById.get(collectionKey(library.id, id));
+  return asset ? assetURL('thumbnail', asset) : null;
+};
 const visibleCopyIds = new Map();
 window.addEventListener('jiancang-nas-archive-plan', event => receiveArchivePlan(event.detail));
 window.jiancangTauriPlatform?.nasArchive?.status().then(plan => {
@@ -1872,6 +1877,9 @@ function metadataDelta(previous, next, ordinals) {
   return {changed,favorite,untagged,tags};
 }
 
+// Session-only history for the inspector. Offline hints must never enter
+// search, selection, counts, previews or any command that writes to a library.
+const locationHistory = new Map();
 function updateLibraryCopies(catalog) {
   libraryCopies = scopeId === null && catalog?.offsets.size > 1
     ? window.JianCangLibraryCopies.create(catalog.assets, state.libraries, archivePlan) : null;
@@ -1916,6 +1924,29 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
       if (!scopeChanged) navigationBookmark ??= importFocus.bookmark;
       catalogProjection.delete(importFocus.id);
       leaveImportedBatch();
+    }
+  }
+  for (const [owner, record] of locationHistory) {
+    const origin = next.libraries.find(entry => entry.id === owner);
+    if (!origin || origin.root !== record.root || origin.libraryId !== record.libraryId ||
+        origin.status !== 'unavailable') locationHistory.delete(owner);
+  }
+  if (scopeId === null && libraryCopies) {
+    for (const old of state.libraries) {
+      const offline = next.libraries.find(entry => entry.id === old.id);
+      if (!offline || old.status === 'unavailable' || offline.status !== 'unavailable' ||
+          old.root !== offline.root || old.libraryId !== offline.libraryId) continue;
+      const checked = Date.now();
+      const byHash = new Map();
+      locationHistory.set(old.id, {root:old.root, libraryId:old.libraryId, byHash});
+      for (const row of browseCatalog?.assets || []) {
+        if (row.sourceLibraryId !== old.id || !libraryCopies.shared(row)) continue;
+        const hash = window.JianCangLibraryCopies.contentHash(row);
+        if (!hash) continue;
+        if (!byHash.has(hash)) byHash.set(hash, []);
+        byHash.get(hash).push({ id:row.id, owner:old.id, root:old.root, name:row.name,
+          label:old.name || row.sourceName, status:'离线', hash, size:row.byteCount, checked });
+      }
     }
   }
   const libraryModeChanged = (state.libraries.length > 1) !== (next.libraries.length > 1);
@@ -7562,6 +7593,17 @@ function renderInspector() {
   const stageKey = JSON.stringify([previewKey(asset), stageHidden]);
   const matchedPdfPage = pdfTextIndex.match(asset)?.page;
   const copies = assetLocations(asset);
+  if (scopeId === null && locationHistory.size && !importFocus && section !== 'trash') {
+    const hash = window.JianCangLibraryCopies.contentHash(asset);
+    if (hash) for (const record of locationHistory.values()) for (const entry of record.byHash.get(hash) || []) {
+      if (entry.hash !== hash || entry.size !== asset.byteCount || entry.owner === asset.sourceLibraryId) continue;
+      const existing = copies.find(item => item.id === entry.id);
+      if (existing) { existing.checked = entry.checked; continue; }
+      if (!copies.length) copies.push({ id:asset.id, label:asset.sourceName, name:asset.name,
+        owner:asset.sourceLibraryId, sourceId:asset.sourceAssetId, current:true });
+      copies.push(entry);
+    }
+  }
   const key = JSON.stringify([metadata, memberships, collections, stageKey, copies, matchedPdfPage, scopeId === null, gate?.text, gate?.label]);
   if (key === selectionKey) {
     mountedInspectorEditor?.form.elements.namedItem("sourceURL")?.refreshTools?.();
@@ -7754,16 +7796,26 @@ function renderInspector() {
   if (canQuickEdit) params.append(node('dt', 'inspector-rating-label', '评分'), inspectorRating(asset));
   else addParam('评分', asset.rating ? `${asset.rating} / 5` : '');
   if (copies.length > 1) {
+    const locations = node('details', 'info copy-locations');
+    const libraryCount = new Set(copies.map(item => item.owner)).size;
+    const places = node('dl', params.className);
+    locations.append(node('summary', '', '存放于 ' + libraryCount + ' 个库'), places);
+    body.append(locations);
     for (const item of copies) {
       const cell = node('dd');
       const open = makeButton(item.status ? item.label + ' · ' + item.status : item.label, null, 'text-button', () => {
         const result = locateReadingAsset(item.owner, item.sourceId);
         if (!result.ok) showToast(result.message);
       });
+      open.disabled = item.status === '离线';
       open.title = [item.root, item.name, item.status].filter(Boolean).join(' · ');
       open.setAttribute('aria-label', '在此素材库中查看 ' + open.title);
       cell.append(open);
-      params.append(node('dt', '', item.current ? '当前素材库' : '其他位置'), cell);
+      const origin = state.libraries.find(entry => entry.id === item.owner);
+      const hint = [origin?.name !== item.label ? origin?.name : '', !isWritable(origin) ? '只读' : '',
+        item.status === '离线' && item.checked ? '断开于 ' + new Date(item.checked).toLocaleString('zh-CN') : ''].filter(Boolean).join(' · ');
+      if (hint) cell.append(node('small', '', hint));
+      places.append(node('dt', '', item.current ? '预览来源' : '其他位置'), cell);
     }
   } else if (scopeId === null) addParam('素材库', asset.sourceName);
   if (asset.favorite && (!canQuickEdit || asset.sourceKind === 'eagle')) addParam('收藏', '已收藏');

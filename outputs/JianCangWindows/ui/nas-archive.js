@@ -37,8 +37,147 @@
     node.hidden = !message;
   }
 
+  const details = el('issues');
+  const list = el('issue-list');
+  const filter = el('reason');
+  const labels = {
+    sourceMissing: '原件缺失', sourceRead: '原件不可读', sourceAccess: '缺少读取权限',
+    sourceCheck: '原件核验失败', targetMissing: 'NAS 副本缺失',
+    targetCheck: 'NAS 副本核验失败', targetRecord: 'NAS 记录未确认',
+  };
+  filter.onchange = () => {
+    list.replaceChildren();
+    el('previous').disabled = el('next').disabled = true;
+    void loadPage(0);
+  };
+  let detailRequest = 0;
+  let pageOffset = 0;
+  let shownGeneration = '';
+  const reasons = {
+    sourceMissing: '尚未找到原件，请检查云盘同步状态',
+    sourceRead: '原件暂时无法读取，请检查下载状态和访问权限',
+    sourceAccess: '请恢复原件的读取权限，再手动重试',
+    sourceCheck: '原件读取或校验未通过，请核对源文件',
+    targetMissing: '归档记录存在，未找到对应文件，请检查 NAS',
+    targetCheck: 'NAS 副本读取或校验未通过，源文件已保留',
+    targetRecord: 'NAS 记录未确认，请检查归档库',
+  };
+
+  function resetDetails() {
+    ++detailRequest;
+    details.open = false;
+    filter.replaceChildren();
+    filter.hidden = true;
+    pageOffset = 0;
+    list.replaceChildren();
+    line('issue-note', '');
+  }
+
+  async function loadPage(offset) {
+    const requestId = ++detailRequest;
+    line('issue-note', '正在读取…');
+    try {
+      const result = await api.issues({ offset, reason: filter.value });
+      if (requestId !== detailRequest || !details.open || !dialog.open) return;
+      if (result.generation !== shownGeneration) {
+        list.replaceChildren();
+        line('issue-note', '归档状态已变化，请重新展开。');
+        return;
+      }
+      if (!filter.options.length) {
+        const keys = Object.keys(labels).filter(key => result.counts?.[key]);
+        filter.add(new Option('全部原因', ''));
+        for (const key of keys) filter.add(new Option(labels[key] + ' · ' + count.format(result.counts[key]), key));
+        filter.hidden = keys.length < 2;
+      }
+      pageOffset = offset;
+      const rows = result.rows.map(item => {
+        const target = item.reason.startsWith('target');
+        const row = document.createElement('li');
+        const thumb = document.createElement('span');
+        thumb.className = 'nas-thumb';
+        thumb.textContent = target ? 'NAS' : '云';
+        const url = window.jianCangArchiveThumbnail?.(item.id, target ? plan.targetId : plan.sourceId);
+        if (url) {
+          const img = new Image();
+          img.alt = '';
+          img.loading = 'lazy';
+          img.onerror = () => { img.remove(); };
+          img.src = url;
+          thumb.append(img);
+        }
+        const text = document.createElement('div');
+        const title = document.createElement('strong');
+        title.textContent = item.name || item.id.slice(0, 12);
+        title.title = item.id;
+        const reason = document.createElement('small');
+        reason.textContent = reasons[item.reason] || '尚未确认';
+        const stamp = document.createElement('small');
+        stamp.textContent = (target ? 'NAS 归档库' : 'iCloud 源库') + ' · ' +
+          (item.lastConfirmed ? '上次确认 ' + time.format(item.lastConfirmed) : '暂无确认记录');
+        text.append(title, reason, stamp);
+        const locate = document.createElement('button');
+        locate.className = 'outline-button';
+        locate.textContent = item.hasFile ? '定位' : '打开库';
+        locate.setAttribute('aria-label', locate.textContent + ' ' + title.textContent);
+        locate.onclick = async () => {
+          locate.disabled = true;
+          try {
+            await api.location({ id: item.id, generation: result.generation });
+          } catch (error) {
+            if (requestId === detailRequest) line('issue-note', error.message || '请重新连接素材库。');
+          } finally { locate.disabled = false; }
+        };
+        row.append(thumb, text, locate);
+        return row;
+      });
+      list.replaceChildren(...rows);
+      list.scrollTop = 0;
+      line('issue-note', rows.length ? (offset + 1) + '–' + (offset + rows.length) + ' / ' + count.format(result.total) : '暂无待处理项');
+      el('previous').disabled = offset === 0;
+      el('next').disabled = offset + rows.length >= result.total;
+    } catch (error) {
+      if (requestId === detailRequest) line('issue-note', error.message || '读取失败，请重试。');
+    }
+  }
+
+  details.ontoggle = () => { if (details.open) void loadPage(0); else ++detailRequest; };
+  dialog.addEventListener('cancel', event => {
+    if (details.open) {
+      event.preventDefault();
+      event.stopPropagation();
+      resetDetails();
+      el('issue-summary').focus();
+    }
+  });
+  el('previous').onclick = () => void loadPage(Math.max(0, pageOffset - 24));
+  el('next').onclick = () => void loadPage(pageOffset + 24);
+
   function render() {
+    const visible = !!(plan?.pending && plan.generation && !plan.running && !statusError && api.issues);
+    if (!visible || shownGeneration !== plan.generation) {
+      if (details.open || list.childElementCount) resetDetails();
+      shownGeneration = plan?.generation || '';
+    }
+    details.hidden = !visible;
+    if (visible) el('issue-summary').textContent = '待处理 · ' + count.format(plan.pending) + ' 份';
     const p = plan || {};
+    const compare = el('comparisons');
+    compare.hidden = p.running || !p.comparisons?.length || !!statusError;
+    if (compare.hidden) {
+      compare.open = false;
+      el('values').replaceChildren();
+    } else if (compare.dataset.round !== p.generation || !el('values').childElementCount) {
+      compare.dataset.round = p.generation;
+      const labels = {name:'名称',note:'备注',sourceURL:'来源',rating:'评分',favorite:'收藏'};
+      const display = v => v == null ? '无' : v === true ? '是' : v === false ? '否' : String(v);
+      el('values').replaceChildren(...p.comparisons.map(row => {
+        const text = document.createElement('p');
+        text.textContent = row.name + ' · ' + (labels[row.field] || row.field) +
+          '\niCloud  ' + display(row.cloud) + '\nNAS  ' + display(row.nas);
+        return text;
+      }));
+    }
     const ready = p.source && p.target;
     const locked = busy || !plan || !!statusError || p.running;
     for (const end of ['source', 'target']) {
@@ -63,18 +202,22 @@
     run.textContent = statusError ? '重新读取' : cancelling ? '正在停止…' : p.running ? '停止本次'
       : retry && ready ? '重试归档' : '立即归档';
 
-    const showProgress = p.running && p.total > 0 && !statusError;
+    const previous = p.previousTotal && ((!p.total && (p.running || p.error || p.phase === '已取消')) || (p.phase === '正在核对已有原件' && p.done < p.previousDone));
+    const total = previous ? p.previousTotal : p.total;
+    const done = previous ? p.previousDone : p.done;
+    const showProgress = total > 0 && !statusError;
     progress.hidden = !showProgress;
     if (showProgress) {
-      progress.max = p.total;
-      progress.value = p.done;
+      progress.max = total;
+      progress.value = done;
     }
     const phase = p.running ? p.phase || '正在归档' : p.lastRun ? p.phase || '上次归档' : '';
-    const suffix = showProgress ? ' · ' + count.format(p.done) + ' / ' + count.format(p.total)
+    const suffix = showProgress ? ' · ' + (previous ? '上次确认 ' : '已确认 ') + count.format(done) + ' / ' + count.format(total)
+      + ' 份 · ' + (done * 100 / total).toFixed(1) + '%'
       : !p.running && p.lastRun ? ' · ' + time.format(p.lastRun) : '';
     const idle = !plan ? '正在读取归档设置…' : !ready ? '请选择源库和归档库' : '准备就绪';
     line('status', statusError ? '无法读取归档状态' : (phase + suffix || idle));
-    const stats = [['added', '新增'], ['skipped', '跳过'], ['pending', '待重试'], ['released', '已释放'], ['retained', '保留本机副本']];
+    const stats = [['existing', '已有'], ['added', '新增'], ['skipped', '跳过'], ['pending', '待处理'], ['released', '已释放'], ['retained', '保留本机副本']];
     line('counts', !statusError && (p.running || p.lastRun)
       ? stats.filter(([key]) => p[key] || key === 'added').map(([key, label]) => label + ' ' + count.format(p[key] || 0)).join(' · ') : '');
     const transfers = [];
@@ -82,15 +225,18 @@
     if (p.metadataToTarget) transfers.push('写入 NAS ' + count.format(p.metadataToTarget) + ' 项');
     if (p.conflicts) transfers.push(count.format(p.conflicts) + ' 处冲突，已保留双方内容。请在两库中改为相同的值。');
     line('sync', !statusError && p.syncMetadata && (p.running || p.lastRun) ? transfers.join(' · ') : '');
-    line('detail', !statusError && p.message !== p.error ? p.message : '');
+    const next = p.enabled && !p.needsAttention && !p.running && p.nextCheck ? Math.max(0, Math.ceil((p.nextCheck - Date.now()) / 1000)) : null;
+    const stage = p.needsAttention && !p.running ? (p.enabled ? '自动重试已暂停。' : '') + '请检查库和访问权限后手动重试。' : p.running && p.stageTotal ? '本阶段 ' + count.format(p.stageDone) + ' / ' + count.format(p.stageTotal) : '';
+    line('detail', statusError ? '' : [stage, !p.running && p.reused > 0 && '其中 ' + count.format(p.reused) + ' 份沿用近期校验结果', p.message !== p.error && p.message,
+      next === null ? '' : next ? next + ' 秒后自动检查' : '等待自动检查'].filter(Boolean).join(' · '));
     line('error', statusError || actionError || p.error);
   }
 
   // Native scheduling continues when the dialog is closed. Only poll while visible.
   function schedule() {
     clearTimeout(timer);
-    if (dialog.open && !confirm.open && !busy && !statusError && (plan?.enabled || plan?.running)) {
-      timer = setTimeout(read, plan.running ? 700 : 5000);
+    if (dialog.open && !confirm.open && !busy && !statusError && ((plan?.enabled && !plan?.needsAttention) || plan?.running)) {
+      timer = setTimeout(read, plan.running ? 700 : plan.nextCheck ? 1000 : 5000);
     }
   }
 
@@ -186,6 +332,7 @@
   el('close').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     ++request;
+    resetDetails();
     clearTimeout(timer);
   });
   for (const opener of [el('button'), document.getElementById('connect-nas-archive'), document.getElementById('background-open-archive')]) {

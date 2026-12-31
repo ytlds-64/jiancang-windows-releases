@@ -138,6 +138,8 @@ const assert = require('node:assert/strict');
     await card('cloud').waitFor();
     assert.equal(await card('cloud').getAttribute('aria-pressed'), 'true');
     assert.equal(await links.filter({ hasText: 'NAS · 离线' }).count(), 1);
+    assert.equal(await links.filter({ hasText: 'NAS · 离线' }).isDisabled(), true);
+    assert.match(await page.locator('#preview-panel .copy-locations').textContent(), /断开于/);
     await page.evaluate(() => window.toggleOffline(false));
     await card('nas').waitFor();
     assert.equal(await card('nas').getAttribute('aria-pressed'), 'true');
@@ -152,6 +154,7 @@ const assert = require('node:assert/strict');
     await page.locator('#search-input').fill('');
     await card('nas').click();
     assert.equal(await links.count(), 4);
+    assert.match(await page.locator('#preview-panel .copy-locations summary').textContent(), /存放于 3 个库/);
     if (process.env.TEST_ARTIFACTS) {
       await page.locator('#preview-panel .info').first().evaluate(info => { info.open = true; });
       await page.screenshot({ path: path.join(process.env.TEST_ARTIFACTS, 'merged.png') });

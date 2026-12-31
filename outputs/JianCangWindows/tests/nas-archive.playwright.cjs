@@ -40,6 +40,17 @@ function isolated(empty) {
       case 'nas-archive:configure': Object.assign(plan, args[0]); if (args[0].enabled) start(); break;
       case 'nas-archive:run': start(); break;
       case 'nas-archive:cancel': window.stopping = true; break;
+      case 'nas-archive:issues': {
+        const offset = args[0].offset;
+        const counts = { sourceMissing:24, targetCheck:1 };
+        if (args[0].reason === 'targetCheck') return {generation:'test-round', counts, total:1,
+          rows:[{id:'0', name:'素材 0', reason:'targetCheck', hasFile:true}]};
+        return { generation:'test-round', counts, total:25, rows:Array.from({length:Math.min(24,25-offset)},(_,index)=>({
+          id:String(index + offset), name:'素材 ' + (index + offset), reason:index+offset ? 'sourceMissing' : 'targetCheck',
+          lastConfirmed:index+offset ? null : Date.now(), hasFile:!(index+offset),
+        })) };
+      }
+      case 'nas-archive:location': return {ok:true};
       case 'nas-archive:status':
         if (window.stopping) {
           window.stopping = false;
@@ -134,6 +145,13 @@ function isolated(empty) {
       assert.equal(await field('progress').evaluate(p => p.value), 7);
       for (const id of ['source', 'target', 'enabled', 'release', 'metadata']) assert.ok(await field(id).isDisabled());
       await proof('running');
+      await page.evaluate(() => Object.assign(testPlan, {
+        phase: '正在核验', done: 55, total: 1092, existing: 48, added: 7, pending: 1037, skipped: 0, stageDone: 7, stageTotal: 7,
+      }));
+      await field('status').filter({hasText:'已确认 55 / 1,092 份 · 5.0%'}).waitFor();
+      assert.match(await field('counts').textContent(), /已有 48.*新增 7.*待处理 1,037/);
+      assert.equal(await field('progress').evaluate(p => p.max), 1092);
+      await page.evaluate(() => Object.assign(testPlan, {existing:0,stageDone:0,stageTotal:0}));
       await confirm('run');
       assert.equal((await last()).name, 'nas-archive:cancel');
       assert.equal(await field('run').textContent(), '正在停止…');
@@ -154,6 +172,32 @@ function isolated(empty) {
       await field('error').filter({ hasText: 'NAS 已断开' }).waitFor();
       assert.equal(await field('run').textContent(), '重试归档');
       await proof('error');
+      await page.evaluate(() => Object.assign(testPlan, {generation:'test-round', pending:25, needsAttention:false, error:'', total:80, done:55, existing:48, added:7, skipped:0, phase:'等待重试'}));
+      await click('close');
+      await open();
+      await field('issue-summary').waitFor();
+      assert.equal(await page.evaluate(() => requests.some(item => item.name === 'nas-archive:issues')), false);
+      await click('issue-summary');
+      await field('issue-list').locator('li').first().waitFor();
+      assert.equal(await field('issue-list').locator('li').count(),24);
+      assert.match(await field('issue-list').innerText(), /NAS 副本读取或校验未通过/);
+      await field('issue-list').locator('button').first().click();
+      assert.deepEqual((await last()).args,[{id:'0',generation:'test-round'}]);
+      await proof(empty ? 'issues-light' : 'issues-dark');
+      await field('reason').selectOption('targetCheck');
+      await field('issue-note').filter({hasText:'1–1 / 1'}).waitFor();
+      assert.equal(await field('issue-list').locator('li').count(),1);
+      await field('reason').selectOption('');
+      await field('issue-note').filter({hasText:'1–24 / 25'}).waitFor();
+      await click('next');
+      await field('issue-list').getByText('素材 24',{exact:true}).waitFor();
+      assert.ok(await field('next').isDisabled());
+      await click('previous');
+      await field('issue-list').getByText('素材 0',{exact:true}).waitFor();
+      await page.keyboard.press('Escape');
+      assert.equal(await field('issues').evaluate(node => node.open),false);
+      assert.ok(await field('dialog').isVisible());
+      await page.evaluate(() => Object.assign(testPlan,{generation:'',needsAttention:false}));
       await confirm('run');
       await page.evaluate(() => Object.assign(testPlan, { phase: '归档完成', running: false,
         target: 'D:/' + '路径很长'.repeat(19), added: 12, skipped: 8, retained: 2, metadataToSource: 3, metadataToTarget: 1, conflicts: 2, lastRun: Date.now() }));
@@ -180,7 +224,7 @@ function isolated(empty) {
       await page.waitForTimeout(900);
       assert.equal(await page.evaluate(() => window.requests.length), requests);
       await page.locator('#background-tasks-button').click();
-      await page.locator('#background-archive-status').filter({ hasText: '正在归档 · 7 / 20' }).waitFor();
+      await page.locator('#background-archive-status').filter({ hasText: '正在归档 · 已确认 7 / 20' }).waitFor();
       await page.evaluate(() => Object.assign(testPlan, { running: false, phase: '等待重试', error: '网络不可用' }));
       await page.locator('#background-archive-status').filter({ hasText: '网络不可用' }).waitFor();
       assert.equal(await page.locator('#background-tasks-button').getAttribute('data-failures'), 'true');

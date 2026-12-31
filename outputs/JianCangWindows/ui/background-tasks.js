@@ -202,8 +202,8 @@ window.createJianCangBackgroundTasks = ({ bridge, getLibraries, openImport, open
     archive = progress;
     get('background-archive').hidden = !progress;
     if (progress) {
-      const detail = progress.running && progress.total ? number.format(progress.done) + ' / ' + number.format(progress.total)
-        : progress.error || described(progress.pending, '待重试') || described(progress.added, '新增');
+      const detail = progress.error || (progress.total ? '已确认 ' + number.format(progress.done) + ' / ' + number.format(progress.total)
+        : described(progress.pending, '待重试') || described(progress.added, '新增'));
       status(get('background-archive-status'), [progress.phase, detail].filter(Boolean).join(' · '), !!progress.error);
     }
     render();

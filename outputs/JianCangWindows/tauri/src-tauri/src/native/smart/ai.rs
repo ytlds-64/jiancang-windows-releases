@@ -84,11 +84,12 @@ fn endpoint(provider: &str, address: &str) -> Res<Url> {
         address.trim()
     })
     .map_err(|_| SERVICE)?;
-    if local && u.host_str() == Some("localhost") {
+    if (local || u.scheme() == "http") && u.host_str() == Some("localhost") {
         u.set_host(Some("127.0.0.1")).map_err(|_| SERVICE)?;
     }
     let loopback = matches!(u.host_str(), Some("127.0.0.1" | "[::1]"));
-    if !u.has_host()
+    if u.port() == Some(0)
+        || !u.has_host()
         || !u.username().is_empty()
         || u.password().is_some()
         || u.query().is_some()
@@ -257,6 +258,7 @@ fn request(url: Url, key: &str, body: Option<&V>, timeout: u64) -> Res {
         200..=299 => (),
         300..=399 => return Err("API 返回了重定向，请使用直接地址。".into()),
         401 | 403 => return Err("服务拒绝了请求，请检查访问密钥。".into()),
+        404 => return Err("未找到接口，请核对地址或手填模型。".into()),
         429 => return Err("服务请求过多或额度不足，请稍后重试。".into()),
         code => return Err(format!("AI 服务返回 HTTP {code}。")),
     }
@@ -275,20 +277,52 @@ fn request(url: Url, key: &str, body: Option<&V>, timeout: u64) -> Res {
     Ok(result)
 }
 fn models(ctx: &Context, v: &V) -> Res {
-    let mut u = endpoint("lmstudio", s(&v["endpoint"]))?;
-    let p = &raw_settings(ctx)["lmstudio"];
+    let provider = v["provider"].as_str().unwrap_or("lmstudio");
+    let mut u = endpoint(provider, s(&v["endpoint"]))?;
+    let p = &raw_settings(ctx)[provider];
     let mut key = api_key(s(&v["key"]))?.to_owned();
     if key.is_empty() && v["clearKey"] != true && same_server(p, &u) {
         key = decrypt(&p["keyCipher"])?;
     }
-    u.set_path("/v1/models");
+    if v["probe"] == true {
+        let model = s(&v["model"]).trim();
+        if !valid_model(model) {
+            return Err(SERVICE.into());
+        }
+        let colors = ["RED", "BLUE", "GREEN"];
+        let swatches = ["iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLep8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3IPanc8OLDQitxAAAAAElFTkSuQmCC", "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdNvJ8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ2oPcf88OIhvJ6vAAAAAElFTkSuQmCC", "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAb0lEQVR4nO3PAQkAAAyEwO9feoshgnABdLu58QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ3I8QUNyPEFDcjxBQ24Pbjs8OLsrFddAAAAAElFTkSuQmCC"];
+        let i = (uuid::Uuid::new_v4().as_bytes()[0] as usize) % swatches.len();
+        let body = json!({"model":model,"stream":false,"messages":[{"role":"user","content":[
+            {"type":"text","text":"Name the image color. Return only RED, BLUE or GREEN."},
+            {"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}",swatches[i])}}
+        ]}]});
+        let result = request(u, &key, Some(&body), 90)?;
+        return Ok(
+            json!({"matched":s(&result["choices"][0]["message"]["content"]).trim().eq_ignore_ascii_case(colors[i])}),
+        );
+    }
+    let path = format!("{}/models", u.path().trim_end_matches("/chat/completions"));
+    u.set_path(&path);
     let response = request(u, &key, None, 18)?;
     let mut seen = HashSet::new();
     let mut rows = vec![];
     for model in response["data"].as_array().ok_or(FAILED)? {
         let name = s(&model["id"]).trim();
         if valid_model(name) && seen.insert(name) {
-            rows.push(json!(name))
+            if v["details"] == true {
+                let status = model["status"]["value"]
+                    .as_str()
+                    .or(model["status"].as_str())
+                    .or(model["state"].as_str());
+                let vision = model["capabilities"]["vision"].as_bool().or_else(|| {
+                    model["input_modalities"]
+                        .as_array()
+                        .map(|items| items.iter().any(|v| v == "image"))
+                });
+                rows.push(json!({"id":name,"state":status,"vision":vision}));
+            } else {
+                rows.push(json!(name))
+            }
         }
     }
     Ok(V::Array(rows))
@@ -733,10 +767,51 @@ mod tests {
             assert!(endpoint("compatible", x).is_err())
         }
         assert!(endpoint("lmstudio", "https://example.org").is_err());
+        assert!(endpoint("compatible", "http://localhost.example.org").is_err());
+        assert_eq!(
+            endpoint("compatible", "http://localhost:18081/v1/chat/completions")
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:18081/v1/chat/completions"
+        );
         let p = json!({"provider":"compatible","compatible":{"endpoint":"https://localhost/v1","model":"test","keyCipher":"private"}});
         assert!(!public(&p).to_string().contains("private"));
         assert_eq!(public(&p)["hasKey"], true);
     }
+    #[test]
+    #[ignore = "Requires a local vision model on 127.0.0.1:18081"]
+    fn local_vision_swatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Context::open(temp.path(), &temp.path().join("profile"), false, None).unwrap();
+        let result = models(&ctx, &json!({"provider":"compatible","probe":true,"clearKey":true,
+            "endpoint":"http://127.0.0.1:18081/v1","model":std::env::var("JC_TEST_LOCAL_VISION").unwrap()})).unwrap();
+        assert_eq!(result["matched"], true);
+    }
+    #[test]
+    fn model_catalogue_without_credentials() {
+        use std::net::TcpListener;
+        let temp = tempfile::tempdir().unwrap();
+        let ctx = Context::open(temp.path(), &temp.path().join("profile"), false, None).unwrap();
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = server.local_addr().unwrap();
+        let reply = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut buf = [0; 4096];
+            let count = stream.read(&mut buf).unwrap();
+            let headers = String::from_utf8_lossy(&buf[..count]).to_lowercase();
+            assert!(headers.starts_with("get /prefix/v1/models "));
+            assert!(!headers.contains("authorization:"));
+            let result = json!({"data":[{"id":"demo","status":{"value":"sleeping","args":["hidden"]},"capabilities":{"vision":true}},{"id":"demo"}]}).to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",result.len(),result).unwrap();
+        });
+        let rows = models(&ctx, &json!({"provider":"compatible","details":true,"endpoint":format!("http://{address}/prefix/v1/chat/completions")})).unwrap();
+        assert_eq!(
+            rows,
+            json!([{"id":"demo","state":"sleeping","vision":true}])
+        );
+        reply.join().unwrap();
+    }
+
     #[test]
     fn local_chat_completion() {
         use std::net::TcpListener;

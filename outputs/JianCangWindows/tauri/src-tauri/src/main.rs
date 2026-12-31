@@ -466,6 +466,11 @@ async fn library_command(
             }
             backend.call(&name, selection).await
         }
+        "nas-archive:location" => {
+            let item = backend.call(&name, vec![argument(&args, 0)]).await?;
+            let path = item["path"].as_str().ok_or("找不到归档位置。")?;
+            reveal_path(Path::new(path), item["file"] == true)
+        }
         "nas-archive:source" | "nas-archive:target" => {
             let title = if name == "nas-archive:source" {
                 "选择 iCloud 云盘中的见藏同步库（只读）"
@@ -657,6 +662,7 @@ async fn library_command(
         | "image-conversion:status"
         | "image-conversion:cancel"
         | "local-backup:status"
+        | "nas-archive:issues"
         | "nas-archive:status"
         | "nas-archive:configure"
         | "nas-archive:run"

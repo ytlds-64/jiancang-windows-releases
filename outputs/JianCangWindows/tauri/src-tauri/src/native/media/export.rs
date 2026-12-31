@@ -180,11 +180,9 @@ fn schedule_drag_cleanup(root: &Path) {
     use std::sync::atomic::{AtomicI64, Ordering};
     static NEXT: AtomicI64 = AtomicI64::new(0);
     let now = chrono::Utc::now().timestamp();
-    if NEXT
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-            (next <= now || next > now + 300).then_some(now + 300)
-        })
-        .is_err()
+    let next = NEXT.load(Ordering::Relaxed);
+    if (next > now && next <= now + 300)
+        || NEXT.compare_exchange(next, now + 300, Ordering::Relaxed, Ordering::Relaxed).is_err()
     {
         return;
     }

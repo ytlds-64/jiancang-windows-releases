@@ -61,3 +61,20 @@
   .nas-archive-route > div { grid-template-columns: minmax(0, 1fr) auto; }
   .nas-archive-footer { gap: 8px; }
 }
+#nas-archive-issues { border-top: 1px solid var(--dialog-rule); min-width: 0; }
+#nas-archive-issue-summary { cursor: pointer; padding-block: 12px; font-weight: 600; }
+#nas-archive-issue-list { list-style: none; padding: 0; margin: 0; overflow: auto; max-height: 42dvh; }
+#nas-archive-issue-list li, .nas-pager {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto;
+  align-items: center; gap: 10px; padding-block: 9px; border-top: 1px solid var(--dialog-rule);
+}
+#nas-archive-issue-list strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#nas-archive-issues button { font-size: 12px; padding: 5px 8px; min-height: 30px; }
+.nas-thumb { position: relative; display: grid; place-items: center; width: 42px; height: 42px;
+  font-size: 11px; color: var(--muted); background: var(--dialog-field); border-radius: 6px; overflow: hidden; }
+.nas-thumb img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.nas-pager small { text-align: center; font-variant-numeric: tabular-nums; }
+#nas-archive-dialog .nas-archive-body:has(#nas-archive-issues[open]) { align-content: start; }
+#nas-archive-dialog .nas-archive-body:has(#nas-archive-issues[open]) > :not(#nas-archive-issues) { display: none; }
+#nas-archive-reason { max-width: 100%; margin: 0 0 10px; padding: 4px 8px; color: inherit; background: var(--dialog-field); border: 1px solid var(--dialog-rule); border-radius: 6px; }
+#nas-archive-values { white-space: pre-line; overflow-wrap: anywhere; max-height: 35dvh; overflow: auto; } .copy-locations dd small { display:block; color:var(--muted); }

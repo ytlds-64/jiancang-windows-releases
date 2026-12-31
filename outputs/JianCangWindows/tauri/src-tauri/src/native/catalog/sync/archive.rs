@@ -10,6 +10,9 @@ use std::{sync::atomic::Ordering, thread, time::Duration};
 mod cloud_files;
 #[path = "archive/metadata.rs"]
 mod metadata;
+#[path = "archive/session.rs"]
+mod session;
+pub(crate) use session::Session;
 #[cfg(test)]
 #[path = "archive/tests.rs"]
 mod tests;
@@ -20,6 +23,14 @@ const LOCK: &str = ".materialshelf-publish-284929ab-f748-4852-b720-5a7449145aec"
 const FORMAT: &str = "com.materialshelf.directory-sync";
 const DIFFERENT: &str =
     "源库和 NAS 必须是两个独立的见藏同步库，不能选同一库、它的副本或嵌套文件夹。";
+const ACCESS: &str = "文件夹访问被拒绝，请恢复权限后手动重试。";
+fn access_error(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        ACCESS.into()
+    } else {
+        err(e)
+    }
+}
 const WRONG: &str = "同步库标识已改变，已停止归档。请重新选择原来的文件夹。";
 const BUSY: &str = "正在归档，请等待完成或先停止本次归档。";
 const CANCELLED: &str = "已停止本次归档，已写入的素材会保留。";
@@ -89,6 +100,11 @@ impl Plan {
         state["targetId"] = json!(self.target_id);
         state["target"] = json!(self.target);
         state["enabled"] = json!(self.enabled);
+        if self.enabled && state["running"] != true && state["needsAttention"] != true {
+            if let Some(last) = state["lastRun"].as_i64().filter(|v| *v > 0) {
+                state["nextCheck"] = json!(last + INTERVAL);
+            }
+        }
         state["release"] = json!(self.release);
         state["syncMetadata"] = json!(self.sync_metadata);
         state
@@ -101,12 +117,21 @@ struct Progress {
     running: bool,
     phase: &'static str,
     done: usize,
+    existing: usize,
+    generation: String,
+    reused: usize,
+    needs_attention: bool,
+    stage_done: usize,
+    stage_total: usize,
+    previous_done: usize,
+    previous_total: usize,
     total: usize,
     added: usize,
     skipped: usize,
     metadata_to_source: usize,
     metadata_to_target: usize,
     conflicts: usize,
+    comparisons: Vec<Value>,
     pending: usize,
     released: usize,
     retained: usize,
@@ -140,7 +165,18 @@ pub(crate) fn check_write(ctx: &Context, entry: &Value) -> R<()> {
 
 fn launch(ctx: &Context, plan: &Plan) -> R<()> {
     plan.ready(ctx)?;
+    let previous = ctx.get(STATUS);
     let mut p = Progress {
+        previous_done: previous["done"]
+            .as_u64()
+            .filter(|_| previous["total"] != 0)
+            .or(previous["previousDone"].as_u64())
+            .unwrap_or_default() as usize,
+        previous_total: previous["total"]
+            .as_u64()
+            .filter(|v| *v > 0)
+            .or(previous["previousTotal"].as_u64())
+            .unwrap_or_default() as usize,
         running: true,
         ..Progress::default()
     };
@@ -162,14 +198,28 @@ fn launch(ctx: &Context, plan: &Plan) -> R<()> {
                     p.report(&c, "已取消");
                 }
                 Err(e) => {
+                    p.needs_attention |= matches!(e.as_str(), WRONG | ACCESS | DIFFERENT | UNSAFE);
                     p.error = e;
-                    p.report(&c, "等待重试");
+                    p.report(
+                        &c,
+                        if p.needs_attention {
+                            "需要检查"
+                        } else {
+                            "等待重试"
+                        },
+                    );
                 }
-                Ok(()) if p.pending > 0 => {
+                Ok(()) if p.done < p.total => {
                     p.message =
-                        "部分原件尚未下载或未通过校验，已保留源文件。请检查云盘同步状态后重试。"
-                            .into();
-                    p.report(&c, "等待重试");
+                        "尚有原件未确认，已保留源文件。请检查源库和 NAS 原件后重试。".into();
+                    p.report(
+                        &c,
+                        if p.needs_attention {
+                            "需要检查"
+                        } else {
+                            "等待重试"
+                        },
+                    );
                 }
                 Ok(()) => {
                     if p.retained > 0 {
@@ -200,6 +250,7 @@ pub(crate) fn start(ctx: &Context) {
             };
             let state = c.get(STATUS);
             if c.stopped()
+                || state["needsAttention"] == true
                 || state["running"] == true
                 || millis() - state["lastRun"].as_i64().unwrap_or(0) < INTERVAL
             {
@@ -210,10 +261,11 @@ pub(crate) fn start(ctx: &Context) {
                     if let Err(error) = launch(&c, &plan) {
                         let mut p = Progress {
                             error,
+                            needs_attention: true,
                             last_run: millis(),
                             ..Progress::default()
                         };
-                        p.report(&c, "等待重试");
+                        p.report(&c, "需要检查");
                     }
                 }
             }
@@ -224,6 +276,12 @@ pub(crate) fn start(ctx: &Context) {
 pub(crate) fn handle(ctx: &Context, name: &str, a: &[Value]) -> R<Value> {
     if name == "nas-archive:status" {
         return Ok(Plan::load(ctx)?.status(ctx));
+    }
+    if name == "nas-archive:issues" {
+        return Ok(session::page(ctx, arg(a, 0)));
+    }
+    if name == "nas-archive:location" {
+        return session::location(ctx, &Plan::load(ctx)?, arg(a, 0));
     }
     let _lock = ctx.archive_lock.lock().map_err(|_| BUSY)?;
     let mut plan = Plan::load(ctx)?;
@@ -271,6 +329,7 @@ pub(crate) fn handle(ctx: &Context, name: &str, a: &[Value]) -> R<Value> {
             plan.sync_metadata = false;
             plan.metadata_epoch.clear();
             plan.save(ctx)?;
+            session::clear(ctx);
             ctx.take(STATUS);
         }
         "nas-archive:configure" => {
@@ -310,7 +369,8 @@ pub(crate) fn handle(ctx: &Context, name: &str, a: &[Value]) -> R<Value> {
 }
 
 fn canonical(path: &Path) -> R<PathBuf> {
-    checked_dir(path)?.canonicalize().map_err(err)
+    fs::symlink_metadata(path).map_err(access_error)?;
+    checked_dir(path)?.canonicalize().map_err(access_error)
 }
 fn separate(left: &Path, right: &Path) -> R<()> {
     let a = PathBuf::from(left.to_string_lossy().to_lowercase());
@@ -321,6 +381,10 @@ fn separate(left: &Path, right: &Path) -> R<()> {
     Ok(())
 }
 fn inspect(root: &Path, expected: Option<&str>) -> R<Value> {
+    if expected.is_some() {
+        inside(root, &root.join("library.json"), false)?;
+        fs::File::open(root.join("library.json")).map_err(access_error)?;
+    }
     let header = load_json(root, &root.join("library.json"), 65536)?;
     let lib = s(&header["libraryID"]);
     if header["format"] != FORMAT
@@ -383,9 +447,13 @@ impl Lease {
             use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
             opts.share_mode(0).custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
         }
-        let file = opts
-            .open(&path)
-            .map_err(|e| format!("NAS 归档锁不可用，其他设备可能正在归档，稍后重试。（{e}）"))?;
+        let file = opts.open(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                access_error(e)
+            } else {
+                format!("NAS 归档锁不可用，其他设备可能正在归档，稍后重试。（{e}）")
+            }
+        })?;
         Ok(Self {
             _file: file,
             #[cfg(not(windows))]
@@ -402,7 +470,12 @@ impl Drop for Lease {
 
 fn read_store(path: &Path, expected: &str) -> R<Store> {
     let header = inspect(path, Some(expected))?;
-    let store = Store::read(path)?;
+    // A freshly copied SMB change log can acquire its final timestamp on
+    // first open. Discard that snapshot completely and require a stable read.
+    let store = match Store::read(path) {
+        Err(message) if message == STALE => Store::read(path)?,
+        other => other?,
+    };
     if store.header != header {
         return Err(WRONG.into());
     }
@@ -461,6 +534,11 @@ fn check_bytes(
 }
 
 fn readback(ctx: &Context, root: &Path, path: &Path, key: &str, size: u64) -> R<fs::File> {
+    let mut file = open_copy(root, path)?;
+    check_bytes(ctx, &mut file, key, size, |_| Ok(()))?;
+    Ok(file)
+}
+fn open_copy(root: &Path, path: &Path) -> R<fs::File> {
     inside(root, path, false)?;
     let mut opts = fs::OpenOptions::new();
     opts.read(true);
@@ -469,15 +547,13 @@ fn readback(ctx: &Context, root: &Path, path: &Path, key: &str, size: u64) -> R<
         use std::os::windows::fs::OpenOptionsExt;
         opts.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
     }
-    let mut file = opts.open(path).map_err(err)?;
-    check_bytes(ctx, &mut file, key, size, |_| Ok(()))?;
-    Ok(file)
+    opts.open(path).map_err(access_error)
 }
 
 // No persistent release queue. Even if the next pass sees the same hash
 // downloaded again, it may be a download the user deliberately requested.
 enum Transfer {
-    Pending,
+    Pending(&'static str),
     Archived(Option<SourceCopy>),
 }
 
@@ -638,13 +714,24 @@ impl<'a> Writer<'a> {
         let mut copied_from = None;
         if !dest.try_exists().map_err(err)? {
             let mut staged = None;
+            let mut issue = if candidates.is_empty() {
+                "sourceMissing"
+            } else {
+                "sourceRead"
+            };
             for path in candidates {
                 checkpoint(ctx)?;
                 if inside(src, path, false).is_err() {
                     continue;
                 }
-                let Ok(mut input) = fs::File::open(path) else {
-                    continue;
+                let mut input = match fs::File::open(path) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            issue = "sourceAccess";
+                        }
+                        continue;
+                    }
                 };
                 let mut source_error = false;
                 match stage(&dir, |output| {
@@ -665,12 +752,15 @@ impl<'a> Writer<'a> {
                         staged = Some(temp);
                         break;
                     }
-                    Err(_) if source_error => checkpoint(ctx)?,
+                    Err(_) if source_error => {
+                        checkpoint(ctx)?;
+                        issue = "sourceCheck";
+                    }
                     Err(e) => return Err(e),
                 }
             }
             let Some(temp) = staged else {
-                return Ok(Transfer::Pending);
+                return Ok(Transfer::Pending(issue));
             };
             if let Err(e) = checkpoint(ctx)
                 .and_then(|_| self.ensure_id())
@@ -728,19 +818,76 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
     } else {
         None
     };
+    // Source IDs are full content digests. A target tombstone is an explicit
+    // exclusion, never a verified copy or a request to restore a deletion.
     let mut keys = Vec::new();
+    let mut existing = Vec::new();
     for (key, row) in source.data["assets"].as_object().ok_or(BAD)? {
         if row["trashed"] == true {
             continue;
         }
         if target.assets.contains_key(key) {
-            p.skipped += 1;
-            // Includes the NAS user's own trash and permanent deletions.
-            continue;
+            let copy = &target.data["assets"][key];
+            if !copy.is_object() || copy["trashed"] == true {
+                p.skipped += 1;
+                continue;
+            }
+            existing.push(key.clone());
+        } else {
+            keys.push(key.clone());
         }
-        keys.push(key.clone());
     }
-    p.total = keys.len();
+    session::begin(ctx, plan, p, &source);
+    p.total = keys.len() + existing.len();
+    p.stage_total = existing.len();
+    p.report(ctx, "正在核对已有原件");
+    let existing_files = locate(&dst, &target, &existing)?;
+    for key in &existing {
+        checkpoint(ctx)?;
+        let size = integer(&source.data["assets"][key]["byteCount"])?;
+        let paths = existing_files
+            .candidates
+            .get(key)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut verified = None;
+        if target.data["assets"][key]["byteCount"] == size {
+            for path in paths {
+                checkpoint(ctx)?;
+                match session::verify(ctx, &dst, path, key, size, true) {
+                    Ok((_, reuse)) => {
+                        verified = Some(reuse);
+                        break;
+                    }
+                    Err(e) if e == ACCESS => p.needs_attention = true,
+                    Err(_) => {}
+                }
+            }
+        }
+        checkpoint(ctx)?;
+        if let Some(reuse) = verified {
+            p.reused += usize::from(reuse);
+            p.existing += 1;
+            p.done += 1;
+        } else {
+            session::issue(
+                ctx,
+                p,
+                &source,
+                key,
+                if paths.is_empty() {
+                    "targetMissing"
+                } else {
+                    "targetCheck"
+                },
+                paths.first(),
+            );
+        }
+        p.stage_done += 1;
+        p.report(ctx, "正在核对已有原件");
+    }
+    p.stage_done = 0;
+    p.stage_total = keys.len();
     p.report(ctx, "正在归档");
     let originals = locate(&src, &source, &keys)?;
     let mut writer = Writer::new(&dst, &plan.device, &target);
@@ -759,11 +906,15 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
                     copied.insert(key.clone(), original);
                 }
                 verify.push(key.clone());
-                p.added += 1;
             }
-            Transfer::Pending => p.pending += 1,
+            Transfer::Pending(reason) => {
+                if reason == "sourceAccess" {
+                    p.needs_attention = true;
+                }
+                session::issue(ctx, p, &source, key, reason, paths.first());
+            }
         }
-        p.done += 1;
+        p.stage_done += 1;
         p.report(ctx, "正在归档");
     }
     checkpoint(ctx)?;
@@ -779,14 +930,15 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
     if plan.release {
         inspect(&src, Some(&plan.source_id))?;
     }
-    p.done = 0;
-    p.total = verify.len();
+    p.stage_done = 0;
+    p.stage_total = verify.len();
     for key in &verify {
         checkpoint(ctx)?;
         p.report(ctx, "正在核验");
         let row = &confirmed.data["assets"][key];
         let size = integer(&source.data["assets"][key]["byteCount"])?;
         if !row.is_object() || row["trashed"] == true || row["byteCount"] != size {
+            session::issue(ctx, p, &source, key, "targetRecord", None);
             return Err("NAS 目录未确认归档记录，原件仍保留。".into());
         }
         // NAS candidates are hints (old plain-name aliases may be stale).
@@ -796,11 +948,22 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
             .get(key)
             .into_iter()
             .flatten()
-            .find_map(|file| readback(ctx, &dst, file, key, size).ok());
+            .find_map(|file| session::verify(ctx, &dst, file, key, size, false).ok());
         checkpoint(ctx)?;
         let Some(_held) = copy else {
+            session::issue(
+                ctx,
+                p,
+                &source,
+                key,
+                "targetCheck",
+                copies.candidates.get(key).and_then(|paths| paths.first()),
+            );
             return Err("NAS 回读校验失败，已保留 iCloud 本地下载。".into());
         };
+        p.added += 1;
+        p.done += 1;
+        p.stage_done += 1;
         if plan.release {
             p.report(ctx, "正在释放本地下载");
             writer.ensure_id()?;
@@ -814,7 +977,7 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
                 p.retained += 1
             }
         }
-        p.done += 1;
+        p.report(ctx, "正在核验");
     }
     if let Some(bridge) = metadata {
         // Transfers may take minutes. Start from fresh complete prefixes on

@@ -500,6 +500,21 @@
             <span>归档后释放本机 iCloud 副本<small id="nas-archive-policy">仅限本次新增、NAS 校验通过且 iCloud 已同步的原件。云端原件保留。</small></span>
           </label>
         </div>
+        <details id="nas-archive-comparisons" hidden>
+          <summary>对照冲突字段</summary>
+          <small>只读对照，最多列出 100 项。请在各自库中核对并修改为一致后重试。</small>
+          <div id="nas-archive-values"></div>
+        </details>
+        <details id="nas-archive-issues" hidden>
+          <summary id="nas-archive-issue-summary">待处理</summary>
+          <select id="nas-archive-reason" aria-label="按待处理原因筛选" hidden></select>
+          <ul id="nas-archive-issue-list"></ul>
+          <div class="nas-pager">
+            <button id="nas-archive-previous" class="outline-button" disabled>上一页</button>
+            <small id="nas-archive-issue-note" role="status"></small>
+            <button id="nas-archive-next" class="outline-button" disabled>下一页</button>
+          </div>
+        </details>
       </div>
       <footer class="nas-archive-footer">
         <div role="status">

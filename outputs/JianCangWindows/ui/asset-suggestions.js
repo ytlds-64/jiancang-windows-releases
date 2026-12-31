@@ -144,7 +144,7 @@
     head.firstElementChild.prepend(glyph('adjust'));
     const form = node('form', 'ai-settings-form');
     const provider = node('select');
-    for (const [value, title] of [['compatible', 'OpenAI 兼容接口'], [localProvider, 'LM Studio（本机）']]) {
+    for (const [value, title] of [['compatible', 'OpenAI 兼容接口'], [localProvider, '本机模型']]) {
       const option = node('option', '', title);
       option.value = value;
       provider.append(option);
@@ -170,9 +170,9 @@
     clearField.append(clear, node('span', '', '清除已保存的密钥'));
     const description = node('p', 'ai-help');
     const keyLabel = inputField('API 密钥', key);
-    const fetchModels = button('读取模型', 'outline-button');
+    const fetchModels = button('测试连接并读取模型', 'outline-button');
     const selection = node('select', 'ai-model-selection');
-    selection.setAttribute('aria-label', 'LM Studio 模型列表');
+    selection.setAttribute('aria-label', '服务模型列表');
     selection.hidden = true;
     const modelOptions = node('div', 'ai-model-options');
     const modelsStatus = node('p', 'ai-help');
@@ -199,7 +199,8 @@
     const currentInput = () => ({ endpoint: endpoint.value, model: model.value, key: key.value, clearKey: clear.checked });
 
     function resetModels() {
-      activeLookup++;
+      catalogue = [];
+      cancelCheck();
       selection.hidden = true;
       selection.replaceChildren();
       modelsStatus.textContent = '';
@@ -220,9 +221,9 @@
       clear.checked = draft?.clearKey ?? false;
       clearField.hidden = !saved?.hasKey;
       description.textContent = local ?
-        '在 LM Studio 的 Developer 页面启动服务器，选择支持图片输入的模型。见藏会将用于分析的缩略图交给此本机地址。' :
+        '启动本机 OpenAI 兼容服务，选择支持图片输入的模型。见藏会将用于分析的缩略图交给此本机地址。' :
         '可填基础地址或完整的 /chat/completions 地址。生成建议时会把选中的缩略图发送到填入的服务。';
-      modelOptions.hidden = !local;
+      modelOptions.hidden = false;
       resetModels();
       errorAt(error, '');
     }
@@ -240,36 +241,78 @@
       drafts.set(shownProvider, currentInput());
       showProfile();
     });
-    endpoint.addEventListener('input', resetModels);
+    endpoint.addEventListener('input', () => { key.value = ''; resetModels(); });
     clear.addEventListener('change', () => { if (clear.checked) key.value = ''; resetModels(); });
     key.addEventListener('input', () => { if (key.value) clear.checked = false; resetModels(); });
-    selection.addEventListener('change', () => { if (selection.value) model.value = selection.value; });
-    fetchModels.addEventListener('click', async () => {
-      resetModels();
-      const lookup = activeLookup;
-      fetchModels.disabled = true;
-      modelsStatus.textContent = '正在连接 LM Studio…';
-      try {
-        const models = response(await bridge.listLocalSuggestionModels(currentInput()));
-        if (lookup !== activeLookup || !dialog.open) return;
-        modelsStatus.textContent = models.length ?
-          `已读取 ${models.length} 个模型。请选择支持图片输入的模型。` : '服务器已连接。请先下载或加载支持图片输入的模型。';
-        if (!models.length) return;
-        const placeholder = node('option', '', '选择模型');
-        placeholder.value = '';
-        selection.replaceChildren(placeholder, ...models.map(name => {
-          const option = node('option', '', name);
-          option.value = name;
-          return option;
-        }));
-        selection.value = models.includes(model.value) ? model.value : '';
-        selection.hidden = false;
-      } catch (problem) {
-        if (lookup === activeLookup) modelsStatus.textContent = problem?.message || '无法读取本机模型。';
-      } finally {
-        if (lookup === activeLookup) fetchModels.disabled = false;
-      }
+    let catalogue = [];
+    let probeArmed = false;
+    const probe = button('验证图片输入', 'outline-button');
+    const modelDetail = node('p', 'ai-help');
+    const stop = button('取消检测', 'outline-button');
+    stop.hidden = true;
+    modelOptions.append(probe, stop, modelDetail);
+    function refreshDetail() {
+      probeArmed = false;
+      probe.textContent = '验证图片输入';
+      probe.disabled = !model.value.trim();
+      const item = catalogue.find(row => row.id === model.value);
+      const states = new Map([['running','运行中'],['ready','运行中'],['loaded','运行中'],['loading','加载中'],['sleeping','休眠'],['unloaded','未加载']]);
+      modelDetail.textContent = !item ? '' : (states.get(item.state) || '状态未知') + ' · ' +
+        (item.vision === true ? '服务声明支持图片' : item.vision === false ? '服务声明不支持图片' : '图片能力待验证');
+    }
+    function cancelCheck() {
+      activeLookup++;
+      stop.hidden = true;
+      fetchModels.disabled = false;
+      modelsStatus.textContent = '';
+      refreshDetail();
+    }
+    stop.onclick = cancelCheck;
+    selection.addEventListener('change', () => {
+      if (selection.value) model.value = selection.value;
+      cancelCheck();
     });
+    model.addEventListener('input', () => { selection.value = model.value; cancelCheck(); });
+    probe.onclick = () => {
+      if (!probeArmed) {
+        probeArmed = true;
+        probe.textContent = '发送测试图';
+        modelDetail.textContent = '将向 ' + (endpoint.value || '本机服务') + ' 发送内置色块，可能加载模型。不会发送你的素材。';
+        return;
+      }
+      lookup(true);
+    };
+    fetchModels.addEventListener('click', () => lookup(false));
+    async function lookup(testImage) {
+      if (!testImage) resetModels();
+      const token = ++activeLookup;
+      fetchModels.disabled = probe.disabled = true;
+      stop.hidden = false;
+      modelsStatus.textContent = testImage ? '正在验证图片输入…' : '正在连接…';
+      try {
+        const result = response(await bridge.listLocalSuggestionModels({
+          ...currentInput(), provider: shownProvider, details: true, probe: testImage,
+        }));
+        if (token !== activeLookup || !dialog.open) return;
+        if (testImage) {
+          modelsStatus.textContent = result.matched ? '测试图识别正确' : '无法确认图片能力，请检查模型和接口。';
+          return;
+        }
+        catalogue = result.map(item => typeof item === 'string' ? { id: item } : item);
+        modelsStatus.textContent = catalogue.length ? '服务在线 · 共 ' + catalogue.length + ' 个模型' : '服务在线，未列出模型，可手填名称。';
+        selection.replaceChildren(new Option('选择模型', ''), ...catalogue.map(item => new Option(item.id, item.id)));
+        selection.value = catalogue.some(row => row.id === model.value) ? model.value : '';
+        selection.hidden = !catalogue.length;
+      } catch (problem) {
+        if (token === activeLookup) modelsStatus.textContent = problem?.message || '无法连接服务，请检查地址。';
+      } finally {
+        if (token === activeLookup) {
+          stop.hidden = true;
+          fetchModels.disabled = false;
+          refreshDetail();
+        }
+      }
+    }
     dialog.addEventListener('close', () => { key.value = ''; drafts.clear(); resetModels(); });
     form.addEventListener('submit', async event => {
       event.preventDefault();

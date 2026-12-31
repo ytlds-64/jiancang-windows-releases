@@ -574,6 +574,8 @@
       nasArchive: Object.freeze({
         onProgress: listener => renderer.on('nas-archive:progress', (_event, progress) => listener(progress)),
         status: () => call('nas-archive:status'),
+        issues: value => call('nas-archive:issues', [value]),
+        location: value => call('nas-archive:location', [value]),
         source: () => call('nas-archive:source'),
         target: () => call('nas-archive:target'),
         configure: settings => call('nas-archive:configure', [settings]),

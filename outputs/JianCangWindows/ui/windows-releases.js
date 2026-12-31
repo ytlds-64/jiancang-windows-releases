@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.95.22', title: '归档进度与本机模型', items: [
+      'NAS 归档按已核验原件计数。阶段进度单独显示，等待中的原件不再算作完成。',
+      'AI 接口设置可测试连接、读取模型状态并用内置色块测试图片输入。'
+    ] },
     { version: '0.95.17', title: '多库浏览与素材信息同步', items: [
       '在 NAS 归档设置中可开启双向同步素材信息。首次运行记录现状，之后在 NAS 修改的标签、名称、备注、收藏、评分和来源网址也能回到 iCloud。',
       '在所有素材库的侧栏打开「多库存放」，只看同时存在于多个库的素材。每份内容只显示一次，可在详情中跳转到各个位置。',
