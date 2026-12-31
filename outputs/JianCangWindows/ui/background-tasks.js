@@ -13,6 +13,7 @@ window.createJianCangBackgroundTasks = ({ bridge, getLibraries, openImport, open
   const described = (count, label) => count && `${number.format(count)} 项${label}`;
   let ai = {};
   let captures = {};
+  let archive;
 
   function status(element, message, hasFailures = false) {
     if (element.textContent !== message) element.textContent = message;
@@ -110,6 +111,9 @@ window.createJianCangBackgroundTasks = ({ bridge, getLibraries, openImport, open
       described(captures.failed, '近期失败')].filter(Boolean).join(' · ') || '暂无正在保存的采集。', captures.failed > 0);
     get('background-capture-retry').hidden = !captures.failed;
 
+    if (archive?.running) running++;
+    else if (archive?.error) failed++;
+    else if (archive?.pending) waiting++;
     const summary = [described(running, '处理中'), described(waiting, '等待'), described(failed, '失败'),
       described(needsReview, '待查看')].filter(Boolean);
     const caption = ['后台任务', ...summary].join(' · ');
@@ -194,6 +198,16 @@ window.createJianCangBackgroundTasks = ({ bridge, getLibraries, openImport, open
     }
   });
   bridge.onBrowserCaptureTasksChange?.(summary => { captures = summary || {}; render(); });
+  window.jiancangTauriPlatform?.nasArchive?.onProgress?.(progress => {
+    archive = progress;
+    get('background-archive').hidden = !progress;
+    if (progress) {
+      const detail = progress.running && progress.total ? number.format(progress.done) + ' / ' + number.format(progress.total)
+        : progress.error || described(progress.pending, '待重试') || described(progress.added, '新增');
+      status(get('background-archive-status'), [progress.phase, detail].filter(Boolean).join(' · '), !!progress.error);
+    }
+    render();
+  });
   entry.addEventListener('click', () => {
     if (dialog.open) return;
     tell();

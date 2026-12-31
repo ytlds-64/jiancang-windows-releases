@@ -117,6 +117,8 @@ pub struct Context {
     pub intake_lock: Arc<Mutex<()>>,
     pub capture_lock: Arc<Mutex<()>>,
     pub cloud_lock: Arc<Mutex<()>>,
+    archive_lock: Arc<Mutex<()>>,
+    archive_cancel: Arc<AtomicBool>,
     pub update_lock: Arc<Mutex<()>>,
 }
 impl Context {
@@ -148,6 +150,8 @@ impl Context {
             intake_lock: Default::default(),
             capture_lock: Default::default(),
             cloud_lock: Default::default(),
+            archive_lock: Default::default(),
+            archive_cancel: Default::default(),
             update_lock: Default::default(),
         };
         Ok(ctx)
@@ -158,6 +162,7 @@ impl Context {
         media::start(self);
         intake::start(self);
         cloud::start(self);
+        catalog::sync::archive::start(self);
         projects::start(self);
         capture::start(self);
     }
@@ -201,6 +206,7 @@ impl Context {
                 let rev = self.library()?.revision();
                 let mut value = capture::handle(self, "browser-capture:worker-state", &[])?;
                 value["libraryRevision"] = json!(rev);
+                value["nasArchive"] = self.get("nas-archive-progress");
                 for k in [
                     "inboxRevision",
                     "suggestionsRevision",
@@ -227,7 +233,15 @@ impl Context {
                     json!({"assetId":id,"registrationId":reg,"name":asset["name"],"originalAvailable":l.original(reg,id).is_ok()}),
                 )
             }
+            "sync:configure-write" if arg(a, 1) == true => {
+                let _guard = self.archive_lock.lock().map_err(|_| "归档状态暂不可用。")?;
+                let mut catalog = self.library()?;
+                let entry = catalog.entry(string(arg(a, 0)))?;
+                catalog::sync::archive::check_write(self, entry)?;
+                catalog.handle(name, a)
+            }
             _ => match name.split(':').next().unwrap_or("") {
+                "nas-archive" => catalog::sync::archive::handle(self, name, a),
                 "library" | "local" | "eagle" | "sync" | "sync-conflicts" | "studio" => {
                     self.library()?.handle(name, a)
                 }

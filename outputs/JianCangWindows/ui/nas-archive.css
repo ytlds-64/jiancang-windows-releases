@@ -1,0 +1,63 @@
+#nas-archive-dialog {
+  width: min(550px, calc(100vw - 28px));
+  max-height: calc(100dvh - 30px);
+  overflow: hidden;
+}
+#nas-archive-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.nas-archive-body, .nas-archive-footer { padding: 18px var(--dialog-pad); }
+.nas-archive-body { display: grid; gap: 13px; min-height: 0; overflow: auto; }
+#nas-archive-dialog :is(p, small) {
+  display: block;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.nas-archive-route { padding-inline: 14px; background: var(--dialog-field); border-radius: 11px; }
+.nas-archive-route > div {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  padding-block: 14px;
+}
+.nas-archive-route > div + div { border-top: 1px solid var(--dialog-rule); }
+.nas-archive-route [data-icon] { display: flex; color: var(--muted); }
+.nas-archive-route svg { width: 21px; height: 21px; }
+.nas-archive-route strong, .nas-archive-footer strong { font-size: 14px; font-weight: 600; }
+.nas-archive-route p, .nas-archive-footer p, #nas-archive-notice { user-select: text; }
+#nas-archive-dialog .nas-archive-route p { margin-top: 3px; }
+.nas-archive-route .outline-button { min-height: 32px; padding: 5px 11px; font-size: 13px; }
+.nas-archive-options { display: grid; gap: 14px; border-top: 1px solid var(--dialog-rule); padding-top: 16px; }
+.nas-archive-options label { display: flex; gap: 10px; align-items: flex-start; line-height: 1.5; }
+.nas-archive-options input { margin: 3px 0 0; width: 16px; height: 16px; flex: none; }
+.nas-archive-options input:enabled, .nas-archive-options label:has(input:enabled) { cursor: pointer; }
+.nas-archive-options input:disabled + span { color: var(--muted); }
+#nas-archive-dialog small { margin-top: 2px; }
+.nas-archive-footer {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--dialog-rule);
+  padding-block: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.nas-archive-footer > div {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  max-height: 29dvh;
+  overflow: auto;
+}
+#nas-archive-progress { width: 100%; height: 7px; }
+#nas-archive-dialog #nas-archive-error { color: var(--active-ink); }
+#nas-archive-notice { overflow-wrap: anywhere; white-space: pre-line; }
+#background-archive-status { overflow-wrap: anywhere; }
+@media (max-width: 440px) {
+  .nas-archive-route [data-icon] { display: none; }
+  .nas-archive-route > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .nas-archive-footer { gap: 8px; }
+}

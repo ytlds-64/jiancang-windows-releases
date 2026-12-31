@@ -19,6 +19,7 @@ const icons = Object.freeze({
   all: 'M4 6h16v13H4zM8 3h8M7 15l3-3 3 3 2-2 2 2',
   star: 'm12 3 2.8 5.6 6.2.9-4.5 4.4 1.1 6.1-5.6-2.9-5.6 2.9 1.1-6.1-4.5-4.4 6.2-.9z',
   tray: 'M4 5h16l2 10v4H2v-4zM2 14h6l2 2h4l2-2h6',
+  server: 'M3 4h18v6H3zM3 14h18v6H3zM7 7h.1M7 17h.1',
   trash: 'M4 6h16M9 6V4h6v2m3 0-1 14H7L6 6m4 4v6m4-6v6',
   folder: 'M3 7h7l2 2h9v11H3z',
   folderOpen: 'M3 19V6h7l2 2h8v4M3 19l3-8h16l-3 8z',
@@ -119,6 +120,13 @@ let collectionDropRow = null;
 
 let state = { library: null, libraries: [], catalogs: [], activeLibraryId: null, message: null };
 let browseCatalog = null;
+let libraryCopies = null;
+let archivePlan;
+const visibleCopyIds = new Map();
+window.addEventListener('jiancang-nas-archive-plan', event => receiveArchivePlan(event.detail));
+window.jiancangTauriPlatform?.nasArchive?.status().then(plan => {
+  if (!archivePlan) receiveArchivePlan(plan);
+}).catch(() => {}); // Offline: rank by verified/local availability alone.
 let lastCatalogKey;
 let libraryRowsKey;
 let navigationShapeKey;
@@ -823,7 +831,10 @@ function rememberView(asset) {
   savePreferences();
   if (isNew) {
     const expired = assetById.get(evicted);
-    const count = (totals.get('recent') || 0) + 1 - (expired && !expired.trashed ? 1 : 0);
+    const count = libraryCopies
+      ? libraryCopies.project(Array.from(recentlyViewed.keys(), id => assetById.get(id))
+          .filter(row => row && !row.trashed && !trashWrites.has(row.id))).length
+      : (totals.get('recent') || 0) + 1 - (expired && !expired.trashed ? 1 : 0);
     totals.set('recent', count);
     const counter = byId('library-views').querySelector('[data-section="recent"] .navigation-number');
     if (counter) counter.textContent = counts.format(count);
@@ -1681,6 +1692,10 @@ function rebuildNavigation() {
   for (const siblings of children.values()) siblings.sort(compareCollectionNames);
   for (const view of sections) totals.set(view.id, 0);
   const sourceTotals = new Map();
+  const firstCopy = libraryCopies?.counter();
+  function countAsset(asset, section) {
+    if (!firstCopy || firstCopy(asset, section)) totals.set(section, totals.get(section) + 1);
+  }
   for (const asset of library.assets) {
     assetById.set(asset.id, asset);
     if (asset.trashed) {
@@ -1688,18 +1703,18 @@ function rebuildNavigation() {
       continue;
     }
     if (trashWrites.has(asset.id)) continue;
-    totals.set('all', totals.get('all') + 1);
+    countAsset(asset, 'all');
     sourceTotals.set(asset.sourceLibraryId, (sourceTotals.get(asset.sourceLibraryId) || 0) + 1);
-    if (asset.favorite) totals.set('favorites', totals.get('favorites') + 1);
-    if (asset.tags.length === 0) totals.set('untagged', totals.get('untagged') + 1);
-    if (recentlyViewed.has(asset.id)) totals.set('recent', totals.get('recent') + 1);
+    if (asset.favorite) countAsset(asset, 'favorites');
+    if (asset.tags.length === 0) countAsset(asset, 'untagged');
+    if (recentlyViewed.has(asset.id)) countAsset(asset, 'recent');
     const membership = new Set();
     for (const id of asset.collectionIds) {
       for (let current = id; directories.has(current) && !membership.has(current); current = directories.get(current).parentId) {
         membership.add(current);
       }
     }
-    if (membership.size === 0) totals.set('unfiled', totals.get('unfiled') + 1);
+    if (membership.size === 0) countAsset(asset, 'unfiled');
     for (const id of membership) {
       const key = `folder:${id}`;
       totals.set(key, (totals.get(key) || 0) + 1);
@@ -1850,10 +1865,25 @@ function metadataDelta(previous, next, ordinals) {
   return {changed,favorite,untagged,tags};
 }
 
+function updateLibraryCopies(catalog) {
+  libraryCopies = scopeId === null && catalog?.offsets.size > 1
+    ? window.JianCangLibraryCopies.create(catalog.assets, state.libraries, archivePlan) : null;
+}
+
+function receiveArchivePlan(plan) {
+  const { source, target, sourceId, targetId } = plan || {};
+  archivePlan = { source, target, sourceId, targetId };
+  if (libraryCopies) {
+    updateLibraryCopies(browseCatalog);
+    renderGallery({ animate: false, preserveViewport: true });
+  }
+}
 function updateProjectedAssets(next,writable,allowDelta,refreshVisual,ordinals) {
   const shape=JSON.stringify([writable,next.collections]);
   const previous=browseCatalog;
-  const diff=allowDelta && !trashWrites.size && shape===navigationShapeKey && metadataDelta(previous?.assets,next.assets,ordinals);
+  const hadCopies = !!libraryCopies;
+  updateLibraryCopies(next);
+  const diff=allowDelta && !hadCopies && !libraryCopies && !trashWrites.size && shape===navigationShapeKey && metadataDelta(previous?.assets,next.assets,ordinals);
   browseCatalog=next;
   assetSearch.setAssets(next.assets,diff?.changed,diff && {base:previous.assets,ordinals});
   assetFilters.updateAssets(next.assets,{sameChoices:diff && !diff.tags});
@@ -1914,7 +1944,10 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   renderLibraries();
   const entries = catalogEntries();
   const writable = writableLibraries().map(entry => entry.id);
-  const key = JSON.stringify([scopeId, writable, entries.filter(entry => scopeId === null || entry.libraryId === scopeId)
+  // A disconnected share can leave a cached catalog with the same revision.
+  const locations = scopeId === null && entries.length > 1
+    ? next.libraries.map(entry => [entry.id, entry.libraryId, entry.root, entry.status]) : null;
+  const key = JSON.stringify([scopeId, writable, locations, entries.filter(entry => scopeId === null || entry.libraryId === scopeId)
     .map(entry => [entry.libraryId, entry.revision ?? entry.library.assets.length, catalogEdits.revision(entry.libraryId)])]);
   if (connected) {
     if (key !== lastCatalogKey || scopeChanged || navigationBookmark) {
@@ -1942,6 +1975,8 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   } else {
     browseOrder = null;
     browseCatalog = null;
+    libraryCopies = null;
+    visibleCopyIds.clear();
     assetSearch.setAssets(null);
     workspaceRestorePending = true;
     navigationHistory.back.length = navigationHistory.forward.length = 0;
@@ -3453,7 +3488,11 @@ function smartCollectionCountScope(saved) {
   const catalog = buildBrowseCatalog(entries, saved.scopeId);
   const folders = new Map(catalog.collections.map(item => [item.id, item]));
   if (saved.section === 'collection' && !folders.has(saved.collectionId)) return null;
-  return catalog.assets.filter(asset => insideView(asset, saved.section, saved.collectionId, folders));
+  const assets = catalog.assets.filter(asset => insideView(asset, saved.section, saved.collectionId, folders));
+  const copies = saved.scopeId === null && entries.length > 1 && !['collection','trash','stash'].includes(saved.section)
+    ? window.JianCangLibraryCopies.create(assets, state.libraries, archivePlan) : null;
+  return matches => copies ? copies.project(assets, { matches }).length
+    : matches ? assets.filter(matches).length : assets.length;
 }
 
 function visualScopeAssets() {
@@ -3477,6 +3516,10 @@ function browseComparator(sort) {
   const onTie = sort === 'name' ? byDate : sort === 'rating' ? (a, b) => byDate(a, b) || byName(a, b) : byName;
   const direction = reverseSort ? -1 : 1;
   return (a, b) => direction * primary(a, b) || onTie(a, b);
+}
+
+function groupedView() {
+  return libraryCopies && !importFocus && section !== 'trash' && section !== 'collection' && section !== 'stash';
 }
 
 function browseAssets({ withoutSearch = false } = {}) {
@@ -3519,7 +3562,11 @@ function browseAssets({ withoutSearch = false } = {}) {
     return true;
   });
   if (!withoutSearch) pdfTextIndex.update(candidates, assetSearch.pdfTerms());
-  const matching = !matchesSearch ? candidates : candidates.filter(matchesSearch);
+  const matching = groupedView() ? libraryCopies.project(candidates, {
+    matches: matchesSearch, aliases: withoutSearch ? null : visibleCopyIds,
+    // Keep a pending batch on its explicitly selected physical copies.
+    selected: batchMode ? batchIds : viewer?.selection?.ids,
+  }) : !matchesSearch ? candidates : candidates.filter(matchesSearch);
   if (comparison || section === 'stash' || cached) return matching;
   const compare = browseComparator(sort);
   if (reusable && assets.length && matching.length * 2 >= assets.length) {
@@ -3728,9 +3775,20 @@ function mountCardThumbnail(picture, asset, button) {
   picture.append(thumbnail);
 }
 
+function assetLocations(asset) {
+  return groupedView() ? libraryCopies.locations(asset).filter(item => !trashWrites.has(item.id)) : [];
+}
+
+function assetOrigin(asset) {
+  const copies = assetLocations(asset);
+  if (copies.length < 2) return asset.sourceName;
+  const labels = new Set(copies.map(item => item.label));
+  return labels.size === copies.length ? [...labels].join(' + ') : copies[0].label + ' · ' + copies.length + ' 个位置';
+}
+
 function cardKey(asset, isList) {
   if (asset.importing) return JSON.stringify([asset.name, asset.sourceName, asset.extension]);
-  return JSON.stringify([asset.name, asset.sourceName, assetPreviewRevision(asset), asset.trashed, writableAsset(asset), photoStacks.badges.get(asset.id),
+  return JSON.stringify([asset.name, assetOrigin(asset), assetPreviewRevision(asset), asset.trashed, writableAsset(asset), photoStacks.badges.get(asset.id),
     isList ? [asset.importedAt, asset.rating] : scopeId === null && catalogEntries().length > 1]);
 }
 
@@ -3880,7 +3938,7 @@ function makeCard(asset, isList) {
     const detail = asset.available ? duration || (asset.width > 0 && asset.height > 0
       ? `${asset.width} × ${asset.height}` : formatBytes(asset.byteCount)) : '原件尚未到齐';
     const captionDetail = scopeId === null && catalogEntries().length > 1
-      ? [asset.sourceName, detail].filter(Boolean).join(' · ') : detail;
+      ? [assetOrigin(asset), detail].filter(Boolean).join(' · ') : detail;
     caption.append(node('span', 'asset-name', title), node('span', 'asset-info', captionDetail));
     button.append(frame, caption);
   }
@@ -3918,7 +3976,7 @@ function appendAssetListCells(button, frame, asset) {
   const date = Date.parse(asset.importedAt);
   const added = Number.isFinite(date) ? listDateFormat.format(date) : '';
   const rating = asset.rating > 0 ? `${asset.rating} 星` : '';
-  const source = asset.sourceName || '';
+  const source = assetOrigin(asset) || '';
   const status = !asset.available && !asset.importing ? '原件尚未到齐' : '';
   const name = node('span', 'asset-list-name');
   const description = node('span', 'asset-list-description');
@@ -4013,11 +4071,33 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   const previousRows = visibleAssets;
   const previousPrimary = viewer?.entryId ?? selectedId;
   const previousIndex = previousPrimary && visiblePositions.get(previousPrimary);
+  // If a whole library was detached, the new catalog may have no duplicate
+  // groups at all. Keep only known former peers of the open selection.
+  const detached = new Map();
+  if (scopeId === null && !batchMode && !viewer?.selection && visibleCopyIds.size) {
+    for (const id of new Set([selectedId, viewer?.entryId, viewer?.assetId])) {
+      if (!id || assetById.has(id)) continue;
+      for (const [peer, displayed] of visibleCopyIds) {
+        if (displayed === id && assetById.has(peer)) { detached.set(id, peer); break; }
+      }
+    }
+  }
+  visibleCopyIds.clear();
   visibleAssets = importFocus
     ? photoStacks.project(importFocus.keys.map(id => assetById.get(id)).filter(asset => asset && !asset.trashed), true)
     : photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
   if (animateStacks && photoStacks.enabled) stackCovers = photoStacks.memberCovers();
   updatePositions(visiblePositions, visibleAssets, previousRows);
+  // A new catalog or completed download may change which original is shown.
+  // Follow the same content for viewing; keep batch writes on their real IDs.
+  if (!batchMode && !viewer?.selection && (visibleCopyIds.size || detached.size)) {
+    const displayed = id => visibleCopyIds.get(detached.get(id) ?? id) ?? detached.get(id) ?? id;
+    selectedId = displayed(selectedId);
+    if (viewer && !viewerRemoval) {
+      viewer.entryId = displayed(viewer.entryId);
+      viewer.assetId = displayed(viewer.assetId);
+    }
+  }
   if (batchMode) {
     const remaining = new Set([...batchIds].filter(id => visiblePositions.has(id)));
     storeAssetSelection(remaining, remaining.has(selectedId) ? selectedId :
@@ -7457,7 +7537,8 @@ function renderInspector() {
   const stageHidden = asset.kind === 'audio' && !!viewer;
   const stageKey = JSON.stringify([previewKey(asset), stageHidden]);
   const matchedPdfPage = pdfTextIndex.match(asset)?.page;
-  const key = JSON.stringify([metadata, memberships, collections, stageKey, matchedPdfPage, scopeId === null, gate?.text, gate?.label]);
+  const copies = assetLocations(asset);
+  const key = JSON.stringify([metadata, memberships, collections, stageKey, copies, matchedPdfPage, scopeId === null, gate?.text, gate?.label]);
   if (key === selectionKey) {
     mountedInspectorEditor?.form.elements.namedItem("sourceURL")?.refreshTools?.();
     updateInspectorVideoMetadata();
@@ -7467,7 +7548,7 @@ function renderInspector() {
   if (mountedInspectorEditor?.editor.asset.id === asset.id &&
       editing.dataset.readonly === String(Boolean(gate)) && editing.contains(document.activeElement)) return;
   // A successful autosave must not unmount the editor or repaint the media.
-  const structure=JSON.stringify([stageKey,asset.tags,memberships,collections,matchedPdfPage,scopeId===null,gate?.text,gate?.label,asset.trashed,asset.sourceKind,asset.duration,asset.frameRate,visual.record(asset)?.primaryColor,visual.record(asset)?.text]);
+  const structure=JSON.stringify([stageKey,asset.tags,memberships,collections,copies,matchedPdfPage,scopeId===null,gate?.text,gate?.label,asset.trashed,asset.sourceKind,asset.duration,asset.frameRate,visual.record(asset)?.primaryColor,visual.record(asset)?.text]);
   if(!gate && structure===inspectorStructure && editing?.isConnected &&
      mountedInspectorEditor.editor.asset.id===asset.id && preview.dataset.inspectedAsset===asset.id) {
     const editor=mountedInspectorEditor.editor;
@@ -7648,7 +7729,19 @@ function renderInspector() {
   addParam('添加', formatDate(asset.importedAt));
   if (canQuickEdit) params.append(node('dt', 'inspector-rating-label', '评分'), inspectorRating(asset));
   else addParam('评分', asset.rating ? `${asset.rating} / 5` : '');
-  if (scopeId === null) addParam('素材库', asset.sourceName);
+  if (copies.length > 1) {
+    for (const item of copies) {
+      const cell = node('dd');
+      const open = makeButton(item.label, null, 'text-button', () => {
+        const result = locateReadingAsset(item.owner, item.sourceId);
+        if (!result.ok) showToast(result.message);
+      });
+      open.title = [item.root, item.name].filter(Boolean).join(' · ');
+      open.setAttribute('aria-label', '在此素材库中查看 ' + open.title);
+      cell.append(open);
+      params.append(node('dt', '', item.current ? '当前素材库' : '其他位置'), cell);
+    }
+  } else if (scopeId === null) addParam('素材库', asset.sourceName);
   if (asset.favorite && (!canQuickEdit || asset.sourceKind === 'eagle')) addParam('收藏', '已收藏');
   info.append(node('summary', '', '更多信息'), params);
   if (recognition?.text) {

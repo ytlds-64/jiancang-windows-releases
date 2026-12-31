@@ -14,7 +14,7 @@ use uuid::Uuid;
 mod eagle;
 mod local;
 mod studio;
-mod sync;
+pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
 

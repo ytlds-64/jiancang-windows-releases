@@ -103,7 +103,7 @@ fn publish_batch(root: &Path, e: &Value, j: &mut Value, store: &Store) -> R<()> 
     j["publishedAt"] = json!(now());
     Ok(())
 }
-fn wrap(field: &str, v: &Value) -> Value {
+pub(super) fn wrap(field: &str, v: &Value) -> Value {
     let t = if v.is_null() {
         return json!({"null":{}});
     } else if v.is_boolean() {
@@ -117,7 +117,7 @@ fn wrap(field: &str, v: &Value) -> Value {
     };
     json!({(t):{"_0":v}})
 }
-fn record(kind: &str, k: &str, changes: Value, descriptor: &Value) -> Value {
+pub(super) fn record(kind: &str, k: &str, changes: Value, descriptor: &Value) -> Value {
     let mut out = json!({"entityKind":kind,"entityID":k,"changes":changes,"id":id()});
     if kind == "asset" {
         out["asset"] = descriptor.clone()
@@ -181,7 +181,7 @@ fn timestamp(value: &Value) -> f64 {
         .map(|v| v.timestamp_millis() as f64 / 1000.0)
         .unwrap_or_else(sec)
 }
-fn delta(kind: &str, prev: &Value, next: &Value) -> Value {
+pub(super) fn delta(kind: &str, prev: &Value, next: &Value) -> Value {
     if next.is_null() {
         return json!({"life":wrap("life",&Value::Bool(false))});
     }

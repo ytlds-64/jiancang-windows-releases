@@ -18,7 +18,7 @@ function gallery(entries) {
     }
   };
   browseCatalog.assets = entries;
-  const scope = { browseCatalog, assetById, assetFilters: { kind: 'all', matches: () => true },
+  const scope = { browseCatalog, assetById, libraryCopies: null, assetFilters: { kind: 'all', matches: () => true },
     assetSearch: { matcher: () => null, pdfTerms: () => null }, smart: { matcher: () => null },
     section: 'all', collectionId: null, directories: {}, insideView: () => true, visual: { matches: () => true },
     pdfTextIndex: { update() {} }, sortSelect: { value: 'name' }, recentlyViewed: new Map(), reverseSort: false,
@@ -85,13 +85,14 @@ test('one-library and merged catalog edits resolve the same local ID in the corr
   const src=fs.readFileSync(path.join(__dirname,'../ui/renderer.js'),'utf8');
   const block=(a,b)=>src.slice(src.indexOf('function '+a+'('),src.indexOf('function '+b+'('));
   const code=block('catalogKey','boardAsset')+block('buildBrowseCatalog','assetURL')+block('projectMetadataEdit','setState');
-  const win={};
+  const win={JianCangLibraryCopies:require('../ui/library-copies.js')};
   Function('window',fs.readFileSync(path.join(__dirname,'../ui/catalog-edit-preview.js'),'utf8'))(win);
   for(const ids of [['two'], ['one','two']]){
     const catalogs=ids.map(id=>({libraryId:id,revision:1,library:{libraryId:id,kind:'local',
       assets:['a','b'].map(id=>({id,tags:[],favorite:false,collectionIds:[]})),collections:[]}}));
     const snapshot={libraries:ids.map(id=>({id,kind:'local',libraryId:id})),catalogs};
     const scope={catalogEntries:()=>catalogs,catalogProjection:new Map(),catalogEdits:win.createJianCangCatalogEdits(()=>{}),
+      libraryCopies:null,archivePlan:undefined,state:snapshot,window:win,
       scopeId:null,browseCatalog:null,assetById:new Map(),totals:new Map([['favorites',0],['untagged',ids.length*2]]),
       trashWrites:new Map(),assetFilters:{updateAssets(){}},assetSearch:{setAssets(){}},navigationShapeKey:null};
     const api=Function('scope','with(scope){'+code+';return {projectMetadataEdit,updateProjectedAssets,buildBrowseCatalog}}')(scope);

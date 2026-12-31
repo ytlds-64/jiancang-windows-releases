@@ -4,6 +4,8 @@
 use super::*;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+#[path = "sync/archive.rs"]
+pub(crate) mod archive;
 #[path = "sync/files.rs"]
 mod files;
 #[path = "sync/write.rs"]

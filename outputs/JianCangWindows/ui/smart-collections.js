@@ -383,9 +383,9 @@
           if (normalized.includes(null)) { result.textContent = '请填写完整条件'; return; }
           if ((legacy.length && retain.checked) || !getCountScope) { result.textContent = ''; return; }
           if (!countScopes.has(scope.value)) countScopes.set(scope.value, getCountScope(scopes[scope.value]));
-          const assets = countScopes.get(scope.value);
+          const countMatches = countScopes.get(scope.value);
           const matches = prepareConditions({ match: mode.value, rules: normalized }, favorite);
-          result.textContent = assets ? `匹配 ${(matches ? assets.filter(matches).length : assets.length).toLocaleString()} 份素材` : '';
+          result.textContent = countMatches ? `匹配 ${countMatches(matches).toLocaleString()} 份素材` : '';
         }, 160);
       }
 

@@ -4,6 +4,11 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.95.16', title: 'iCloud 单向归档到 NAS', items: [
+      '从管理素材库进入 NAS 归档，选择 iCloud 来源和 NAS 目标。可自动补齐新增素材，保留集合、标签和备注。',
+      '原件和记录校验通过后，可让 iCloud 释放本机下载，保留云端原件。默认关闭。',
+      '合并浏览多个库时，内容相同的素材只显示一次。可在详情查看各个存放位置。'
+    ] },
     { version: '0.95.15', title: '同站素材与浏览返回', items: [
       '在素材详情的来源网址旁点“同站”，直接查看同一网站的素材。',
       '点“返回”恢复之前的搜索、筛选和浏览位置。来源为空或网址未保存时不显示同站入口。'

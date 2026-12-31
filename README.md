@@ -1,4 +1,4 @@
-# 见藏 Windows 0.95.15 源码
+# 见藏 Windows 0.95.16 源码
 
 此归档包含 Windows x64 WebView2 版的 Tauri 2 桌面端、共用界面和 Rust 原生后台、Edge / Chrome 采集插件 1.4.15、构建与安装打包脚本和自动化测试。
 
@@ -6,6 +6,13 @@
 - Tauri 构建说明见 [`outputs/JianCangWindows/tauri/README.md`](outputs/JianCangWindows/tauri/README.md)。版本号取自 `tauri/src-tauri/tauri.conf.json`。同级 `package.json` 记录 Electron 构建版本。
 - 浏览器插件源码位于 `outputs/JianCangWindows/browser-extension/`，可在 Edge 或 Chrome 的扩展管理页加载此目录。
 - 解压时保留目录结构。构建脚本从 `work/build/` 读取 FFmpeg 依赖定义和更新签名工具。归档带有通过清单核验的离线 OCR 与 PDF 预览依赖，以及随附许可证。首次构建需要获取依赖和构建工具。发布签名需要由维护者另行提供项目 Ed25519 私钥。
+
+## 0.95.16 · iCloud 单向归档到 NAS
+
+- 在「管理素材库 → NAS 归档」选择 iCloud 中已有的见藏同步库，再选择 NAS 上的独立见藏库或专用空目录。新建的库可由其他设备加入。
+- 合并浏览多个库时，完整 SHA-256 一致的素材只显示一张卡片。保留各库的记录和来源位置。可用副本中优先展示 NAS，支持通过任一副本的标签查找。同名不同内容分别显示。
+- 自动归档和释放下载分别确认，默认关闭。首次补齐存量，运行期间约每 5 分钟检查新增。转入时保留集合、标签和备注，后续编辑和删除不跨库传播。
+- 若希望首轮完成后释放空间，请先开启释放，再启动归档。只对本机本轮新归档且通过校验的 iCloud 原件请求释放下载。无法确认云端状态时保留下载。
 
 ## 0.95.15 · 来源查找与工作区导航
 

@@ -1940,7 +1940,7 @@ dependencies = [
 
 [[package]]
 name = "jiancang-tauri"
-version = "0.95.15"
+version = "0.95.16"
 dependencies = [
  "base64 0.22.1",
  "chrono",

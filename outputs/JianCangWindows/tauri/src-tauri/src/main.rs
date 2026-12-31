@@ -466,6 +466,17 @@ async fn library_command(
             }
             backend.call(&name, selection).await
         }
+        "nas-archive:source" | "nas-archive:target" => {
+            let title = if name == "nas-archive:source" {
+                "选择 iCloud 云盘中的见藏同步库（只读）"
+            } else {
+                "选择 NAS 上的独立见藏同步库，或用空文件夹新建"
+            };
+            let Some(folder) = choose_folder(&window, title).await? else {
+                return Ok(json!({"cancelled": true}));
+            };
+            backend.call(&name, vec![json!(folder)]).await
+        }
         "local-backup:configure" => {
             let mut selection = vec![argument(&args, 0), argument(&args, 1)];
             if argument(&args, 2).as_bool() == Some(true) {
@@ -646,6 +657,10 @@ async fn library_command(
         | "image-conversion:status"
         | "image-conversion:cancel"
         | "local-backup:status"
+        | "nas-archive:status"
+        | "nas-archive:configure"
+        | "nas-archive:run"
+        | "nas-archive:cancel"
         | "local-backup:cancel"
         | "local-backup:plan"
         | "local-backup:run"

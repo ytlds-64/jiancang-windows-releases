@@ -210,6 +210,9 @@
             current.captureTasks?.failed !== previous?.captureTasks?.failed) {
           publish('browser-capture:tasks-changed', current.captureTasks);
         }
+        if (JSON.stringify(current.nasArchive) !== JSON.stringify(previous?.nasArchive)) {
+          publish('nas-archive:progress', current.nasArchive);
+        }
         if (current.locateRequest && current.locateRequest.id !== previous?.locateRequest?.id) {
           publish('browser-capture:locate', current.locateRequest);
         }
@@ -568,6 +571,15 @@
       rebuildVideoPoster: (registration, asset) => call('poster:regenerate', [registration, asset]),
       checkSyncOriginals: registration => call('sync:check-originals', [registration]),
       syncPreviewBackfill: (action, registration) => call('sync-preview:backfill', [action, registration]),
+      nasArchive: Object.freeze({
+        onProgress: listener => renderer.on('nas-archive:progress', (_event, progress) => listener(progress)),
+        status: () => call('nas-archive:status'),
+        source: () => call('nas-archive:source'),
+        target: () => call('nas-archive:target'),
+        configure: settings => call('nas-archive:configure', [settings]),
+        run: () => call('nas-archive:run'),
+        cancel: () => call('nas-archive:cancel'),
+      }),
       webUtils: Object.freeze({ getPathForFile: () => '' }),
     }),
   });

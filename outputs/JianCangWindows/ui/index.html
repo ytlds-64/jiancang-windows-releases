@@ -31,6 +31,7 @@
     <link rel="stylesheet" href="./image-tools.css">
     <link rel="stylesheet" href="./video-trim.css">
     <link rel="stylesheet" href="./local-backup.css">
+    <link rel="stylesheet" href="./nas-archive.css">
     <link rel="stylesheet" href="./storage-management.css">
     <link rel="stylesheet" href="./cloud-originals.css">
     <link rel="stylesheet" href="./sync-conflicts.css">
@@ -40,6 +41,7 @@
     <script src="./video-player.js" defer></script>
     <script src="./continuous-gallery.js" defer></script>
     <script src="./browse-workspace.js" defer></script>
+    <script src="./library-copies.js" defer></script>
     <script src="./preview-transition.js" defer></script>
     <script src="./image-comparison.js" defer></script>
     <script src="./asset-filters.js" defer></script>
@@ -71,6 +73,7 @@
     <script src="./image-conversion.js" defer></script>
     <script src="./video-trim.js" defer></script>
     <script src="./local-backup.js" defer></script>
+    <script src="./nas-archive.js" defer></script>
     <script src="./offline-projects.js" defer></script>
     <script src="./storage-management.js" defer></script>
     <script src="./cloud-originals.js" defer></script>
@@ -185,6 +188,7 @@
           <button id="connect-create-local" type="button" class="outline-button"><span data-icon="plus" aria-hidden="true"></span>新建本地库</button>
           <button id="connect-button" type="button" class="primary-button"><span data-icon="folderOpen" aria-hidden="true"></span>选择素材库文件夹</button>
           <button id="connect-restore-backup" type="button" class="outline-button">从备份恢复</button>
+          <button id="connect-nas-archive" type="button" class="outline-button" aria-haspopup="dialog" hidden>NAS 归档</button>
           <button id="recover-libraries-button" type="button" class="outline-button" hidden>已添加的库</button>
         </div>
         <p id="connection-message" class="connection-message" role="status" hidden></p>
@@ -424,6 +428,15 @@
           </div>
           <p id="background-capture-retry" class="background-task-hint" hidden>在见藏采集扩展的「设置 → 采集任务」重试失败项。</p>
         </section>
+        <section id="background-archive" class="background-task-group" aria-labelledby="background-archive-heading" hidden>
+          <div class="background-task-row">
+            <div>
+              <h3 id="background-archive-heading">NAS 归档</h3>
+              <p id="background-archive-status" class="background-task-status"></p>
+            </div>
+            <button id="background-open-archive" type="button" class="outline-button" aria-haspopup="dialog">查看归档</button>
+          </div>
+        </section>
         <p id="background-task-feedback" class="background-task-feedback" role="status" hidden></p>
       </div>
     </dialog>
@@ -448,8 +461,61 @@
       <div class="library-maintenance" role="group" aria-label="管理与维护">
         <button id="storage-management-button" type="button" class="outline-button"><span data-icon="tray" aria-hidden="true"></span>存储管理</button>
         <button id="local-backup-button" type="button" class="outline-button"><span data-icon="history" aria-hidden="true"></span>备份与恢复</button>
+        <button id="nas-archive-button" type="button" class="outline-button" aria-haspopup="dialog" hidden><span data-icon="server" aria-hidden="true"></span>NAS 归档</button>
         <button id="cloud-originals-button" type="button" class="outline-button" hidden><span data-icon="cloudDownload" aria-hidden="true"></span>批量取回原件</button>
         <button id="suggestions-settings-button" type="button" class="outline-button"><span data-icon="adjust" aria-hidden="true"></span>AI 接口设置</button>
+      </div>
+    </dialog>
+    <dialog id="nas-archive-dialog" aria-labelledby="nas-archive-title">
+      <header class="dialog-head">
+        <h2 id="nas-archive-title">iCloud → NAS 归档</h2>
+        <button id="nas-archive-close" type="button" class="icon-button" aria-label="关闭归档设置" data-icon="close"></button>
+      </header>
+      <div class="nas-archive-body">
+        <p>只向 NAS 添加新素材，不回写 iCloud。两边的删除互不传递。</p>
+        <div class="nas-archive-route">
+          <div>
+            <span data-icon="cloud" aria-hidden="true"></span>
+            <div><strong>iCloud 源库 · 只读</strong><p id="nas-archive-source-path" dir="auto"></p></div>
+            <button id="nas-archive-source" type="button" class="outline-button" aria-label="选择 iCloud 源库" aria-describedby="nas-archive-source-path">选择…</button>
+          </div>
+          <div>
+            <span data-icon="server" aria-hidden="true"></span>
+            <div><strong>NAS 归档库</strong><p id="nas-archive-target-path" dir="auto"></p></div>
+            <button id="nas-archive-target" type="button" class="outline-button" aria-label="选择 NAS 归档库" aria-describedby="nas-archive-target-path">选择…</button>
+          </div>
+        </div>
+        <p id="nas-archive-guide"></p>
+        <div class="nas-archive-options">
+          <label>
+            <input id="nas-archive-enabled" type="checkbox" role="switch" aria-describedby="nas-archive-schedule">
+            <span>自动归档<small id="nas-archive-schedule">见藏运行时，每 5 分钟检查一次新素材。</small></span>
+          </label>
+          <label>
+            <input id="nas-archive-release" type="checkbox" role="switch" aria-describedby="nas-archive-policy">
+            <span>归档后释放本机 iCloud 副本<small id="nas-archive-policy">仅限本次新增、NAS 校验通过且 iCloud 已同步的原件。云端原件保留。</small></span>
+          </label>
+        </div>
+      </div>
+      <footer class="nas-archive-footer">
+        <div role="status">
+          <strong id="nas-archive-status"></strong>
+          <progress id="nas-archive-progress" aria-label="本次归档进度" hidden></progress>
+          <p id="nas-archive-counts" hidden></p>
+          <p id="nas-archive-detail" hidden></p>
+          <p id="nas-archive-error" hidden></p>
+        </div>
+        <button id="nas-archive-run" type="button" class="primary-button" disabled>立即归档</button>
+      </footer>
+    </dialog>
+    <dialog id="nas-archive-confirm" class="storage-confirm" aria-labelledby="nas-archive-question" aria-describedby="nas-archive-notice">
+      <header class="dialog-head"><h2 id="nas-archive-question"></h2></header>
+      <div class="storage-confirm-body">
+        <p id="nas-archive-notice"></p>
+        <div class="storage-confirm-actions">
+          <button id="nas-archive-back" type="button" class="outline-button" autofocus>取消</button>
+          <button id="nas-archive-accept" type="button" class="primary-button"></button>
+        </div>
       </div>
     </dialog>
     <dialog id="browser-capture-dialog" class="browser-capture-dialog" aria-labelledby="browser-capture-heading">
