@@ -1395,10 +1395,10 @@ function pushNavigation(stack, snapshot) {
   stack.push(snapshot);
 }
 
-function recordNavigation() {
+function recordNavigation({ siteDestination } = {}) {
   const snapshot = captureNavigation();
   if (!snapshot) return;
-  pushNavigation(navigationHistory.back, snapshot);
+  pushNavigation(navigationHistory.back, siteDestination ? { ...snapshot, siteDestination } : snapshot);
   navigationHistory.forward.length = 0;
   renderNavigationHistory();
 }
@@ -1525,16 +1525,28 @@ async function filterByManagedTag(id, tag) {
   resetGallery();
 }
 
+function canReturnFromSite(hostname) {
+  const origin = navigationHistory.back.at(-1);
+  return Boolean(hostname && origin?.siteDestination === hostname &&
+    assetSearch.field === 'site' && searchInput.value.trim() === hostname &&
+    section === 'all' && !importFocus && canRestoreNavigation(origin.view));
+}
+
 function findSourceSite(asset) {
-  const hostname = window.jiancangSourceSite(asset.sourceURL);
+  const hostname = validInspectorURL(asset.sourceURL) && window.jiancangSourceSite(asset.sourceURL);
   if (!hostname) return;
-  recordNavigation();
-  selectView('all', null, { record: false });
+  if (canReturnFromSite(hostname)) return;
+  recordNavigation({ siteDestination: hostname });
+  // Apply all criteria before the gallery renders. Keep the inspected item
+  // selected so that its source action can bring us back in one click.
+  leaveImportedBatch();
+  leaveSmartCollection();
   assetSearch.restore(hostname, 'site');
   assetFilters.kind = 'all';
   assetFilters.restore({}, { notify: false });
   visual.restore({}, false);
-  resetGallery();
+  selectView('all', null, { record: false, selection: asset.id });
+  continuous.focus(asset.id, { focus: false });
 }
 
 function buildBrowseCatalog(entries, scope = scopeId) {
@@ -2975,7 +2987,7 @@ function makeNavRow(title, icon, count, current, handler) {
   return { row, button };
 }
 
-function selectView(nextSection, nextCollection = null, { record = true } = {}) {
+function selectView(nextSection, nextCollection = null, { record = true, selection = null } = {}) {
   leaveImportedBatch();
   const activeRow = '.navigation-row.is-current';
   const oldRow = !reduceMotion.matches && librarySidebar.querySelector(activeRow);
@@ -2998,7 +3010,7 @@ function selectView(nextSection, nextCollection = null, { record = true } = {}) 
   collectionId = nextCollection;
   if (section === 'collection' && collectionId) collectionFinder.remember(collectionId);
   if (collectionId !== null && children.has(collectionId)) openedCollections.add(collectionId);
-  selectedId = null;
+  selectedId = selection;
   restoreFocus = null;
   scrollingGallery.scrollTop = 0;
   if (scopeChanged) {
@@ -6824,12 +6836,30 @@ function inspectorEditor(asset, collections, gate, previousCollections) {
     catch {link.focus();link.select();showToast('已选中网址，可按 Ctrl+C 复制');}
   });
   const visit=makeButton('打开',null,'',()=>void perform('openLink',assetById.get(asset.id)||asset,'已打开来源'));
-  function sourceTools(){
-    const url=link.value.trim();
-    linkTools.hidden=!url;
-    visit.disabled=!validInspectorURL(url)||url!==(assetById.get(asset.id)||asset).sourceURL;
+  const site = makeButton('', null, 'inspector-site', () => {
+    const current = assetById.get(asset.id);
+    if (!current || current.sourceURL !== link.value.trim()) return;
+    if (canReturnFromSite(window.jiancangSourceSite(current.sourceURL))) goFromNavigationHistory('back');
+    else findSourceSite(current);
+  });
+  function sourceTools() {
+    const url = link.value.trim();
+    const saved = (assetById.get(asset.id) || asset).sourceURL;
+    linkTools.hidden = !url;
+    visit.disabled = !validInspectorURL(url) || url !== saved;
+    const hostname = !visit.disabled && window.jiancangSourceSite(url);
+    site.hidden = !hostname;
+    if (!hostname) return;
+    const back = canReturnFromSite(hostname);
+    const label = back ? '返回先前的浏览位置' : `查找来自 ${hostname} 的素材`;
+    if (site.title === label) return;
+    site.title = label;
+    site.setAttribute('aria-label', label);
+    site.classList.toggle('is-return', back);
+    site.replaceChildren(glyph(back ? 'back' : 'search'), back ? '返回' : '同站');
+    motion(site, [{opacity:.5, transform:'translateY(2px)'}, {opacity:1, transform:'none'}]);
   }
-  linkTools.append(copy,visit); link.parentElement.append(linkTools);
+  linkTools.append(site,copy,visit); link.parentElement.append(linkTools);
   link.addEventListener('input',sourceTools);
   link.refreshTools=sourceTools;
   sourceTools();

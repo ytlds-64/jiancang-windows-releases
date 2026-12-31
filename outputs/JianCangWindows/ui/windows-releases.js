@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.95.15', title: '同站素材与浏览返回', items: [
+      '在素材详情的来源网址旁点“同站”，直接查看同一网站的素材。',
+      '点“返回”恢复之前的搜索、筛选和浏览位置。来源为空或网址未保存时不显示同站入口。'
+    ] },
     { version: '0.95.14', title: '切换素材与详情联动', items: [
       '切换素材时优先衔接当前缩略图，减少短暂的读取提示。真正无法预览时仍可重试。',
       '取色盘平滑变色，直方图随画面改变高度。连续切图时忽略过期结果。',

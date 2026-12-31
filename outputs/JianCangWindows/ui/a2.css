@@ -701,3 +701,15 @@ dialog.search-tool-surface .natural-search-results { max-height:min(34vh,330px);
 #image-options .intake-field { display:flex; flex-flow:row nowrap; align-items:center; justify-content:space-between; gap:10px; font-size:13px; }
 #image-options select { width:118px; min-height:30px; font-size:13px; }
 #image-options .outline-button { width:100%; min-height:34px; margin-top:10px; font-size:14px; justify-content:center; }
+
+/* Source actions occupy the existing label line, even in a narrow inspector. */
+.source-tools .inspector-site:not([hidden]) {
+  display:inline-flex; gap:3px; align-items:center; border-radius:5px;
+  transition:color 140ms cubic-bezier(.2,.72,.3,1), background-color 140ms cubic-bezier(.2,.72,.3,1);
+}
+.source-tools .inspector-site svg { width:13px; height:13px; flex:none; }
+.source-tools .inspector-site.is-return { color:var(--accent); }
+.source-tools .inspector-site:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--accent) 10%,transparent); }
+@media (prefers-reduced-motion:reduce) {
+  .source-tools .inspector-site:not([hidden]) { transition:none; }
+}
