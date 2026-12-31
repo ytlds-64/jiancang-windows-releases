@@ -80,6 +80,48 @@ fn local_import_edit_group_undo_redo_and_reopen() {
         .is_err());
 }
 #[test]
+fn local_content_digest_tracks_actual_bytes_and_never_backfills_old_libraries() {
+    let (_dir, mut c, source) = setup();
+    local_catalog(&mut c, &source);
+    let expected = sha256(b"catalog-original");
+    let photo = c.import("", None, &source).unwrap();
+    let key = s(&photo["id"]);
+    assert_ne!(key, expected);
+    assert_eq!(photo["sha256"], expected);
+    assert!(photo.get("contentDigest").is_none());
+    let path = c.original("", key).unwrap();
+    let root = c.root("").unwrap();
+    let manifest = root.join(MANIFEST);
+    let before = fs::read(&manifest).unwrap();
+
+    // Same length, different content. Only the file revision changed.
+    fs::write(&path, b"catalog-modified").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+        .unwrap();
+    c.refresh("").unwrap();
+    let updated = c.asset("", key).unwrap();
+    assert!(updated["available"] == true && updated.get("sha256").is_none());
+    assert_eq!(fs::read(&manifest).unwrap(), before);
+
+    // Legacy manifests don't have content digests. Opening remains read-only.
+    let mut old: Value = serde_json::from_slice(&before).unwrap();
+    old["assets"][key]
+        .as_object_mut()
+        .unwrap()
+        .remove("contentDigest");
+    save(&root, MANIFEST, &old, true).unwrap();
+    let legacy = fs::read(&manifest).unwrap();
+    c.refresh("").unwrap();
+    assert!(c.asset("", key).unwrap().get("sha256").is_none());
+    assert_eq!(fs::read(&manifest).unwrap(), legacy);
+    let (_, sync) = sync_catalog(&mut c, &source);
+    assert_eq!(c.import(&sync, None, &source).unwrap()["id"], expected);
+}
+#[test]
 fn edited_picture_undo_keeps_both_originals() {
     let (_dir, mut c, source) = setup();
     local_catalog(&mut c, &source);
@@ -94,10 +136,16 @@ fn edited_picture_undo_keeps_both_originals() {
         .unwrap();
     let latest = c.original("", key).unwrap();
     assert_ne!(first, latest);
+    assert_eq!(c.asset("", key).unwrap()["sha256"], sha256(b"replacement"));
     c.mutate("", &json!({"action":"undo"})).unwrap();
     assert_eq!(c.original("", key).unwrap(), first);
+    assert_eq!(
+        c.asset("", key).unwrap()["sha256"],
+        sha256(b"catalog-original")
+    );
     c.mutate("", &json!({"action":"redo"})).unwrap();
     assert_eq!(c.original("", key).unwrap(), latest);
+    assert_eq!(c.asset("", key).unwrap()["sha256"], sha256(b"replacement"));
     assert_eq!(fs::read(first).unwrap(), b"catalog-original");
 }
 #[test]

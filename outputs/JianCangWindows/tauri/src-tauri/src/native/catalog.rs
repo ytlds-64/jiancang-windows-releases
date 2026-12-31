@@ -268,6 +268,7 @@ struct Snapshot {
 }
 impl Snapshot {
     fn prepare(&mut self) {
+        let local = self.library["kind"] == "local";
         if let Some(assets) = self.library["assets"].as_array_mut() {
             assets.sort_by(|a, b| {
                 s(&b["importedAt"])
@@ -287,6 +288,21 @@ impl Snapshot {
                 a["mediaRevision"] = json!(file
                     .or_else(|| self.previews.get(&id))
                     .and_then(|p| media_stamp(p)));
+                if local {
+                    // Never rescan the originals on gallery load, or reuse a
+                    // digest after a file changed outside of the application.
+                    if let Some(fields) = a.as_object_mut() {
+                        fields.remove("sha256");
+                        if let Some(record) = fields.remove("contentDigest") {
+                            if a["mediaRevision"].is_string()
+                                && record["stamp"] == a["mediaRevision"]
+                                && hash(s(&record["sha256"]))
+                            {
+                                a["sha256"] = record["sha256"].clone();
+                            }
+                        }
+                    }
+                }
             }
         }
         self.rev = sha256(self.library.to_string().as_bytes());

@@ -74,6 +74,7 @@ const sections = [
   { id: 'favorites', title: '收藏', icon: 'heart' },
   { id: 'stash', title: '暂存选片', icon: 'multiselect' },
   { id: 'unfiled', title: '未分类', icon: 'tray' },
+  { id: 'copies', title: '多库存放', icon: 'copy' },
   { id: 'untagged', title: '未标注', icon: 'untagged' },
   { id: 'recent', title: '最近查看', icon: 'history' },
   { id: 'trash', title: '回收站', icon: 'trash' },
@@ -1421,6 +1422,7 @@ function availableNavigationIndex(direction) {
 
 function canRestoreNavigation(view, loaded = new Map(catalogEntries().map(entry => [entry.libraryId, entry]))) {
     if (!loaded.size || (view.scopeId !== null && !loaded.has(view.scopeId))) return false;
+    if (view.section === 'copies') return view.scopeId === null && state.libraries.length > 1;
     if (view.section !== 'collection') return true;
     if (!view.collectionId) return false;
     if (view.collectionId.startsWith('library:')) {
@@ -1493,6 +1495,10 @@ function applySmartCollection(item) {
   leaveImportedBatch();
   const saved = item.criteria;
   const entries = catalogEntries();
+  if (saved.section === 'copies' && state.libraries.length < 2) {
+    showToast('请先添加至少两个素材库。');
+    return false;
+  }
   if (saved.scopeId && !entries.some(entry => entry.libraryId === saved.scopeId)) {
     showToast('这个智能集合的素材库暂不可用。');
     return false;
@@ -1704,6 +1710,7 @@ function rebuildNavigation() {
     }
     if (trashWrites.has(asset.id)) continue;
     countAsset(asset, 'all');
+    if (libraryCopies?.shared(asset, trashWrites)) countAsset(asset, 'copies');
     sourceTotals.set(asset.sourceLibraryId, (sourceTotals.get(asset.sourceLibraryId) || 0) + 1);
     if (asset.favorite) countAsset(asset, 'favorites');
     if (asset.tags.length === 0) countAsset(asset, 'untagged');
@@ -1911,6 +1918,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
       leaveImportedBatch();
     }
   }
+  const libraryModeChanged = (state.libraries.length > 1) !== (next.libraries.length > 1);
   state = next;
   void window.tagMemory?.load(next.libraries);
   void syncedCovers.refresh();
@@ -1945,7 +1953,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
   const entries = catalogEntries();
   const writable = writableLibraries().map(entry => entry.id);
   // A disconnected share can leave a cached catalog with the same revision.
-  const locations = scopeId === null && entries.length > 1
+  const locations = scopeId === null && next.libraries.length > 1
     ? next.libraries.map(entry => [entry.id, entry.libraryId, entry.root, entry.status]) : null;
   const key = JSON.stringify([scopeId, writable, locations, entries.filter(entry => scopeId === null || entry.libraryId === scopeId)
     .map(entry => [entry.libraryId, entry.revision ?? entry.library.assets.length, catalogEdits.revision(entry.libraryId)])]);
@@ -1955,6 +1963,10 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
         !scopeChanged && !pendingTrash && !!lastCatalogKey,true);
       const previousCollection = collectionId;
       const bookmark = restoreWorkspace(entries, registered);
+      if (section === 'copies' && (scopeId !== null || registered.size < 2)) {
+        if (smart.active) leaveSmartCollection();
+        section = 'all';
+      }
       if (collectionId !== null && !directories.has(collectionId)) {
         collectionId = null;
         section = 'all';
@@ -1962,7 +1974,7 @@ function setState(next, { scopeChanged = false, navigationBookmark = null } = {}
       if (navigationBookmark) revealCollectionAncestors(collectionId);
       const restore = navigationBookmark ?? bookmark;
       const sameView = !!lastCatalogKey && !scopeChanged && !restore && collectionId === previousCollection;
-      if (sameView && shape === navigationShapeKey) refreshNavigationCounts();
+      if (sameView && !libraryModeChanged && shape === navigationShapeKey) refreshNavigationCounts();
       else renderNavigation();
       navigationShapeKey = shape;
       // Measure the first grid with both panels and the restored tab strip in place.
@@ -3324,10 +3336,12 @@ async function showTrashMenu(event, invoker) {
 function renderNavigation() {
   collectionOrder.beforeRender();
   const views = byId('library-views');
-  views.replaceChildren(...sections.map(view => {
+  const showCopies = scopeId === null && state.libraries.length > 1;
+  views.replaceChildren(...sections.filter(view => view.id !== 'copies' || showCopies).map(view => {
     const { row, button } = makeNavRow(view.title, view.icon, navigationCount(view.id),
       !smart.active && section === view.id, () => selectView(view.id));
     row.dataset.section = view.id;
+    if (view.id === 'copies') button.title = '存放在多个素材库的相同原件，每份只显示一次';
     if (view.id === 'untagged') button.title = '查看未添加标签的素材';
     if (view.id === 'trash') {
       button.setAttribute('aria-haspopup', 'menu');
@@ -3469,9 +3483,10 @@ function membershipIncludes(asset, folder, folders = directories) {
   return false;
 }
 
-function insideView(asset, viewSection, folderId, folders) {
+function insideView(asset, viewSection, folderId, folders, copies = libraryCopies) {
   if (!!asset.trashed !== (viewSection === 'trash')) return false;
   if (!asset.trashed && trashWrites.has(asset.id)) return false;
+  if (viewSection === 'copies') return !!copies?.shared(asset, trashWrites);
   if (viewSection === 'stash') return stashOriginals.has(asset.id);
   if (viewSection === 'favorites') return favoriteWrites.get(asset.id)?.listed ?? asset.favorite;
   if (viewSection === 'unfiled') return !asset.collectionIds.some(id => folders.has(id));
@@ -3488,9 +3503,9 @@ function smartCollectionCountScope(saved) {
   const catalog = buildBrowseCatalog(entries, saved.scopeId);
   const folders = new Map(catalog.collections.map(item => [item.id, item]));
   if (saved.section === 'collection' && !folders.has(saved.collectionId)) return null;
-  const assets = catalog.assets.filter(asset => insideView(asset, saved.section, saved.collectionId, folders));
   const copies = saved.scopeId === null && entries.length > 1 && !['collection','trash','stash'].includes(saved.section)
-    ? window.JianCangLibraryCopies.create(assets, state.libraries, archivePlan) : null;
+    ? window.JianCangLibraryCopies.create(catalog.assets, state.libraries, archivePlan) : null;
+  const assets = catalog.assets.filter(asset => insideView(asset, saved.section, saved.collectionId, folders, copies));
   return matches => copies ? copies.project(assets, { matches }).length
     : matches ? assets.filter(matches).length : assets.length;
 }
@@ -3563,7 +3578,7 @@ function browseAssets({ withoutSearch = false } = {}) {
   });
   if (!withoutSearch) pdfTextIndex.update(candidates, assetSearch.pdfTerms());
   const matching = groupedView() ? libraryCopies.project(candidates, {
-    matches: matchesSearch, aliases: withoutSearch ? null : visibleCopyIds,
+    matches: matchesSearch, aliases: withoutSearch ? null : visibleCopyIds, excluded: trashWrites,
     // Keep a pending batch on its explicitly selected physical copies.
     selected: batchMode ? batchIds : viewer?.selection?.ids,
   }) : !matchesSearch ? candidates : candidates.filter(matchesSearch);
@@ -4085,7 +4100,7 @@ function renderGallery({ animate = true, preserveViewport = false, animateStacks
   visibleCopyIds.clear();
   visibleAssets = importFocus
     ? photoStacks.project(importFocus.keys.map(id => assetById.get(id)).filter(asset => asset && !asset.trashed), true)
-    : photoStacks.project(browseAssets(), section === 'trash' || !!visual.comparison);
+    : photoStacks.project(browseAssets(), section === 'trash' || section === 'copies' || !!visual.comparison);
   if (animateStacks && photoStacks.enabled) stackCovers = photoStacks.memberCovers();
   updatePositions(visiblePositions, visibleAssets, previousRows);
   // A new catalog or completed download may change which original is shown.
@@ -4195,6 +4210,10 @@ function renderGalleryGrid({ animate = false, preserveViewport = false, importsO
   const counter=byId('gallery-count');
   counter.textContent = `${counts.format(presented.length)} 份${unavailableText}${retentionText}${pdfStatus}`;
   counter.removeAttribute('title');
+  if (!importFocus && section === 'copies' && visibleCopyIds.size) {
+    counter.append(' · ' + counts.format(visibleCopyIds.size) + ' 个位置');
+    counter.title = '每份素材只显示一次，可在详情的「更多信息」中查看所有位置。';
+  }
   const comparison=!importFocus && visual.comparison;
   if(comparison){
     const remaining=(comparison.unanalyzed || 0)+(comparison.awaiting || 0);
@@ -4232,6 +4251,7 @@ function renderEmptyResults(empty) {
   const title = comparison?.pending ? '正在查找相似图片…' : comparison?.issue ? '这次查找未完成' :
     comparison ? '没有其他匹配的图片' : searchingPdf ? '正在搜索 PDF 正文…' : filtered ? '没有匹配的素材' :
     section === 'stash' ? selectionStash.size ? '暂存素材暂不可用' : '暂存选片为空' :
+    section === 'copies' ? '暂未找到存放在多个库的相同素材' :
       section === 'recent' ? '还没有查看记录' : section === 'untagged' ? '没有未标注素材' : '这里还没有素材';
   element.replaceChildren(glyph(filtered ? 'search' : 'tray'), node('h2', '', title));
   if (comparison?.pending) return;
@@ -4250,6 +4270,10 @@ function renderEmptyResults(empty) {
     resetSearchGallery();
     searchInput.focus();
   }));
+  if (!filtered && section === 'copies') {
+    element.append(node('p', '', '仅统计已读取且内容一致的原件。'),
+      makeButton('查看全部素材', null, 'outline-button', () => selectView('all')));
+  }
   if (!filtered && section === 'stash' && !selectionStash.size) {
     element.append(node('p', '', '在素材右键菜单中选择「加入暂存选片」。'));
   }
@@ -7732,11 +7756,11 @@ function renderInspector() {
   if (copies.length > 1) {
     for (const item of copies) {
       const cell = node('dd');
-      const open = makeButton(item.label, null, 'text-button', () => {
+      const open = makeButton(item.status ? item.label + ' · ' + item.status : item.label, null, 'text-button', () => {
         const result = locateReadingAsset(item.owner, item.sourceId);
         if (!result.ok) showToast(result.message);
       });
-      open.title = [item.root, item.name].filter(Boolean).join(' · ');
+      open.title = [item.root, item.name, item.status].filter(Boolean).join(' · ');
       open.setAttribute('aria-label', '在此素材库中查看 ' + open.title);
       cell.append(open);
       params.append(node('dt', '', item.current ? '当前素材库' : '其他位置'), cell);

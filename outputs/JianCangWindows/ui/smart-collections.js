@@ -3,7 +3,7 @@
 (() => {
   const key = 'jiancang.smart-collections.v1';
   const maximum = 100;
-  const sections = new Set(['all', 'stash', 'favorites', 'unfiled', 'untagged', 'recent', 'trash', 'collection']);
+  const sections = new Set(['all', 'stash', 'favorites', 'unfiled', 'untagged', 'recent', 'copies', 'trash', 'collection']);
   const kinds = new Set(['all', 'image', 'video', 'audio', 'pdf', 'document', 'link']);
   const sorts = new Set(['recent', 'name', 'format', 'dimensions', 'rating', 'size', 'date']);
   const studio = window.jiancangStudioDocuments;
@@ -13,7 +13,7 @@
   const dayMs = 86400000;
 
   function criteria(value) {
-    if (!value || !sections.has(value.section)) return null;
+    if (!value || !sections.has(value.section) || (value.section === 'copies' && value.scopeId)) return null;
     const advanced = value.advanced || {};
     return {
       section: value.section,

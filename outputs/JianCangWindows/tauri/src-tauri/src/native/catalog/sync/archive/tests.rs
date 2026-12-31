@@ -315,3 +315,362 @@ fn nas_archive_reads_named_icloud_original_through_format_six_location_record() 
     assert_eq!(f.run().unwrap().added, 1);
     assert_eq!(tree(&f.source), before);
 }
+
+impl Fixture {
+    fn metadata(&mut self, enabled: bool) {
+        let status = self
+            .ctx
+            .call("nas-archive:configure", &[json!({"syncMetadata":enabled})])
+            .unwrap();
+        assert_eq!(status["syncMetadata"], enabled);
+        self.plan = Plan::load(&self.ctx).unwrap();
+    }
+
+    fn patch(&self, path: &Path, values: Value) -> PathBuf {
+        let store = Store::read(path).unwrap();
+        let mut changes = json!({});
+        for (field, value) in values.as_object().unwrap() {
+            changes[field] = write::wrap(field, value);
+        }
+        let desc = &store.ops[store.assets[&self.key].descriptor.unwrap()].descriptor;
+        let op = write::record("asset", &self.key, changes, desc);
+        let device = id();
+        let file = path
+            .join("changes")
+            .join(&device)
+            .join(format!("1-{}.json", s(&op["id"])));
+        Writer::new(path, &device, &store).append(op).unwrap();
+        file
+    }
+
+    fn row(&self, root: &Path) -> Value {
+        Store::read(root).unwrap().data["assets"][&self.key].clone()
+    }
+}
+
+#[test]
+fn nas_metadata_defaults_to_read_only_and_each_grant_sets_a_new_baseline() {
+    let mut f = Fixture::new();
+    let path = f.ctx.profile.join(PROFILE);
+    let mut legacy = read_json(&path).unwrap();
+    legacy.as_object_mut().unwrap().remove("sync_metadata");
+    legacy.as_object_mut().unwrap().remove("metadata_epoch");
+    write_json(&path, &legacy).unwrap();
+    let status = f.ctx.call("nas-archive:status", &[]).unwrap();
+    assert_eq!(status["syncMetadata"], false);
+    assert_eq!(status["metadataToSource"], 0);
+    assert_eq!(status["metadataToTarget"], 0);
+    assert_eq!(status["conflicts"], 0);
+    assert!(f
+        .ctx
+        .call("nas-archive:configure", &[json!({"syncMetadata":"yes"})])
+        .is_err());
+    f.run().unwrap();
+    f.patch(
+        &f.target,
+        json!({"name":"已有的 NAS 名称", "tag:仅存档":true}),
+    );
+    let left = tree(&f.source);
+    let right = tree(&f.target);
+    f.metadata(true);
+    for _ in 0..2 {
+        let p = f.run().unwrap();
+        assert_eq!(
+            (p.metadata_to_source, p.metadata_to_target, p.conflicts),
+            (0, 0, 0)
+        );
+        assert_eq!(tree(&f.source), left);
+        assert_eq!(tree(&f.target), right);
+    }
+    f.patch(&f.source, json!({"note":"仅改备注"}));
+    assert_eq!(f.run().unwrap().metadata_to_target, 1);
+    assert_eq!(f.row(&f.target)["name"], "已有的 NAS 名称");
+    assert_eq!(f.row(&f.source)["name"], "山花");
+    assert_eq!(f.row(&f.source)["tags"], json!(["摄影", "蓝天"]));
+    f.metadata(false);
+    f.patch(&f.target, json!({"name":"关闭时编辑"}));
+    assert_eq!(f.run().unwrap().metadata_to_source, 0);
+    f.metadata(true);
+    assert_eq!(f.run().unwrap().metadata_to_source, 0);
+    f.patch(&f.target, json!({"name":"重新开启后编辑"}));
+    assert_eq!(f.run().unwrap().metadata_to_source, 1);
+    assert_eq!(f.row(&f.source)["name"], "重新开启后编辑");
+    let status = f
+        .ctx
+        .call("nas-archive:target", &[json!(f.target)])
+        .unwrap();
+    assert_eq!(status["syncMetadata"], false);
+}
+
+#[test]
+fn nas_metadata_merges_disjoint_fields_tags_and_preserves_independent_clocks() {
+    let mut f = Fixture::new();
+    f.metadata(true);
+    assert_eq!(f.run().unwrap().added, 1);
+    let blobs = [tree(&f.source.join("blobs")), tree(&f.target.join("blobs"))];
+    let membership = ids(&f.row(&f.target)["collectionIds"])[0].clone();
+    let member = format!("member:{}", s(&membership));
+    f.patch(
+        &f.target,
+        json!({"name":"归档名称","rating":5,"sourceURL":"https://example.org/origin",
+        "tag:蓝天":false,"tag:夏日":true,(member):false}),
+    );
+    f.patch(
+        &f.source,
+        json!({"favorite":false,"note":"新备注","tag:摄影":false,"tag:云端":true}),
+    );
+    let before = [
+        Store::read(&f.source).unwrap(),
+        Store::read(&f.target).unwrap(),
+    ];
+    let p = f.run().unwrap();
+    assert_eq!(
+        (p.metadata_to_source, p.metadata_to_target, p.conflicts),
+        (1, 1, 0)
+    );
+    let mut writer = None;
+    for (i, root) in [&f.source, &f.target].into_iter().enumerate() {
+        let latest = Store::read(root).unwrap();
+        assert_eq!(latest.waiting, 0);
+        assert_eq!(latest.ops.len(), before[i].ops.len() + 1);
+        let change = latest
+            .ops
+            .iter()
+            .find(|o| !before[i].clock.contains_key(&o.device))
+            .unwrap();
+        assert!(!change
+            .changes
+            .keys()
+            .any(|field| field.starts_with("member:") || field == "life" || field == "deletedAt"));
+        assert_ne!(change.device, f.plan.device);
+        assert_eq!(writer.get_or_insert(change.device.clone()), &change.device);
+        let mut clock = before[i].clock.clone();
+        clock.insert(change.device.clone(), 1);
+        assert_eq!(change.clock, clock);
+        let row = &latest.data["assets"][&f.key];
+        assert_eq!(row["name"], "归档名称");
+        assert_eq!(row["note"], "新备注");
+        assert_eq!(row["rating"], 5);
+        assert_eq!(row["favorite"], false);
+        assert_eq!(row["sourceURL"], "https://example.org/origin");
+        assert_eq!(row["tags"], json!(["云端", "夏日"]));
+        assert_eq!(ids(&row["collectionIds"]).contains(&membership), i == 0);
+        assert_eq!(tree(&root.join("blobs")), blobs[i]);
+    }
+    let before = [tree(&f.source), tree(&f.target)];
+    f.plan = Plan::load(&f.ctx).unwrap();
+    let p = f.run().unwrap();
+    assert_eq!(
+        (p.metadata_to_source, p.metadata_to_target, p.conflicts),
+        (0, 0, 0)
+    );
+    assert_eq!([tree(&f.source), tree(&f.target)], before);
+    f.patch(&f.source, json!({"sourceURL":null,"rating":0}));
+    f.patch(&f.target, json!({"note":"","favorite":true}));
+    f.run().unwrap();
+    for root in [&f.source, &f.target] {
+        let store = Store::read(root).unwrap();
+        assert_eq!(store.clock[writer.as_ref().unwrap()], 2);
+        let row = &store.data["assets"][&f.key];
+        assert!(row["sourceURL"].is_null());
+        assert_eq!(row["note"], "");
+        assert_eq!(row["rating"], 0);
+        assert_eq!(row["favorite"], true);
+    }
+}
+
+#[test]
+fn nas_metadata_preserves_both_conflicting_values_until_they_converge() {
+    let mut f = Fixture::new();
+    f.metadata(true);
+    f.run().unwrap();
+    f.patch(
+        &f.target,
+        json!({"name":"NAS","note":"两边相同","rating":1}),
+    );
+    f.patch(
+        &f.source,
+        json!({"name":"iCloud","note":"两边相同","favorite":false}),
+    );
+    let p = f.run().unwrap();
+    assert_eq!(
+        (p.metadata_to_source, p.metadata_to_target, p.conflicts),
+        (1, 1, 1)
+    );
+    assert_eq!(f.row(&f.source)["rating"], 1);
+    assert_eq!(f.row(&f.target)["favorite"], false);
+    let left = tree(&f.source);
+    f.patch(&f.target, json!({"name":"NAS 又改了"}));
+    for _ in 0..2 {
+        let p = f.run().unwrap();
+        assert_eq!(
+            (p.metadata_to_source, p.metadata_to_target, p.conflicts),
+            (0, 0, 1)
+        );
+    }
+    assert_eq!(tree(&f.source), left);
+    assert_eq!(f.row(&f.target)["name"], "NAS 又改了");
+    f.patch(&f.source, json!({"name":"NAS 又改了"}));
+    assert_eq!(f.run().unwrap().conflicts, 0);
+    f.patch(&f.target, json!({"name":"继续同步"}));
+    assert_eq!(f.run().unwrap().metadata_to_source, 1);
+    assert_eq!(f.row(&f.source)["name"], "继续同步");
+}
+
+#[test]
+fn nas_metadata_retries_a_partial_write_and_waits_for_a_missing_complete_suffix() {
+    let mut f = Fixture::new();
+    f.metadata(true);
+    f.run().unwrap();
+    f.patch(&f.target, json!({"name":"来自 NAS"}));
+    f.patch(&f.source, json!({"note":"来自 iCloud"}));
+    let source = Store::read(&f.source).unwrap();
+    let target = Store::read(&f.target).unwrap();
+    let bridge = metadata::Bridge::load(&f.ctx, &f.plan, &source, &target).unwrap();
+    let held = f.target.join("changes.disconnected");
+    let log = f.target.join("changes");
+    fs::rename(&log, &held).unwrap();
+    let mut partial = Progress::default();
+    assert!(bridge
+        .merge(
+            &f.ctx,
+            &mut partial,
+            (&f.source, &source),
+            (&f.target, &target)
+        )
+        .is_err());
+    assert_eq!(partial.metadata_to_source, 1);
+    assert!(f.run().is_err());
+    fs::rename(&held, &log).unwrap();
+    let p = f.run().unwrap();
+    assert_eq!(
+        (p.metadata_to_source, p.metadata_to_target, p.conflicts),
+        (0, 1, 0)
+    );
+    assert_eq!(f.row(&f.source)["name"], "来自 NAS");
+    assert_eq!(f.row(&f.target)["note"], "来自 iCloud");
+    // Hide the last op on a device. Replay sees a complete *shorter*
+    // history unless the persisted baseline checks both vector clocks.
+    let latest = Store::read(&f.source).unwrap();
+    let op = latest.assets[&f.key].winner(&latest.ops, "name").unwrap();
+    let hidden = f
+        .source
+        .join("changes")
+        .join(&op.device)
+        .join(format!("{}-{}.json", op.counter, op.id));
+    let held = f.source.join("waiting");
+    fs::rename(&hidden, &held).unwrap();
+    assert_eq!(Store::read(&f.source).unwrap().waiting, 0);
+    let before = tree(&f.target);
+    assert_eq!(f.run().err().unwrap(), WAIT);
+    assert_eq!(tree(&f.target), before);
+    fs::rename(&held, &hidden).unwrap();
+    assert_eq!(f.run().unwrap().conflicts, 0);
+}
+
+#[test]
+fn nas_metadata_rebases_after_trash_restore_and_rebirth_without_replaying_old_edits() {
+    let mut f = Fixture::new();
+    f.metadata(true);
+    f.run().unwrap();
+    let original = tree(&f.source);
+    f.patch(&f.target, json!({"deletedAt":12345.0,"name":"已移除"}));
+    let p = f.run().unwrap();
+    assert_eq!((p.added, p.metadata_to_source), (0, 0));
+    assert_eq!(tree(&f.source), original);
+    f.patch(&f.target, json!({"deletedAt":null,"name":"刚还原"}));
+    assert_eq!(f.run().unwrap().metadata_to_source, 0);
+
+    // Both a soft deletion/restore and a hard deletion/rebirth might finish
+    // while this client is offline. Never compare across such boundaries.
+    f.patch(&f.source, json!({"deletedAt":56789.0}));
+    f.patch(&f.source, json!({"deletedAt":null,"name":"源库还原"}));
+    assert_eq!(f.run().unwrap().metadata_to_target, 0);
+    assert_eq!(f.row(&f.target)["name"], "刚还原");
+    let mut reborn = f.row(&f.target);
+    reborn["name"] = json!("重新导入");
+    let saved_source = tree(&f.source);
+    f.patch(&f.target, json!({"life":false}));
+    let store = Store::read(&f.target).unwrap();
+    let desc = &store.ops[store.assets[&f.key].descriptor.unwrap()].descriptor;
+    let changes = write::delta("asset", &Value::Null, &reborn);
+    let birth = write::record("asset", &f.key, changes, desc);
+    Writer::new(&f.target, &id(), &store).append(birth).unwrap();
+    let p = f.run().unwrap();
+    assert_eq!((p.added, p.metadata_to_source), (0, 0));
+    assert_eq!(tree(&f.source), saved_source);
+    f.patch(&f.target, json!({"name":"新名称"}));
+    assert_eq!(f.run().unwrap().metadata_to_source, 1);
+    assert_eq!(f.row(&f.source)["name"], "新名称");
+    f.patch(&f.target, json!({"life":false}));
+    let saved = tree(&f.target);
+    f.patch(&f.source, json!({"name":"保留在源库"}));
+    assert_eq!(f.run().unwrap().added, 0);
+    assert_eq!(tree(&f.target), saved);
+}
+
+#[test]
+fn nas_metadata_does_not_resolve_concurrent_fields_inside_one_library() {
+    let mut f = Fixture::new();
+    f.metadata(true);
+    f.run().unwrap();
+    let store = Store::read(&f.target).unwrap();
+    let desc = &store.ops[store.assets[&f.key].descriptor.unwrap()].descriptor;
+    for name in ["方案一", "方案二"] {
+        let op = write::record(
+            "asset",
+            &f.key,
+            json!({"name":write::wrap("name",&json!(name))}),
+            desc,
+        );
+        Writer::new(&f.target, &id(), &store).append(op).unwrap();
+    }
+    f.patch(&f.source, json!({"name":"保留","note":"其他字段正常同步"}));
+    let p = f.run().unwrap();
+    assert_eq!(
+        (p.metadata_to_source, p.metadata_to_target, p.conflicts),
+        (0, 1, 1)
+    );
+    assert_eq!(f.row(&f.source)["name"], "保留");
+    assert_eq!(f.row(&f.target)["note"], "其他字段正常同步");
+    let store = Store::read(&f.target).unwrap();
+    assert_eq!(store.assets[&f.key].fields["name"].len(), 2);
+}
+
+#[test]
+fn nas_metadata_is_local_to_one_writer_and_one_library_pair() {
+    let mut f = Fixture::new();
+    f.metadata(true);
+    f.run().unwrap();
+    let first = f.plan.clone();
+    let base = f._dir.path().canonicalize().unwrap();
+    let original_nas = f.target.clone();
+    let new_nas = folder(&base, "第二个库").unwrap();
+    f.patch(&original_nas, json!({"name":"不同作者写入"}));
+    f.plan.device = id();
+    assert_eq!(f.run().unwrap().metadata_to_source, 0);
+    f.plan = first.clone();
+    let header = open_target(&new_nas, &id()).unwrap();
+    f.plan.target_id = s(&header["libraryID"]).to_string();
+    f.plan.target = new_nas.to_string_lossy().into_owned();
+    assert_eq!(f.run().unwrap().added, 1);
+    assert_eq!(f.row(&new_nas)["name"], "山花");
+    f.plan = first;
+    assert_eq!(f.run().unwrap().metadata_to_source, 1);
+    assert_eq!(f.row(&f.source)["name"], "不同作者写入");
+    let count = fs::read_dir(&f.ctx.profile)
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("nas-metadata-v1-")
+        })
+        .count();
+    assert_eq!(count, 3);
+    for root in [&f.source, &f.target, &new_nas] {
+        assert!(!tree(root)
+            .keys()
+            .any(|path| path.to_string_lossy().contains("nas-metadata-v1-")));
+    }
+}

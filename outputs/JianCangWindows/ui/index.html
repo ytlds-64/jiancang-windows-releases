@@ -468,15 +468,15 @@
     </dialog>
     <dialog id="nas-archive-dialog" aria-labelledby="nas-archive-title">
       <header class="dialog-head">
-        <h2 id="nas-archive-title">iCloud → NAS 归档</h2>
+        <h2 id="nas-archive-title">iCloud 与 NAS</h2>
         <button id="nas-archive-close" type="button" class="icon-button" aria-label="关闭归档设置" data-icon="close"></button>
       </header>
       <div class="nas-archive-body">
-        <p>只向 NAS 添加新素材，不回写 iCloud。两边的删除互不传递。</p>
+        <p>新增原件从 iCloud 归档到 NAS。删除不会传到另一端。</p>
         <div class="nas-archive-route">
           <div>
             <span data-icon="cloud" aria-hidden="true"></span>
-            <div><strong>iCloud 源库 · 只读</strong><p id="nas-archive-source-path" dir="auto"></p></div>
+            <div><strong id="nas-archive-source-title">iCloud 源库 · 只读</strong><p id="nas-archive-source-path" dir="auto"></p></div>
             <button id="nas-archive-source" type="button" class="outline-button" aria-label="选择 iCloud 源库" aria-describedby="nas-archive-source-path">选择…</button>
           </div>
           <div>
@@ -492,6 +492,10 @@
             <span>自动归档<small id="nas-archive-schedule">见藏运行时，每 5 分钟检查一次新素材。</small></span>
           </label>
           <label>
+            <input id="nas-archive-metadata" type="checkbox" role="switch" aria-describedby="nas-archive-metadata-hint">
+            <span>双向同步素材信息<small id="nas-archive-metadata-hint">同步名称、标签、备注、收藏、评分和来源网址。开启后允许写入 iCloud。</small></span>
+          </label>
+          <label>
             <input id="nas-archive-release" type="checkbox" role="switch" aria-describedby="nas-archive-policy">
             <span>归档后释放本机 iCloud 副本<small id="nas-archive-policy">仅限本次新增、NAS 校验通过且 iCloud 已同步的原件。云端原件保留。</small></span>
           </label>
@@ -502,6 +506,7 @@
           <strong id="nas-archive-status"></strong>
           <progress id="nas-archive-progress" aria-label="本次归档进度" hidden></progress>
           <p id="nas-archive-counts" hidden></p>
+          <p id="nas-archive-sync" hidden></p>
           <p id="nas-archive-detail" hidden></p>
           <p id="nas-archive-error" hidden></p>
         </div>

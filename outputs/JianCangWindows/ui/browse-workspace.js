@@ -4,7 +4,7 @@
   const key = 'jiancang-browse-workspaces-v1';
   const maximumWorkspaces = 48;
   const maximumExpanded = 256;
-  const sections = new Set(['all', 'favorites', 'stash', 'unfiled', 'untagged', 'recent', 'trash', 'collection']);
+  const sections = new Set(['all', 'favorites', 'stash', 'unfiled', 'untagged', 'recent', 'copies', 'trash', 'collection']);
   const validID = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
 
   function validBookmark(bookmark) {

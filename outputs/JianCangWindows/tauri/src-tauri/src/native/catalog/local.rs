@@ -402,6 +402,16 @@ pub(super) fn incoming(
     }
     Ok(a)
 }
+// Local asset IDs identify import jobs, not bytes. Keep the digest already
+// calculated while staging together with the published file's revision. A
+// missing revision leaves this item independent, even on legacy volumes.
+fn remember_content(asset: &mut Value, path: &Path, digest: String) {
+    if let Some(stamp) = media_stamp(path) {
+        asset["contentDigest"] = json!({"stamp":stamp, "sha256":digest});
+    } else if let Some(fields) = asset.as_object_mut() {
+        fields.remove("contentDigest");
+    }
+}
 pub(super) fn import(
     root: &Path,
     e: &Value,
@@ -432,8 +442,10 @@ pub(super) fn import(
         path.metadata().map_err(err)?.len(),
     )?;
     let dest = base.join(filename(&asset)?);
+    let mut digest = String::new();
     let st = stage(&base, |f| {
-        let (_, n) = digest_file(path, Some(f))?;
+        let (copied, n) = digest_file(path, Some(f))?;
+        digest = copied;
         if asset["byteCount"] != n {
             return Err(STALE.into());
         }
@@ -453,6 +465,7 @@ pub(super) fn import(
     } else {
         publish(&st, &dest)?
     }
+    remember_content(&mut m["assets"][&k], &dest, digest);
     commit(root, &mut m, &stamp)?;
     Ok((k, true))
 }
@@ -1391,8 +1404,9 @@ impl Catalog {
         inside(&root, &base, true)?;
         let output = base.join(filename(&next)?);
         let mut size = 0;
+        let mut digest = String::new();
         let stage = stage(&base, |dest| {
-            size = digest_file(path, Some(dest))?.1;
+            (digest, size) = digest_file(path, Some(dest))?;
             if size == 0 {
                 return Err(INVALID.into());
             }
@@ -1404,6 +1418,7 @@ impl Catalog {
         m["assets"][asset_id] = next;
         push(&mut m, record)?;
         publish(&stage, &output)?;
+        remember_content(&mut m["assets"][asset_id], &output, digest);
         commit(&root, &mut m, &stamp)?;
         self.refresh(k)
     }

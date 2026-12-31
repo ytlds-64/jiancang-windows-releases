@@ -89,6 +89,7 @@ function isolated(empty) {
       } else await open();
       assert.deepEqual(await last(), { command: 'library_command', name: 'nas-archive:status', args: [] });
       assert.ok(await field('target').isDisabled() && await field('run').isDisabled());
+      assert.ok(await field('metadata').isDisabled() && !await field('metadata').isChecked());
       assert.ok(!await field('enabled').isChecked() && !await field('release').isChecked());
       if (empty) {
         await proof('setup');
@@ -111,11 +112,19 @@ function isolated(empty) {
         source: 'C:\\iCloudDrive\\见藏', target: '\\\\NAS\\工作室\\见藏', sourceId: 'icloud', targetId: 'nas',
       });
       const routeCount = await page.evaluate(() => routes.length);
+      await click('metadata');
+      assert.match(await field('notice').textContent(), /首次运行.*不覆盖/);
+      await click('back');
+      assert.ok(!await field('metadata').isChecked());
+      assert.equal((await last()).name, 'nas-archive:target');
+      await confirm('metadata');
+      assert.deepEqual((await last()).args, [{ syncMetadata: true }]);
+      assert.match(await field('source-title').textContent(), /可写入/);
       await click('release');
       assert.match(await field('notice').textContent(), /本次成功归档的新增原件.*重新下载/);
       await click('back');
       assert.ok(!await field('release').isChecked());
-      assert.equal((await last()).name, 'nas-archive:target');
+      assert.deepEqual((await last()).args, [{ syncMetadata: true }]);
       await confirm('release');
       assert.deepEqual((await last()).args, [{ release: true }]);
       await click('enabled');
@@ -123,7 +132,7 @@ function isolated(empty) {
       await click('accept');
       assert.deepEqual((await last()).args, [{ enabled: true }]);
       assert.equal(await field('progress').evaluate(p => p.value), 7);
-      for (const id of ['source', 'target', 'enabled', 'release']) assert.ok(await field(id).isDisabled());
+      for (const id of ['source', 'target', 'enabled', 'release', 'metadata']) assert.ok(await field(id).isDisabled());
       await proof('running');
       await confirm('run');
       assert.equal((await last()).name, 'nas-archive:cancel');
@@ -147,13 +156,17 @@ function isolated(empty) {
       await proof('error');
       await confirm('run');
       await page.evaluate(() => Object.assign(testPlan, { phase: '归档完成', running: false,
-        target: 'D:/' + '路径很长'.repeat(19), added: 12, skipped: 8, retained: 2, lastRun: Date.now() }));
+        target: 'D:/' + '路径很长'.repeat(19), added: 12, skipped: 8, retained: 2, metadataToSource: 3, metadataToTarget: 1, conflicts: 2, lastRun: Date.now() }));
       await field('status').filter({ hasText: '归档完成' }).waitFor();
       assert.match(await field('counts').textContent(), /新增 12.*跳过 8.*保留本机副本 2/);
+      assert.match(await field('sync').textContent(), /写入 iCloud 3 项.*写入 NAS 1 项.*2 处冲突/);
       await page.setViewportSize({ width: 405, height: 485 });
       assert.ok(await field('dialog').evaluate(d => [d, d.querySelector('.nas-archive-body'), d.querySelector('footer')]
         .every(n => n.scrollWidth <= n.clientWidth && n.getBoundingClientRect().bottom <= innerHeight)));
       await proof('compact');
+      await click('metadata');
+      assert.deepEqual((await last()).args, [{ syncMetadata: false }]);
+      assert.match(await field('source-title').textContent(), /只读/);
       await click('close');
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.evaluate(() => window.failNext = '读取失败');

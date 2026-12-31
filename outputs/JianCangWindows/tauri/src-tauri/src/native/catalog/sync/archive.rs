@@ -8,6 +8,8 @@ use std::{sync::atomic::Ordering, thread, time::Duration};
 #[cfg(windows)]
 #[path = "archive/cloud_files.rs"]
 mod cloud_files;
+#[path = "archive/metadata.rs"]
+mod metadata;
 #[cfg(test)]
 #[path = "archive/tests.rs"]
 mod tests;
@@ -32,6 +34,12 @@ struct Plan {
     device: String,
     enabled: bool,
     release: bool,
+    #[serde(default)]
+    sync_metadata: bool,
+    // Re-enabling after time spent in read-only mode must not send changes
+    // made before the user granted the new permission.
+    #[serde(default)]
+    metadata_epoch: String,
 }
 
 impl Plan {
@@ -46,6 +54,7 @@ impl Plan {
         let p: Self =
             serde_json::from_value(load_json(&ctx.profile, &path, 65536)?).map_err(|_| INVALID)?;
         if !uuid(&p.device)
+            || (p.sync_metadata && !uuid(&p.metadata_epoch))
             || (!p.source.is_empty() && !uuid(&p.source_id))
             || (!p.target.is_empty() && !uuid(&p.target_id))
         {
@@ -81,6 +90,7 @@ impl Plan {
         state["target"] = json!(self.target);
         state["enabled"] = json!(self.enabled);
         state["release"] = json!(self.release);
+        state["syncMetadata"] = json!(self.sync_metadata);
         state
     }
 }
@@ -94,6 +104,9 @@ struct Progress {
     total: usize,
     added: usize,
     skipped: usize,
+    metadata_to_source: usize,
+    metadata_to_target: usize,
+    conflicts: usize,
     pending: usize,
     released: usize,
     retained: usize,
@@ -161,6 +174,10 @@ fn launch(ctx: &Context, plan: &Plan) -> R<()> {
                 Ok(()) => {
                     if p.retained > 0 {
                         p.message = "部分本地下载未满足安全释放条件，已保留。".into();
+                    }
+                    if p.conflicts > 0 {
+                        p.message
+                            .push_str("存在冲突的字段已保留双方内容，双方改为相同值后恢复同步。");
                     }
                     p.report(&c, "归档完成");
                 }
@@ -251,6 +268,8 @@ pub(crate) fn handle(ctx: &Context, name: &str, a: &[Value]) -> R<Value> {
                 plan.target_id = s(&target["libraryID"]).into();
             }
             plan.release = false;
+            plan.sync_metadata = false;
+            plan.metadata_epoch.clear();
             plan.save(ctx)?;
             ctx.take(STATUS);
         }
@@ -259,17 +278,28 @@ pub(crate) fn handle(ctx: &Context, name: &str, a: &[Value]) -> R<Value> {
                 return Err(INVALID.into());
             }
             let was_enabled = plan.enabled;
+            let previous_metadata = plan.sync_metadata;
+            if let Some(value) = input.get("syncMetadata") {
+                plan.sync_metadata = value.as_bool().ok_or(INVALID)?;
+                if plan.sync_metadata && !previous_metadata {
+                    plan.metadata_epoch = id();
+                }
+            }
             if let Some(value) = input.get("release") {
                 plan.release = value.as_bool().ok_or(INVALID)?
             }
             if let Some(value) = input.get("enabled") {
                 plan.enabled = value.as_bool().ok_or(INVALID)?
             }
-            if plan.enabled {
+            let start_metadata = plan.sync_metadata && !previous_metadata;
+            if plan.enabled || start_metadata {
                 plan.ready(ctx)?;
             }
             plan.save(ctx)?;
-            if !was_enabled && plan.enabled {
+            if previous_metadata != plan.sync_metadata {
+                ctx.take(STATUS);
+            }
+            if (!was_enabled || start_metadata) && plan.enabled {
                 launch(ctx, &plan)?
             }
         }
@@ -693,6 +723,11 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
     let target = read_store(&dst, &plan.target_id)?;
     checkpoint(ctx)?;
     let source = read_store(&src, &plan.source_id)?;
+    let metadata = if plan.sync_metadata {
+        Some(metadata::Bridge::load(ctx, plan, &source, &target)?)
+    } else {
+        None
+    };
     let mut keys = Vec::new();
     for (key, row) in source.data["assets"].as_object().ok_or(BAD)? {
         if row["trashed"] == true {
@@ -733,6 +768,9 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
     }
     checkpoint(ctx)?;
     if verify.is_empty() {
+        if let Some(bridge) = metadata {
+            bridge.merge(ctx, p, (&src, &source), (&dst, &target))?;
+        }
         return Ok(());
     }
     p.report(ctx, "正在核验");
@@ -777,6 +815,13 @@ fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
             }
         }
         p.done += 1;
+    }
+    if let Some(bridge) = metadata {
+        // Transfers may take minutes. Start from fresh complete prefixes on
+        // both ends, including verified additions in the first baseline.
+        let latest = read_store(&src, &plan.source_id)?;
+        let archived = read_store(&dst, &plan.target_id)?;
+        bridge.merge(ctx, p, (&src, &latest), (&dst, &archived))?;
     }
     Ok(())
 }

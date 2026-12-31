@@ -10,6 +10,7 @@
   const confirm = el('confirm');
   const enabled = el('enabled');
   const release = el('release');
+  const metadata = el('metadata');
   const run = el('run');
   const progress = el('progress');
   const time = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
@@ -50,6 +51,9 @@
       : '其他设备可用「添加见藏同步库」加入。' + (p.enabled ? '换目录前请先关闭自动归档。' : ''));
     enabled.checked = !!p.enabled;
     enabled.disabled = locked || (!p.enabled && !ready);
+    metadata.checked = !!p.syncMetadata;
+    metadata.disabled = locked || (!p.syncMetadata && !ready);
+    line('source-title', p.syncMetadata ? 'iCloud 源库 · 可写入素材信息' : 'iCloud 源库 · 只读');
     release.checked = !!p.release;
     release.disabled = locked || (!p.release && !ready);
 
@@ -73,6 +77,11 @@
     const stats = [['added', '新增'], ['skipped', '跳过'], ['pending', '待重试'], ['released', '已释放'], ['retained', '保留本机副本']];
     line('counts', !statusError && (p.running || p.lastRun)
       ? stats.filter(([key]) => p[key] || key === 'added').map(([key, label]) => label + ' ' + count.format(p[key] || 0)).join(' · ') : '');
+    const transfers = [];
+    if (p.metadataToSource) transfers.push('写入 iCloud ' + count.format(p.metadataToSource) + ' 项');
+    if (p.metadataToTarget) transfers.push('写入 NAS ' + count.format(p.metadataToTarget) + ' 项');
+    if (p.conflicts) transfers.push(count.format(p.conflicts) + ' 处冲突，已保留双方内容。请在两库中改为相同的值。');
+    line('sync', !statusError && p.syncMetadata && (p.running || p.lastRun) ? transfers.join(' · ') : '');
     line('detail', !statusError && p.message !== p.error ? p.message : '');
     line('error', statusError || actionError || p.error);
   }
@@ -138,6 +147,7 @@
 
   function destination() {
     return '从 ' + plan.source + '\n归档到 ' + plan.target + '\n\n' +
+      (plan.syncMetadata ? '同时双向同步已有素材的信息。首次运行只记录两边的现状。\n' : '') +
       (plan.release ? '仅对本次新增、校验通过且确认已同步的 iCloud 原件请求释放本机副本。' : '保留本机 iCloud 副本。');
   }
 
@@ -149,6 +159,15 @@
     if (plan.enabled) return act(() => api.configure({ enabled: false }));
     return act(() => api.configure({ enabled: true }), '开启自动归档？',
       destination() + '\n立即归档一次，之后在见藏运行时每 5 分钟检查一次。', '开启并归档');
+  };
+  metadata.onchange = () => {
+    metadata.checked = !!plan.syncMetadata;
+    if (plan.syncMetadata) return act(() => api.configure({ syncMetadata: false }));
+    const firstRun = plan.enabled ? '开启后会立即运行。' : '开启后请先点「立即归档」。';
+    return act(() => api.configure({ syncMetadata: true }), '允许将 NAS 的修改写回 iCloud？',
+      plan.source + '\n↔ ' + plan.target + '\n\n' +
+      firstRun + '首次运行只记录两边的素材信息，已有差异不覆盖。此后每次归档时，同一原件的名称、标签、备注、收藏、评分和来源网址会双向更新。' +
+      '\n两边同时修改同一项时保留各自内容。原件和删除操作不会回传。建议只在一台电脑开启。', '开启双向同步');
   };
   release.onchange = () => {
     release.checked = plan.release;
