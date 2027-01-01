@@ -4,6 +4,10 @@
 // signing CLI picks up the matching title and items for the online manifest.
 (() => {
   const releases = [
+    { version: '0.95.26', title: '归档与识图', items: [
+      '本地识图期间放缓 NAS 归档，内存紧张时减少每次读取的数据。',
+      '四端按同一套摄影描述生成标题、标签与备注，减少旧备注干扰和同义标签。'
+    ] },
     { version: '0.95.25', title: '摄影整理建议', items: [
       '四端统一图片命名和摄影分析，按画面选择构图、光线、色彩、风格与氛围标签。',
       '本机模型有更长的识图时间，云端单独控制请求时限。'

@@ -506,6 +506,41 @@ fn locate(root: &Path, store: &Store, keys: &[String]) -> R<Snapshot> {
     Ok(snap)
 }
 
+fn predicting() -> bool {
+    crate::native::smart::LOCAL_PHOTOS.load(Ordering::Relaxed) != 0
+}
+
+fn memory_load() -> u32 {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // The OS fills this fixed-size output structure on success.
+        let mut info: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        info.dwLength = std::mem::size_of_val(&info) as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut info) } != 0 {
+            return info.dwMemoryLoad;
+        }
+    }
+    0
+}
+
+fn transfer_policy(active: bool, load: u32) -> (usize, u64) {
+    match (active, load) {
+        (true, _) => (128 << 10, 100),
+        (_, 95..) => (128 << 10, 40),
+        (_, 85..) => (256 << 10, 10),
+        _ => (1 << 20, 0),
+    }
+}
+
+#[test]
+fn archive_throttling() {
+    assert_eq!(transfer_policy(false, 50), (1 << 20, 0));
+    assert_eq!(transfer_policy(false, 85), (256 << 10, 10));
+    assert_eq!(transfer_policy(false, 95), (128 << 10, 40));
+    assert_eq!(transfer_policy(true, 50), (128 << 10, 100));
+}
+
 fn check_bytes(
     ctx: &Context,
     file: &mut fs::File,
@@ -522,7 +557,12 @@ fn check_bytes(
     let mut total = 0;
     loop {
         checkpoint(ctx)?;
-        let n = file.read(&mut buf).map_err(err)?;
+        let (limit, delay) = transfer_policy(predicting(), memory_load());
+        if delay > 0 {
+            thread::sleep(Duration::from_millis(delay));
+            checkpoint(ctx)?;
+        }
+        let n = file.read(&mut buf[..limit]).map_err(err)?;
         if n == 0 {
             break;
         }
@@ -832,6 +872,13 @@ impl<'a> Writer<'a> {
 
 fn run(ctx: &Context, plan: &Plan, p: &mut Progress) -> R<()> {
     checkpoint(ctx)?;
+    if predicting() {
+        p.report(ctx, "等待本机识图完成");
+        while predicting() {
+            checkpoint(ctx)?;
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
     p.report(ctx, "正在检查同步库");
     let src = canonical(Path::new(&plan.source))?;
     let dst = canonical(Path::new(&plan.target))?;

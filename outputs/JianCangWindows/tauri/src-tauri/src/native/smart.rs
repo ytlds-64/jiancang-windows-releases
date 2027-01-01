@@ -13,6 +13,8 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
+pub(crate) static LOCAL_PHOTOS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 mod ai;
 mod duplicate;
 mod edits;
